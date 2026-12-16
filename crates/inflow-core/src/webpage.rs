@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
@@ -189,18 +189,20 @@ impl WebpageTransport for ReqwestWebpageTransport {
         timeout: Duration,
     ) -> Result<FetchedResource> {
         install_crypto_provider();
-        let client = reqwest::blocking::Client::builder()
-            .user_agent(WEBPAGE_USER_AGENT)
-            .connect_timeout(PAGE_CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| {
+        let mut current_url = url.to_owned();
+        for hop in 0..=MAX_REDIRECTS {
+            let pinned = resolve_and_validate_fetch_target(&current_url, self.allow_private_ips)?;
+            let mut builder = reqwest::blocking::Client::builder()
+                .user_agent(WEBPAGE_USER_AGENT)
+                .connect_timeout(PAGE_CONNECT_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none());
+            if let Some((host, addrs)) = pinned.as_ref() {
+                builder = builder.resolve_to_addrs(host, addrs);
+            }
+            let client = builder.build().map_err(|_| {
                 http_transient("client", "cannot initialize HTTP client for webpage fetch")
             })?;
 
-        let mut current_url = url.to_owned();
-        for hop in 0..=MAX_REDIRECTS {
-            validate_fetch_target(&current_url, self.allow_private_ips)?;
             let mut response = client
                 .get(&current_url)
                 .timeout(timeout)
@@ -314,7 +316,7 @@ impl WebpageTransport for ReqwestWebpageTransport {
         target_url: &str,
     ) -> Result<DeepSeekFetchedPage> {
         let endpoint = deepseek_fetch_endpoint(base_url, self.allow_private_ips)?;
-        validate_fetch_target(&endpoint, self.allow_private_ips)?;
+        let pinned_endpoint = resolve_and_validate_fetch_target(&endpoint, self.allow_private_ips)?;
 
         let normalized_target = normalize_http_url(target_url)?;
         if normalized_target.chars().count() > MAX_DEEPSEEK_URL_CHARS {
@@ -327,17 +329,19 @@ impl WebpageTransport for ReqwestWebpageTransport {
         validate_api_key(api_key)?;
 
         install_crypto_provider();
-        let client = reqwest::blocking::Client::builder()
+        let mut builder = reqwest::blocking::Client::builder()
             .user_agent(WEBPAGE_USER_AGENT)
             .connect_timeout(PAGE_CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| {
-                http_transient(
-                    "client",
-                    "cannot initialize HTTP client for DeepSeek Web Tools",
-                )
-            })?;
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some((host, addrs)) = pinned_endpoint.as_ref() {
+            builder = builder.resolve_to_addrs(host, addrs);
+        }
+        let client = builder.build().map_err(|_| {
+            http_transient(
+                "client",
+                "cannot initialize HTTP client for DeepSeek Web Tools",
+            )
+        })?;
 
         #[derive(Serialize)]
         struct DeepSeekFetchRequest<'a> {
@@ -561,11 +565,17 @@ fn validate_fetch_target_lexical(
     Ok((parsed, unbracketed, false))
 }
 
-/// Validate `url` and reject private/loopback/internal hosts when `allow_private_ips` is false.
-pub(crate) fn validate_fetch_target(url: &str, allow_private_ips: bool) -> Result<()> {
+/// Resolve and validate `url` against private/loopback/internal hosts when
+/// `allow_private_ips` is false, returning the pinned `(host, SocketAddr)` pairs
+/// so callers can bind the HTTP client to the validated addresses and close the
+/// DNS rebinding window.
+fn resolve_and_validate_fetch_target(
+    url: &str,
+    allow_private_ips: bool,
+) -> Result<Option<(String, Vec<SocketAddr>)>> {
     let (parsed, unbracketed, skip_dns) = validate_fetch_target_lexical(url, allow_private_ips)?;
     if skip_dns {
-        return Ok(());
+        return Ok(None);
     }
 
     let port = parsed.port_or_known_default().unwrap_or(80);
@@ -579,13 +589,19 @@ pub(crate) fn validate_fetch_target(url: &str, allow_private_ips: bool) -> Resul
             "DNS resolved no addresses for webpage host",
         ));
     }
-    for addr in addrs {
+    for addr in &addrs {
         if !is_public_ip(&addr.ip()) {
             return Err(IwError::security_violation(
                 "webpage host resolved to a non-public IP address",
             ));
         }
     }
+    Ok(Some((unbracketed, addrs)))
+}
+
+/// Validate `url` and reject private/loopback/internal hosts when `allow_private_ips` is false.
+pub(crate) fn validate_fetch_target(url: &str, allow_private_ips: bool) -> Result<()> {
+    let _ = resolve_and_validate_fetch_target(url, allow_private_ips)?;
     Ok(())
 }
 

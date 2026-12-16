@@ -1,11 +1,12 @@
 //! Managed raster-image capture from raw bytes or direct image URLs.
 //!
 //! Used by the browser extension (cookie/Referer/blob/data images) and macOS
-//! Services without touching `watch_targets`: bytes are written directly into
-//! the content-addressed `ObjectStore` first, deduplicated logically by
-//! `(sha256, source_url)` among active managed image items, validated strictly
-//! by magic header (`PNG`, `JPEG`, `WebP`, `GIF`, `BMP`) and decompression-bomb
-//! bounds, and indexed through `ParseDocument` (OCR -> embed -> pipeline).
+//! Services without touching `watch_targets`: bytes are hashed in memory first,
+//! deduplicated logically by `(sha256, source_url, security_level)` among active
+//! managed image items before persisting into the content-addressed `ObjectStore`,
+//! validated strictly by magic header (`PNG`, `JPEG`, `WebP`, `GIF`, `BMP`) and
+//! decompression-bomb bounds, and indexed through `ParseDocument` (OCR -> embed
+//! -> pipeline).
 
 use chrono::Local;
 use inflow_domain::enums::{ActorKind, ItemType, JobType, SecurityLevel, SourceKind, StorageMode};
@@ -18,8 +19,9 @@ use inflow_jobs::queue::JobQueue;
 use inflow_parsing::classification::classify_item;
 use inflow_storage::repositories;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-use crate::asset_preview::inspect_captured_raster_image;
+use crate::asset_preview::{captured_image_decode_limits, inspect_captured_raster_image};
 use crate::core::{
     capture_file_patch, clean_optional, default_cloud_policy, ensure_private_stays_local,
     project_library_item, IwCore,
@@ -27,9 +29,7 @@ use crate::core::{
 use crate::dto::{
     CaptureImageInput, CaptureImageMeta, CaptureImageResult, CaptureImageUrlInput, LibraryItem,
 };
-use crate::webpage::{
-    derive_url_filename, normalize_image_filename, IMAGE_ACCEPT, IMAGE_REQUEST_TIMEOUT,
-};
+use crate::webpage::{derive_url_filename, IMAGE_ACCEPT, IMAGE_REQUEST_TIMEOUT};
 
 impl IwCore {
     /// Persist in-memory raster image bytes into the managed object store and
@@ -136,14 +136,17 @@ impl IwCore {
             ext,
         )?;
 
-        // Bytes first: a failure before commit leaves at worst an orphan object.
-        let stored = self.objects().put_bytes(&bytes)?;
+        // Fast in-memory SHA-256 + read-snapshot check avoids writing duplicate
+        // blobs to disk on the common repeat-capture path.
+        let digest = Sha256::digest(&bytes);
+        let sha256_hex = format!("{digest:x}");
 
         if let Some(existing_id) = self.db().snapshot(|conn| {
             repositories::find_active_managed_image_by_sha256(
                 conn,
-                stored.sha256(),
+                &sha256_hex,
                 effective_source_url.as_deref(),
+                security_level,
             )
         })? {
             if let Some(item) = self.get_item(&existing_id.to_string())? {
@@ -161,11 +164,7 @@ impl IwCore {
             canonical_mime,
             Some(&original_name),
             None,
-            Some(if effective_source_url.is_some() {
-                SourceKind::Url
-            } else {
-                SourceKind::File
-            }),
+            Some(SourceKind::File),
         );
 
         let now = utc_now();
@@ -199,64 +198,114 @@ impl IwCore {
             source_app.as_deref(),
             metadata,
         )?;
-        let asset = Asset::from_parts(
-            AssetId::new_v7(),
-            item_id,
-            StorageMode::Managed,
-            &original_name,
-            canonical_mime,
-            stored.size_bytes(),
-            stored.sha256(),
-            now,
-            Some(stored.key()),
-        )?;
-        let revision = Revision::from_parts(
-            RevisionId::new_v7(),
-            item_id,
-            1,
-            capture_file_patch(
-                StorageMode::Managed,
-                stored.sha256(),
-                Some(stored.key()),
-                &original_name,
-            ),
-            ActorKind::User,
-            now,
-        )?;
 
-        let job_id = self.db().write(|transaction| {
+        enum WriteOutcome {
+            Duplicate(ItemId),
+            Inserted {
+                job_id: Option<String>,
+                asset: Box<Asset>,
+                revision: Box<Revision>,
+            },
+        }
+
+        let outcome = self.db().write(|transaction| {
+            if let Some(existing_id) = repositories::find_active_managed_image_by_sha256(
+                transaction,
+                &sha256_hex,
+                effective_source_url.as_deref(),
+                security_level,
+            )? {
+                return Ok(WriteOutcome::Duplicate(existing_id));
+            }
+
+            let stored = self.objects().put_bytes(&bytes)?;
+            let asset = Asset::from_parts(
+                AssetId::new_v7(),
+                item_id,
+                StorageMode::Managed,
+                &original_name,
+                canonical_mime,
+                stored.size_bytes(),
+                stored.sha256(),
+                now,
+                Some(stored.key()),
+            )?;
+            let revision = Revision::from_parts(
+                RevisionId::new_v7(),
+                item_id,
+                1,
+                capture_file_patch(
+                    StorageMode::Managed,
+                    stored.sha256(),
+                    Some(stored.key()),
+                    &original_name,
+                ),
+                ActorKind::User,
+                now,
+            )?;
+
             repositories::insert_item(transaction, &item)?;
             repositories::add_source(transaction, &source)?;
             repositories::add_asset(transaction, &asset)?;
             repositories::add_revision(transaction, &revision)?;
-            if !meta.enqueue_parse {
-                return Ok(None);
-            }
-            let enqueued = JobQueue::enqueue_in(
-                transaction,
-                item_id,
-                JobType::ParseDocument,
-                0,
-                limits::DEFAULT_MAX_ATTEMPTS,
-                None,
-                now,
-            )?;
-            Ok(Some(enqueued.job.id().to_string()))
+            let job_id = if meta.enqueue_parse {
+                let enqueued = JobQueue::enqueue_in(
+                    transaction,
+                    item_id,
+                    JobType::ParseDocument,
+                    0,
+                    limits::DEFAULT_MAX_ATTEMPTS,
+                    None,
+                    now,
+                )?;
+                Some(enqueued.job.id().to_string())
+            } else {
+                None
+            };
+            Ok(WriteOutcome::Inserted {
+                job_id,
+                asset: Box::new(asset),
+                revision: Box::new(revision),
+            })
         })?;
 
-        self.notify_worker();
-        self.record_capture_event(&item_id.to_string());
+        match outcome {
+            WriteOutcome::Duplicate(existing_id) => {
+                if let Some(item) = self.get_item(&existing_id.to_string())? {
+                    return Ok(CaptureImageResult {
+                        item,
+                        job_id: None,
+                        deduplicated: true,
+                    });
+                }
+                Err(IwError::internal("duplicate image vanished after lookup"))
+            }
+            WriteOutcome::Inserted {
+                job_id,
+                asset,
+                revision,
+            } => {
+                self.notify_worker();
+                self.record_capture_event(&item_id.to_string());
 
-        let detail = ItemDetail::new(item, vec![source], vec![asset], Vec::new(), vec![revision]);
-        let projected: LibraryItem = self
-            .get_item(&item_id.to_string())?
-            .unwrap_or_else(|| project_library_item(&detail));
+                let detail = ItemDetail::new(
+                    item,
+                    vec![source],
+                    vec![*asset],
+                    Vec::new(),
+                    vec![*revision],
+                );
+                let projected: LibraryItem = self
+                    .get_item(&item_id.to_string())?
+                    .unwrap_or_else(|| project_library_item(&detail));
 
-        Ok(CaptureImageResult {
-            item: projected,
-            job_id,
-            deduplicated: false,
-        })
+                Ok(CaptureImageResult {
+                    item: projected,
+                    job_id,
+                    deduplicated: false,
+                })
+            }
+        }
     }
 
     /// Fetch an HTTP(S) image directly through `WebpageTransport` (with full SSRF
@@ -322,11 +371,7 @@ pub fn transcode_tiff_to_png(bytes: &[u8]) -> Result<Vec<u8>> {
 
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Tiff);
-    let mut decode_limits = image::Limits::default();
-    decode_limits.max_image_width = Some(limits::MAX_CAPTURED_IMAGE_DIMENSION);
-    decode_limits.max_image_height = Some(limits::MAX_CAPTURED_IMAGE_DIMENSION);
-    decode_limits.max_alloc = Some(limits::MAX_CAPTURED_IMAGE_PIXELS.saturating_mul(8));
-    reader.limits(decode_limits);
+    reader.limits(captured_image_decode_limits());
 
     let dynamic = reader
         .decode()
@@ -347,14 +392,101 @@ pub fn transcode_tiff_to_png(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(png)
 }
 
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    matches!(
+        stem.trim().to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn normalize_captured_image_filename(raw_name: &str, canonical_ext: &str) -> Option<String> {
+    let leaf = raw_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw_name)
+        .trim();
+    let stem_raw = match leaf.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && !ext.is_empty()
+                && ext.len() <= 10
+                && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            stem
+        }
+        _ => leaf,
+    };
+
+    let mut clean = String::new();
+    let mut pending_space = false;
+    let mut count = 0usize;
+    for ch in stem_raw.chars() {
+        if count >= 80 {
+            break;
+        }
+        let mapped = if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '(' | ')' | '.') {
+            Some(ch)
+        } else if ch == ' ' {
+            if !clean.is_empty() {
+                pending_space = true;
+            }
+            None
+        } else {
+            None
+        };
+        if let Some(valid) = mapped {
+            if pending_space {
+                clean.push(' ');
+                pending_space = false;
+                count += 1;
+                if count >= 80 {
+                    break;
+                }
+            }
+            clean.push(valid);
+            count += 1;
+        }
+    }
+
+    let trimmed = clean.trim_matches(|c: char| c == ' ' || c == '.');
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("image")
+        || trimmed.eq_ignore_ascii_case("image-1")
+        || is_windows_reserved_stem(trimmed)
+    {
+        return None;
+    }
+    Some(format!("{trimmed}.{canonical_ext}"))
+}
+
 fn derive_original_image_name(
     raw_file_name: Option<&str>,
     normalized_image_http_url: Option<&str>,
     canonical_ext: &str,
 ) -> String {
     if let Some(raw_name) = raw_file_name {
-        let cleaned = normalize_image_filename(raw_name, 1, canonical_ext);
-        if !cleaned.starts_with("image-1.") {
+        if let Some(cleaned) = normalize_captured_image_filename(raw_name, canonical_ext) {
             return cleaned;
         }
     }

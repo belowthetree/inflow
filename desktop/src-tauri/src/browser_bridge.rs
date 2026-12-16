@@ -31,10 +31,11 @@ pub(crate) const MAX_CUSTOM_EXTENSION_IDS: usize = 16;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) const MACOS_MANIFEST_FILE: &str = "com.inflow.desktop.json";
 #[cfg(any(target_os = "macos", test))]
-pub(crate) const MACOS_CHROMIUM_MANIFEST_DIRS: [&str; 4] = [
+pub(crate) const MACOS_CHROMIUM_MANIFEST_DIRS: [&str; 5] = [
     "Google/Chrome/NativeMessagingHosts",
     "Microsoft Edge/NativeMessagingHosts",
     "BraveSoftware/Brave-Browser/NativeMessagingHosts",
+    "Chromium/NativeMessagingHosts",
     "Arc/User Data/NativeMessagingHosts",
 ];
 #[cfg(any(target_os = "macos", test))]
@@ -229,6 +230,95 @@ pub(crate) fn resolve_extension_dir(
 
 fn is_valid_extension_dir(dir: &Path) -> bool {
     dir.is_dir() && dir.join("manifest.json").is_file()
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn should_stage_extension_copy(src: &Path) -> bool {
+    src.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|segment| segment.ends_with(".app"))
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn copy_extension_tree_filtered(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|error| format!("无法创建扩展副本目录：{error}"))?;
+    let entries = fs::read_dir(src).map_err(|error| format!("无法读取内置扩展目录：{error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("无法读取扩展文件条目：{error}"))?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == ".DS_Store" || name_str.contains(".test.") {
+            continue;
+        }
+        let child_src = entry.path();
+        let child_dst = dst.join(&name);
+        let meta = fs::symlink_metadata(&child_src)
+            .map_err(|error| format!("无法读取文件元数据：{error}"))?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            copy_extension_tree_filtered(&child_src, &child_dst)?;
+        } else if meta.is_file() {
+            fs::copy(&child_src, &child_dst)
+                .map_err(|error| format!("无法复制扩展文件 {}：{error}", child_src.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn sync_extension_dir_copy(src: &Path, dst: &Path) -> Result<(), String> {
+    if !is_valid_extension_dir(src) {
+        return Err("内置扩展目录缺少 manifest.json。".to_owned());
+    }
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "扩展副本目标路径无效。".to_owned())?;
+    fs::create_dir_all(parent).map_err(|error| format!("无法创建扩展副本父目录：{error}"))?;
+
+    let suffix = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp_dst = parent.join(format!(".browser-clipper.{suffix}.tmp"));
+    let backup_dst = parent.join(format!(".browser-clipper.{suffix}.old"));
+    let _ = fs::remove_dir_all(&tmp_dst);
+    let _ = fs::remove_dir_all(&backup_dst);
+
+    if let Err(error) = copy_extension_tree_filtered(src, &tmp_dst) {
+        let _ = fs::remove_dir_all(&tmp_dst);
+        return Err(error);
+    }
+
+    let had_existing = dst.exists();
+    if had_existing {
+        if let Err(error) = fs::rename(dst, &backup_dst) {
+            let _ = fs::remove_dir_all(&tmp_dst);
+            return Err(format!("无法备份旧浏览器扩展副本：{error}"));
+        }
+    }
+
+    if let Err(error) = fs::rename(&tmp_dst, dst) {
+        let _ = fs::remove_dir_all(&tmp_dst);
+        if had_existing && backup_dst.exists() {
+            let _ = fs::rename(&backup_dst, dst);
+        }
+        return Err(format!("无法更新浏览器扩展副本：{error}"));
+    }
+
+    if had_existing {
+        let _ = fs::remove_dir_all(&backup_dst);
+    }
+    Ok(())
 }
 
 /// Persisted browser bridge preference (`<app_config_dir>/browser-bridge.json`).
@@ -969,7 +1059,11 @@ impl BrowserBridgeManager {
     }
 
     /// Open the bundled `browser-clipper` extension folder in the OS file manager.
-    pub fn open_extension_folder(&self) -> Result<(), IwError> {
+    ///
+    /// On macOS packaged `.app` bundles, copies the extension to a writable
+    /// `<app_local_data_dir>/browser-clipper` directory first so opening Finder or
+    /// swapping Firefox manifests never invalidates `.app` `codesign` seals.
+    pub fn open_extension_folder<R: Runtime>(&self, app: &AppHandle<R>) -> Result<(), IwError> {
         let dir = self
             .extension_dir
             .as_deref()
@@ -980,6 +1074,25 @@ impl BrowserBridgeManager {
                     "未找到随应用分发的浏览器扩展目录。",
                 )
             })?;
+        #[cfg(target_os = "macos")]
+        if should_stage_extension_copy(dir) {
+            let local_data = app.path().app_local_data_dir().map_err(|error| {
+                IwError::new(
+                    ErrorCode::FilesystemError,
+                    format!("无法定位浏览器扩展可写副本目录：{error}"),
+                )
+            })?;
+            let staged = local_data.join("browser-clipper");
+            sync_extension_dir_copy(dir, &staged)
+                .map_err(|message| IwError::new(ErrorCode::FilesystemError, message))?;
+            return crate::commands::folder::open_directory(
+                &staged,
+                "无法在文件管理器中打开浏览器扩展目录。",
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
+
         crate::commands::folder::open_directory(dir, "无法在文件管理器中打开浏览器扩展目录。")
     }
 }
@@ -1304,23 +1417,66 @@ mod tests {
     }
 
     #[test]
-    fn hooks_nsh_deletes_every_registered_native_messaging_key() {
+    fn hooks_nsh_and_wix_delete_every_registered_integration_key() {
         let hooks = include_str!("../windows/hooks.nsh");
+        let wix = include_str!("../windows/uninstall-cleanup.wxs");
         for subkey in CHROMIUM_REG_KEYS
             .iter()
             .copied()
             .chain(std::iter::once(FIREFOX_REG_KEY))
+            .chain([
+                crate::context_menu::KEY_FILES,
+                crate::context_menu::KEY_DIRECTORY,
+                crate::context_menu::KEY_BACKGROUND,
+            ])
         {
-            let expected = format!(r#"DeleteRegKey HKCU "{subkey}""#);
+            let expected_nsis = format!(r#"DeleteRegKey HKCU "{subkey}""#);
             assert!(
-                hooks.contains(&expected),
-                "windows/hooks.nsh missing cleanup for: {expected}"
+                hooks.contains(&expected_nsis),
+                "windows/hooks.nsh missing cleanup for: {expected_nsis}"
+            );
+            let expected_wix = format!(r#"Key="{subkey}""#);
+            assert!(
+                wix.contains(&expected_wix),
+                "windows/uninstall-cleanup.wxs missing cleanup for: {expected_wix}"
             );
         }
+        assert!(hooks.contains(
+            r#"DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "InfoWorld""#
+        ));
     }
 
     #[test]
-    fn macos_backend_manages_all_five_manifests_and_blocks_volumes_and_translocation() {
+    fn macos_extension_copy_stages_cleanly_without_test_files_or_ds_store() {
+        assert!(should_stage_extension_copy(Path::new(
+            "/Applications/inflow.app/Contents/Resources/browser-clipper"
+        )));
+        assert!(!should_stage_extension_copy(Path::new(
+            "/Users/dev/InfoWorld/extensions/browser-clipper"
+        )));
+
+        let dir = TempDataDir::new();
+        let src = dir.path().join("src-ext");
+        let dst = dir.path().join("data").join("browser-clipper");
+        fs::create_dir_all(src.join("icons")).unwrap();
+        fs::write(src.join("manifest.json"), "{\"version\":\"0.1.9\"}").unwrap();
+        fs::write(src.join(".DS_Store"), b"junk").unwrap();
+        fs::write(src.join("protocol.test.mjs"), "test").unwrap();
+        fs::write(src.join("icons").join("icon-16.png"), b"png").unwrap();
+
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("stale.js"), "old").unwrap();
+
+        sync_extension_dir_copy(&src, &dst).expect("sync extension copy");
+        assert!(dst.join("manifest.json").is_file());
+        assert!(dst.join("icons").join("icon-16.png").is_file());
+        assert!(!dst.join(".DS_Store").exists());
+        assert!(!dst.join("protocol.test.mjs").exists());
+        assert!(!dst.join("stale.js").exists());
+    }
+
+    #[test]
+    fn macos_backend_manages_all_manifests_and_blocks_volumes_and_translocation() {
         let dir = TempDataDir::new();
         let backend = MacosBrowserBridgeBackend::with_home_dir(dir.path().to_path_buf());
         assert!(backend.is_supported());
@@ -1354,7 +1510,7 @@ mod tests {
             .expect("mismatch path fails verification"));
 
         let (chromium_paths, firefox_path) = macos_manifest_targets(dir.path());
-        assert_eq!(chromium_paths.len(), 4);
+        assert_eq!(chromium_paths.len(), 5);
         for path in &chromium_paths {
             let parsed: serde_json::Value =
                 serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();

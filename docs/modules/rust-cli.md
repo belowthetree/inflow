@@ -15,7 +15,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `src/main.rs` | 入口；先处理 MCP stdio（独占 stdout），再跑普通 CLI |
-| `src/cli/**` | `args`（clap 命令树与参数，含隐藏 `NativeHost`）、`dispatch`（入口/退出码/错误上报）、`native_host`（WebExtensions `u32 LE` + UTF-8 JSON 原生宿主、分片重组与在线 `IFW1`/离线 `IwCore::open` 投递）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`entities`/`models` |
+| `src/cli/**` | `args`（clap 命令树与参数，含隐藏 `NativeHost`）、`dispatch`（入口/退出码/错误上报）、`native_host`（WebExtensions `u32 LE` + UTF-8 JSON 原生宿主、分片重组、`Ping` 先行探活与 `StartupLock` 协调的在线 `IFW1`/离线 `IwCore::open` 投递、65s 图像直链超时与不重复落库保护）、`present`（人读/`--json` 呈现）、按域命令模块 `capture`/`retrieval`/`jobs`/`index_rag`/`agent`/`memory`/`entities`/`models` |
 | `src/contracts.rs` | 稳定 JSON 信封（`ok/data`、`ok/error`）与退出码映射 |
 | `src/mcp/**` | `policy`（scope/权限/预算，含 5,500 字检索上限）、`inputs`（工具入参 DTO）、`tools`（19 个工具实现与 `McpImageOutcome`）、`wire`（分页正文/JSON 形状）、`budget`（输出裁剪）、`tests` |
 | `src/mcp_server.rs` | 官方 `rmcp` stdio server、19 个工具注册（含 `info_view_image` 图片内容块）与结构化拒绝 |
@@ -102,6 +102,8 @@ node scripts/cloud-live-check.mjs `
 **2026-12-09 实机结果**：真实 `opencode_go / deepseek-v4.1-flash`，源库档位 `max` 保持不变，隔离库使用 `high`。CLI 处理 6 个任务、文件夹概览写回 80 字、LLM 问答 `answered` 且 1 条引用；MCP 13 个授权工具、文件夹五工序全部 succeeded（含 `submit_folder_analysis`）、MCP 笔记分类/叙事 succeeded、混合搜索 2 条、实体检索 3 条，LLM 问答 `answered` 且 2 条引用，stdio 正常退出且 stderr 为空。合并报告：`target/cloud-live-green-20261209-104959/acceptance-final.json`（`ok=true`，`verification.resumed=true`，MCP 详情已重新读取）。对照中 `max` 档位的叙事文本 JSON 多次耗尽自动与两次显式重试，属于保留的模型稳定性限制。
 
 ## 变更记录
+
+- 2026-12-16（`quick_capture_review.md` 审查修复）：`cli/native_host.rs` 改为 `Ping` 先行探活并提高 `capture_image_url` 超时至 `65s`；在 `Ping` 已确认在线或遇到 `TransportError`/`desktop_ipc_error` 后绝不静默回退离线写入，离线打开 `IwCore` 前持有 `StartupLock`（5s）并二次 `Ping` 复核，新增 `post_write_timeout_surfaces_ipc_error_without_offline_duplicate_write` 回归测试。涉及 `crates/inflow-cli/src/cli/native_host.rs`；验证：`cmd /c scripts\check.cmd` → `inflow-cli` **4 suites / 78 passed / 0 failed**。
 
 - 2026-12-16（全局快速采集 Phase 3A）：引入 `base64.workspace = true`，在 `cli/args.rs`/`cli/dispatch.rs`/`cli/native_host.rs` 新增隐藏内部子命令 `inflow native-host`（同步自动识别 Chromium `chrome-extension://...` 与 Firefox 扩展传入路径；处理 `u32 LE`+UTF-8 JSON Native Messaging 协议、多帧图片分片重组及离线回退不拉起 `start_worker()`）；涉及 `crates/inflow-cli/{Cargo.toml,src/{cli/{args,dispatch,mod,native_host}.rs,lib.rs,main.rs}}`；验证：`cmd /c scripts\check.cmd` → `inflow-cli` **4 suites / 77 passed / 0 failed**（真实 Chrome/Edge/Firefox 拉起测试待实机验收）。
 

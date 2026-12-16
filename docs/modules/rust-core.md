@@ -18,9 +18,9 @@
 | 路径 | 作用 |
 | --- | --- |
 | `crates/inflow-core/src/core.rs` | `IwCore`：启动、文本/链接/文件收入、工单调度（`fetch_webpage` / `parse_document` / `analyze_folder` 等）与聚合读取 |
-| `crates/inflow-core/src/image_capture.rs` | 内存字节级/直链栅格图片快速采集（`capture_image_bytes`/`capture_image_url`、`transcode_tiff_to_png` 有界转码；强制校验静态栅格魔数与分辨率上限、绕过 `watch_targets` 与 `inline-image:<item_id>` 兜底、按 `(sha256, source_url)` 逻辑去重） |
-| `crates/inflow-core/src/ingress.rs` | 桌面端环回鉴权 IPC 协议（`127.0.0.1:0`、`"IFW1"` 魔数与 `ring::hmac::verify` 32B 常量时间校验、受限 ACL/`0o600` 发现文件）与启动协调锁 `StartupLock`（Windows 文件锁 / Unix `libc::flock`） |
-| `crates/inflow-core/src/webpage.rs` | 受 SSRF 防护的 HTTP(S) 网页与图片抓取引擎（`WebpageTransport` / `ReqwestWebpageTransport`、`FetchWebpageHandler`、`IwCore::resolve_item_url`），保存 Markdown 正文、最多 12 张受管图片与 `snapshot.html`，更新标题/元摘要/分类并入队 `embed_document` + `process_pipeline` |
+| `crates/inflow-core/src/image_capture.rs` | 内存字节级/直链栅格图片快速采集（`capture_image_bytes`/`capture_image_url`、`transcode_tiff_to_png` 有界转码；显式按 `SourceKind::File` 分类为 `"图片"`、强制校验静态栅格魔数与共用解码分辨率上限、绕过 `watch_targets` 与 `inline-image:<item_id>` 兜底、计算 SHA-256 并在写事务内按 `(sha256, source_url, security_level)` 逻辑去重、保留合法 Unicode 文件名） |
+| `crates/inflow-core/src/ingress.rs` | 桌面端环回鉴权 IPC 协议（`127.0.0.1:0`、`"IFW1"` 魔数与 2s 读头截止时间、128 并发上限与退出连接句柄收口、`ring::hmac::verify` 32B 常量时间校验、区分 `Unavailable`/`Responded`/`TransportError` 的 `IngressSendOutcome`、`write_endpoint_atomic` + ACL/`0o600` 发现文件）与启动协调锁 `StartupLock`（Windows 文件锁 / Unix `O_NOFOLLOW`+属主校验 `libc::flock`） |
+| `crates/inflow-core/src/webpage.rs` | 受 SSRF 防护的 HTTP(S) 网页与图片抓取引擎（`WebpageTransport` / `ReqwestWebpageTransport`、`resolve_to_addrs` 每跳 IP 固定防 DNS 重绑定、`FetchWebpageHandler`、`IwCore::resolve_item_url`），保存 Markdown 正文、最多 12 张受管图片与 `snapshot.html`，更新标题/元摘要/分类并入队 `embed_document` + `process_pipeline` |
 | `crates/inflow-core/src/rag.rs` | RAG facade、共享检索/问答用例、模型设置/秘密边界、草稿发现/探测与 JSON payload 映射 |
 | `crates/inflow-core/src/embedding_models.rs` | 内置 ONNX 模型目录管理：下载/续传/SHA-256/清单/删除/校验，单活动下载与进度 |
 | `crates/inflow-core/src/agent.rs` | Agent 组合：`CoreInfoPort`、`AgentRuntime`、流式运行/取消/历史/审计 facade、wire 转换与会话后候选偏好接线；`RunPayload::Final` 使用 `Box<AgentResultWire>` 控制枚举大小 |
@@ -173,6 +173,8 @@
 真实 WebView 验证使用独立 `target/` 数据目录：文本收入→列表可见→详情正文→搜索命中→关闭重开→列表与搜索仍命中，全部通过；未生成 Python `runtime/core.json`。截图与 UI Automation 脚本保存在 `target/m15-*` 测试产物中。
 
 ## 变更记录
+
+- 2026-12-16（`quick_capture_review.md` 审查修复）：`image_capture.rs` 按 `SourceKind::File` 分类保留 `"图片"` 类别、先算内存 SHA-256 并在写事务内加 `security_level` 复查去重、保留合法 Unicode 文件名并复用 `asset_preview::captured_image_decode_limits()`；`webpage.rs` 每跳经 `resolve_to_addrs` 绑定解析 IP 防 DNS 重绑定；`ingress.rs` 提高并发上限至 128、增加 2s 读头截止时间与 `shutdown` 连接句柄等待、拆分 `IngressSendOutcome`、增强原子发现文件写入及 Unix `StartupLock`（`O_NOFOLLOW`/属主/EINTR）。涉及 `crates/inflow-core/{src/{asset_preview,image_capture,ingress,webpage}.rs,tests/image_capture.rs}`；验证：`cmd /c scripts\check.cmd` → `inflow-core` **29 suites / 350 passed / 0 failed / 5 ignored**、`cargo test -p inflow-core --lib export --locked` **2 passed / 0 failed**（macOS `flock`/`0o600` 运行期未在 Windows 验证）。
 
 - 2026-12-16（全局快速采集 Phase 1/4/5）：引入 `ring.workspace = true`，新增 `image_capture.rs`（`capture_image_bytes`、`capture_image_url`、`transcode_tiff_to_png`，禁止写 `watch_targets`、支持 `(sha256, source_url)` 逻辑去重）与 `ingress.rs`（`127.0.0.1` `"IFW1"` 帧 + `ring::hmac::verify` + 发现文件 ACL/`0o600` + Windows/Unix `StartupLock`）；`asset_preview.rs` 新增 `inspect_captured_raster_image`；`core.rs` 修复 `ItemType::Image + SourceKind::Url` 的 `reanalyze_item` 路由并补充 `"selection_popup"`/`"browser_extension"`/`"os_context_menu"`/`"macos_service"` 来源标签映射；`lib.rs` 导出 `is_single_web_link`、`transcode_tiff_to_png` 与 `MAX_IMAGE_INPUT_BYTES`/`MAX_TEXT_CHARS`（`desktop/src/bridge/generated/` 147 文件不变）。涉及 `crates/inflow-core/{Cargo.toml,src/{asset_preview,core,dto,image_capture,ingress,lib,webpage}.rs,tests/image_capture.rs}`；验证：`cmd /c scripts\check.cmd` → `inflow-core` **34 suites / 451 passed / 0 failed / 5 ignored**、`cargo test -p inflow-core --lib export --locked` **2 passed**（macOS `flock`/`0o600` 运行期未在 Windows 验证）。
 

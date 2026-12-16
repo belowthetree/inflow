@@ -84,7 +84,7 @@ for f in \"$@\"; do\n\
   args+=(--capture-path \"$f\")\n\
 done\n\
 if [ \"${{#args[@]}}\" -gt 0 ]; then\n\
-  exec {quoted_exe} \"${{args[@]}}\"\n\
+  nohup {quoted_exe} \"${{args[@]}}\" >/dev/null 2>&1 </dev/null &\n\
 fi\n"
     );
     let escaped_script = crate::autostart::escape_xml_text(&script);
@@ -279,7 +279,7 @@ mod imp {
         NSApplication, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
         NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardTypeURL,
     };
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL};
+    use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
     use tauri::{AppHandle, Manager, Runtime};
 
     use super::MACOS_SERVICE_SOURCE_APP;
@@ -341,31 +341,43 @@ mod imp {
         }
     }
 
+    fn push_file_url_path(raw_url: &NSString, paths: &mut Vec<String>) {
+        if let Some(ns_url) = NSURL::URLWithString(raw_url) {
+            if ns_url.isFileURL() {
+                let resolved = ns_url.filePathURL().unwrap_or(ns_url);
+                if let Some(path) = resolved.path() {
+                    let text = path.to_string();
+                    if !text.trim().is_empty() {
+                        paths.push(text);
+                    }
+                }
+            }
+        }
+    }
+
     fn extract_file_paths(pasteboard: &NSPasteboard) -> Vec<String> {
         let file_url_type = unsafe { NSPasteboardTypeFileURL };
         let mut paths = Vec::new();
         if let Some(items) = pasteboard.pasteboardItems() {
             for item in items.iter() {
                 if let Some(raw_url) = item.stringForType(file_url_type) {
-                    if let Some(ns_url) = NSURL::URLWithString(&raw_url) {
-                        if ns_url.isFileURL() {
-                            if let Some(path) = ns_url.path() {
-                                let text = path.to_string();
-                                if !text.trim().is_empty() {
-                                    paths.push(text);
-                                }
-                            }
-                        }
-                    }
+                    push_file_url_path(&raw_url, &mut paths);
                 }
             }
         }
         if paths.is_empty() {
             if let Some(raw_url) = pasteboard.stringForType(file_url_type) {
-                if let Some(ns_url) = NSURL::URLWithString(&raw_url) {
-                    if ns_url.isFileURL() {
-                        if let Some(path) = ns_url.path() {
-                            let text = path.to_string();
+                push_file_url_path(&raw_url, &mut paths);
+            }
+        }
+        if paths.is_empty() {
+            #[allow(deprecated)]
+            let filenames_type = unsafe { objc2_app_kit::NSFilenamesPboardType };
+            if let Some(plist) = pasteboard.propertyListForType(filenames_type) {
+                if let Ok(array) = plist.downcast::<NSArray>() {
+                    for entry in array.iter() {
+                        if let Ok(ns_path) = entry.downcast::<NSString>() {
+                            let text = ns_path.to_string();
                             if !text.trim().is_empty() {
                                 paths.push(text);
                             }
@@ -630,6 +642,8 @@ mod tests {
         );
         assert!(wflow.contains("com.apple.RunShellScript"));
         assert!(wflow.contains("--capture-path"));
+        assert!(wflow.contains("nohup "));
+        assert!(!wflow.contains("\n  exec "));
         assert!(wflow.contains("Bob&apos;\\&apos;&apos;s &amp; Co"));
         assert_eq!(
             wflow.matches("<dict>").count(),

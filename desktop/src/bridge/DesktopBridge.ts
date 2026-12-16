@@ -498,7 +498,7 @@ export interface DesktopBridge {
   /** 隐藏共享非激活采集浮窗（轻提示或划词操作胶囊）。 */
   dismissCaptureOverlay(): Promise<void>;
   /** 鼠标移入/移出采集浮窗时暂停/恢复自动隐藏计时。 */
-  setCaptureOverlayHover(hovered: boolean): Promise<void>;
+  setCaptureOverlayHover(hovered: boolean, seq?: number): Promise<void>;
   /** 从外部采集轻提示点击「查看」：隐藏浮窗、唤起主窗口并定位到对应条目。 */
   openCapturedItemInMain(itemId?: string | null): Promise<void>;
   /** 隐藏全局快速搜索浮窗（按 ESC 或关闭按钮时调用）。 */

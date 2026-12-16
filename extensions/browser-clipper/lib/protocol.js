@@ -7,6 +7,7 @@ export const HOST_NAME = "com.inflow.desktop";
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const CHUNK_BYTES = 1024 * 1024;
 export const MAX_RASTER_DIMENSION = 8192;
+export const DEFAULT_NATIVE_REQUEST_TIMEOUT_MS = 30_000;
 
 const BASE64_CHUNK_STRIDE = 0x8000;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
@@ -272,14 +273,87 @@ export function sliceIntoChunks(bytes, chunkSize = CHUNK_BYTES) {
 }
 
 /** Wrap a Native Messaging port (`connectNative(HOST_NAME)`) in FIFO request/response promises. */
-export function createPortClient(connectFn, getLastError = null) {
+/**
+ * Read a Fetch `Response` stream into a `Uint8Array`, aborting immediately if
+ * `content-length` or received bytes exceed `maxBytes`.
+ */
+export async function readResponseBytesBounded(
+  response,
+  maxBytes = MAX_IMAGE_BYTES,
+  controller = null,
+) {
+  const contentLen = Number(response?.headers?.get?.("content-length") || "0");
+  if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new Error("图片大小超出 20 MiB 上限");
+  }
+
+  if (response?.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (!value || value.byteLength === 0) {
+          continue;
+        }
+        total += value.byteLength;
+        if (total > maxBytes) {
+          controller?.abort?.();
+          await reader.cancel().catch(() => {});
+          throw new Error("图片大小超出 20 MiB 上限");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+
+  const arr = new Uint8Array(await response.arrayBuffer());
+  if (arr.byteLength > maxBytes) {
+    throw new Error("图片大小超出 20 MiB 上限");
+  }
+  return arr;
+}
+
+/**
+ * Wrap a Native Messaging port with FIFO promise tracking, runtime error reporting,
+ * and per-request timeout handling.
+ */
+export function createPortClient(connectFn, getLastError = null, options = {}) {
   const port = connectFn(HOST_NAME);
   const pending = [];
   let closed = false;
+  const defaultTimeoutMs =
+    Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_NATIVE_REQUEST_TIMEOUT_MS;
+
+  const clearEntryTimer = (entry) => {
+    if (entry?.timer !== null && entry?.timer !== undefined) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+  };
 
   const rejectAll = (reason) => {
     while (pending.length > 0) {
       const entry = pending.shift();
+      clearEntryTimer(entry);
+      entry.settled = true;
       entry.reject(reason);
     }
   };
@@ -287,6 +361,8 @@ export function createPortClient(connectFn, getLastError = null) {
   port.onMessage.addListener((message) => {
     const entry = pending.shift();
     if (entry) {
+      clearEntryTimer(entry);
+      entry.settled = true;
       entry.resolve(message);
     }
   });
@@ -310,16 +386,48 @@ export function createPortClient(connectFn, getLastError = null) {
     get isClosed() {
       return closed;
     },
-    send(message) {
+    send(message, overrideTimeoutMs) {
       if (closed) {
         return Promise.reject(new Error("Native Messaging 连接已关闭"));
       }
+      const timeoutMs =
+        overrideTimeoutMs === Number.POSITIVE_INFINITY
+          ? Number.POSITIVE_INFINITY
+          : Number.isFinite(overrideTimeoutMs) && overrideTimeoutMs > 0
+            ? overrideTimeoutMs
+            : defaultTimeoutMs;
       return new Promise((resolve, reject) => {
-        pending.push({ resolve, reject });
+        const entry = { resolve, reject, timer: null, settled: false };
+        pending.push(entry);
+        if (timeoutMs > 0 && timeoutMs < Number.POSITIVE_INFINITY) {
+          entry.timer = setTimeout(() => {
+            if (entry.settled) {
+              return;
+            }
+            const idx = pending.indexOf(entry);
+            if (idx >= 0) {
+              pending.splice(idx, 1);
+            }
+            entry.settled = true;
+            closed = true;
+            try {
+              port.disconnect?.();
+            } catch {
+              // Ignore disconnect failure on timeout.
+            }
+            const timeoutErr = new Error(
+              `Native Messaging 请求超时（${timeoutMs} ms）`,
+            );
+            entry.reject(timeoutErr);
+            rejectAll(timeoutErr);
+          }, timeoutMs);
+        }
         try {
           port.postMessage(message);
         } catch (err) {
-          const idx = pending.findIndex((item) => item.resolve === resolve);
+          clearEntryTimer(entry);
+          entry.settled = true;
+          const idx = pending.indexOf(entry);
           if (idx >= 0) {
             pending.splice(idx, 1);
           }
@@ -347,10 +455,11 @@ export async function sendNativeRequest(
   connectFn,
   message,
   getLastError = null,
+  options = {},
 ) {
-  const client = createPortClient(connectFn, getLastError);
+  const client = createPortClient(connectFn, getLastError, options);
   try {
-    return await client.send(message);
+    return await client.send(message, options?.timeoutMs);
   } finally {
     client.close();
   }
@@ -361,12 +470,13 @@ export async function uploadImageChunks(
   connectFn,
   { transferId, meta, bytes },
   getLastError = null,
+  options = {},
 ) {
   if (!transferId) {
     throw new Error("缺少 transferId");
   }
   const chunks = sliceIntoChunks(bytes, CHUNK_BYTES);
-  const client = createPortClient(connectFn, getLastError);
+  const client = createPortClient(connectFn, getLastError, options);
 
   const tryAbort = async () => {
     if (client.isClosed) {

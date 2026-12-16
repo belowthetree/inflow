@@ -3166,7 +3166,10 @@ export class MockDesktopBridge implements DesktopBridge {
     // 浏览器 Mock 预览由组件本地 state 控制隐藏。
   }
 
-  async setCaptureOverlayHover(_hovered: boolean): Promise<void> {
+  async setCaptureOverlayHover(
+    _hovered: boolean,
+    _seq?: number,
+  ): Promise<void> {
     // 浏览器 Mock 预览不运行原生浮窗计时器。
   }
 

@@ -114,7 +114,7 @@ M2 新增 `locks(name, owner_id, fencing_token, acquired_at, expires_at)`，用�
 - sources / assets / documents / revisions / chunks 各有单条与批量接口；批量（`*_for_items`）按 500 个 id 分批（低于 SQLite 999 参数上限）、空输入零 SQL、缺失 id 跳过、不产生空分组。
 - `add_document(tx, document, item_title)` 在**同一事务**里写 `documents` 与 `documents_fts`；`add_chunks` 只写 `chunks`（`chunks_fts` 归索引层写，避免两个写点）。
 - 聚合：`item_detail` / `item_details` 一次读齐 item + sources + assets + documents + revisions。
-- 反查：`find_active_item_by_file_path(conn, path)` 按 `sources.kind='file' AND uri_or_path` 精确匹配最新一条未删除 item；`find_active_managed_image_by_sha256(conn, sha256, source_url)` 按托管图片 `sha256`（及可选规范化 `source_url`）在未删除 `image` 条目中做逻辑去重（均不触发 schema 迁移，维持 v14）。
+- 反查：`find_active_item_by_file_path(conn, path)` 按 `sources.kind='file' AND uri_or_path` 精确匹配最新一条未删除 item；`find_active_managed_image_by_sha256(conn, sha256, source_url, security_level)` 按托管图片 `sha256`、可选规范化 `source_url` 与安全级别 `security_level` 在未删除 `image` 条目中做逻辑去重（防止 `normal`/`private` 跨级别误去重，均不触发 schema 迁移，维持 v14）。
 - 迁移：`migrate_local_items_to_cloud(tx)`（旧云端默认的一次性放宽）、`migrate_private_items_to_local_only(tx)`（`private_local_only_v1`：单条 `UPDATE items SET cloud_policy='local_only' WHERE security_level='private' AND cloud_policy='cloud_allowed'`，含软删行，不改 revision/时间戳，不入队任务，二次执行返回 0）与 `migrate_secret_descriptions_to_cloud(tx)`（`secret_description_cloud_v1`：把既有活跃密码条目的描述从历史强制 `private + local_only` 提升为 `normal + cloud_allowed`，仅匹配 `EXISTS (SELECT 1 FROM secrets ...)` 且 `deleted_at IS NULL` 的行，不动普通 `private` 条目、不改 revision/时间戳，返回迁移的 `Vec<ItemId>` 供上层补排流水线）。
 - 分页：`limit == 0` 返回空、`limit > 1000` 截到 `MAX_LIST_LIMIT`。
 
@@ -227,6 +227,8 @@ Python 侧断言来源（`test_storage_database/objects/search/settings/vectors`
 门禁：2026-12-02 `scripts\check.cmd` 全绿（rustfmt / clippy `-D warnings` / 106 条 `test result: ok` 朴素求和 workspace **1674 passed / 0 failed / 0 ignored**，含多进程子进程重复输出的 3 条既有口径）；`inflow-storage/tests/repositories.rs` **20 passed**。
 
 ## 变更记录
+
+- 2026-12-16（`quick_capture_review.md` 审查修复）：`find_active_managed_image_by_sha256` 新增 `security_level: SecurityLevel` 查询条件防止 `normal`/`private` 跨安全级别去重，并在 `tests/repositories.rs` 补充 `SecurityLevel::Private` 不互相去重回归断言（维持 schema v14 不变）。涉及 `crates/inflow-storage/{src,tests}/repositories.rs`；验证：`cmd /c scripts\check.cmd` → `inflow-storage` **17 suites / 238 passed / 0 failed**。
 
 - 2026-12-16：在 `repositories.rs` 新增 `find_active_managed_image_by_sha256` 支撑内存/扩展图片的逻辑去重查询（维持 schema v14 不变），在 `tests/repositories.rs` 补充回归用例；涉及 `crates/inflow-storage/{src,tests}/repositories.rs`；验证：`cmd /c scripts\check.cmd` → `inflow-storage` **17 suites / 238 passed / 0 failed**。
 

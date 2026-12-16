@@ -96,7 +96,8 @@ $readme = @"
 [System.IO.File]::WriteAllText((Join-Path $stage 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($false)))
 [System.IO.File]::WriteAllText((Join-Path $stage '.portable'), "inflow-portable`n", (New-Object System.Text.UTF8Encoding($false)))
 
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+$stageItems = @(Get-ChildItem -LiteralPath $stage -Force | Select-Object -ExpandProperty FullName)
+Compress-Archive -LiteralPath $stageItems -DestinationPath $zip -CompressionLevel Optimal
 
 $zipInfo = Get-Item -LiteralPath $zip
 Write-Host ('[便携包] 目录: {0}' -f $stage)

@@ -263,10 +263,13 @@ function runWindows(argv) {
 
 function runMacos(argv) {
   const opts = parseMacosArgs(argv);
-  const target =
+  const explicitTarget =
     opts.target ||
     process.env.TAURI_ENV_TARGET_TRIPLE ||
     process.env.IW_TARGET_TRIPLE ||
+    "";
+  const target =
+    explicitTarget ||
     (process.arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin");
   const expectedArch = expectedMachOArch(target);
 
@@ -278,18 +281,35 @@ function runMacos(argv) {
       ...process.env,
       MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET || "14.0",
     };
-    const buildRes = spawnSync(
-      "cargo",
-      ["build", "--release", "-p", "inflow-cli", "--bin", "inflow"],
-      { cwd: REPO_ROOT, stdio: "inherit", env: cliBuildEnv },
-    );
+    const cargoArgs = ["build", "--release"];
+    if (explicitTarget) {
+      cargoArgs.push("--target", explicitTarget);
+    }
+    cargoArgs.push("-p", "inflow-cli", "--bin", "inflow");
+    const buildRes = spawnSync("cargo", cargoArgs, {
+      cwd: REPO_ROOT,
+      stdio: "inherit",
+      env: cliBuildEnv,
+    });
     if (buildRes.error || buildRes.status !== 0) {
       throw new Error(
-        `[错误] cargo build --release -p inflow-cli --bin inflow 失败 (exit=${buildRes.status ?? "unknown"})`,
+        `[错误] cargo ${cargoArgs.join(" ")} 失败 (exit=${buildRes.status ?? "unknown"})`,
       );
     }
   }
-  const cliSource = path.join(REPO_ROOT, "target", "release", "inflow");
+  const targetCliSource = path.join(
+    REPO_ROOT,
+    "target",
+    target,
+    "release",
+    "inflow",
+  );
+  const defaultCliSource = path.join(REPO_ROOT, "target", "release", "inflow");
+  const cliSource =
+    explicitTarget && !opts.skipCliBuild
+      ? targetCliSource
+      : firstExistingFile([targetCliSource, defaultCliSource]) ||
+        defaultCliSource;
   const cliStaged = path.join(BINARIES_DIR, `inflow-${target}`);
   if (!fs.existsSync(cliSource)) {
     throw new Error(`[错误] 未找到 release 产物: ${cliSource}`);

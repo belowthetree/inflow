@@ -118,7 +118,7 @@
 | 窗口 | `pick_folder` | — | `string \| null`（Windows 原生文件夹选择器） |
 | 窗口 | `open_main_window` | — | `void` |
 | 窗口 | `dismiss_capture_overlay` | — | `void`（隐藏共享非激活采集浮窗并清空自动隐藏计时） |
-| 窗口 | `set_capture_overlay_hover` | `hovered: boolean` | `void`（鼠标悬停采集浮窗时暂停自动隐藏计时，离开后恢复短时倒计时） |
+| 窗口 | `set_capture_overlay_hover` | `hovered: boolean, seq?: number` | `void`（鼠标悬停采集浮窗时暂停自动隐藏计时，附带可选 `seq` 防止旧回调误暂停新浮窗） |
 | 窗口 | `open_captured_item_in_main` | `itemId?: string \| null` | `void`（隐藏浮窗、唤起主窗口并可选定位至对应条目详情） |
 | 窗口 | `hide_quick_search` | — | `void`（隐藏全局快速搜索浮窗并通知前端清理敏感状态） |
 | 窗口 | `resize_quick_search` | `height: number` | `void`（按屏幕工作区上限钳制并更新浮窗逻辑高度，锁定顶部锚点不偏移） |
@@ -185,7 +185,7 @@
 - **bundle 配置**（`desktop/src-tauri/tauri.conf.json`）：
   - `externalBin = ["binaries/inflow", "binaries/whisper-cli"]`；Tauri 要求源文件名带 `-<target-triple>` 后缀（本机 `x86_64-pc-windows-msvc`），安装后成为安装根 `inflow.exe`（CLI/MCP）与 `whisper-cli.exe`（ASR sidecar）。
   - `resources = { "binaries/pdfium.dll": "pdfium.dll", "binaries/DirectML.dll": "DirectML.dll" }`；安装后位于资源目录（Windows 安装根）。`DirectML.dll` 必须是 1.15+（ONNX Runtime DirectML 构建的运行时），由 `prepare-tauri-bundle.ps1` 从 ort 构建缓存/参数暂存并校验版本；Windows 自带的 1.8 不满足。
-  - `targets = ["nsis", "msi"]`；`windows.webviewInstallMode = downloadBootstrapper(silent)`；`windows.nsis.installMode = currentUser`（安装无需管理员权限；干净机首次安装 WebView2 需联网）；`windows.nsis.installerIcon` / `uninstallerIcon = icons/icon.ico`（安装包与卸载程序使用应用图标，而不是 NSIS 默认图标）。
+  - `targets = ["nsis", "msi"]`；`windows.webviewInstallMode = downloadBootstrapper(silent)`；`windows.nsis.installMode = currentUser`（安装无需管理员权限；干净机首次安装 WebView2 需联网）；`windows.nsis.installerIcon` / `uninstallerIcon = icons/icon.ico`（安装包与卸载程序使用应用图标，而不是 NSIS 默认图标）；NSIS 经 `windows/hooks.nsh` 卸载清理桌面注册表集成键与 `HKCU\...\Run\InfoWorld`，MSI 经 `tauri.windows.conf.json` 引入的 WiX 3.x 片段 `windows/uninstall-cleanup.wxs` 在卸载时清理 8 处 `HKCU` 右键与 Native Messaging 子键（单值 `Run\InfoWorld` 由 NSIS 钩子覆盖）。
   - 安装包文件名：`inflow_0.1.0_x64-setup.exe`、`inflow_0.1.0_x64_en-US.msi`。
 - **主程序文件名**：实际为 Cargo bin `inflow-desktop.exe`，不是方案 §16.2 的 `inflow.exe`。Windows 文件名大小写不敏感，`inflow.exe` 会与 CLI sidecar `inflow.exe` 在同一安装目录冲突（实测 WiX `light.exe` ICE30：同一目标文件由两个 component 安装）；因此没有设置 `mainBinaryName`。产品名（`productName`）/快捷方式/卸载项仍为 `inflow`（ASCII，避免中文安装路径与批处理编码问题；窗口标题与界面显示「信息流」）。
 - **运行时路径**（`desktop/src-tauri/src/lib.rs`）：`setup` 在打开核心前，用 `resource_dir()` 优先、exe 目录兜底，仅在文件真实存在且环境变量未设置时导出 `IW_PDFIUM_DLL` / `INFOWORLD_WHISPER_CLI`。缺少可选 `whisper-cli` 时不设置变量，ASR 按 `transcription_unavailable` 报告，不影响应用启动；生产 release 构建不读取 Python/开发目录（`inflow-parsing` 的 dev 回退只在 `debug_assertions` 下存在）。
@@ -213,6 +213,8 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，`stageName` 为 `string`，任务详情读取不产生副作用。OpenAI 兼容/OpenCode Go 的非 `auto` 思考强度写为 `reasoning_effort`，Ollama 写为 `think`，`auto` 不发送对应键。
 
 ## 变更记录
+
+- 2026-12-16（`quick_capture_review.md` 15 项修复）：维持 **122 = 92 数据 + 30 纯窗口/桌面壳** 与 `desktop/src/bridge/generated/`（147 文件）零变更，仅 `set_capture_overlay_hover` 参数扩展可选 `seq?: number`；同步补强 `find_active_managed_image_by_sha256(..., security_level)`、`ingress` / `native_host`、Windows MSI `windows/uninstall-cleanup.wxs` 8 键清理（`Run\InfoWorld` 由 `hooks.nsh` 清理）、`capture-overlay` macOS Option A（保留 `TaoWindow` + `focusable: false` + `acceptFirstMouse: true` + `active_source_pid` 焦点归还）、双端划词与扩展/打包安全性。验证：`cmd /c scripts\check.cmd` **132 suites / 2216 passed / 0 failed / 5 ignored**、`inflow-core --lib export --locked` **2 passed**、`desktop/src-tauri` **104 passed / 0 failed**（94 lib + 10 `no_legacy_core`）、`node --test extensions/browser-clipper/protocol.test.mjs` **9 passed / 0 failed** + 6 份 JS `node --check` exit 0、前端 `npm test` **61 文件 / 635 passed / 0 failed** + `typecheck` + `build` exit 0、`candle.exe` 编译 `uninstall-cleanup.wxs` exit 0、`package-portable.ps1` AST 校验 exit 0（macOS 编译/运行与 Windows 实机 GUI/MSI 全量安装卸载未在本机执行）。
 
 - 2026-12-16（全局快速采集 Phase 1–5）：command 从 109 增至 **122 = 92 数据 + 30 纯窗口/桌面壳**（`DATA_COMMANDS` 新增 1 条 `confirm_selection_capture`；`WINDOW_COMMANDS` 新增 12 条：`dismiss_capture_overlay`、`set_capture_overlay_hover`、`open_captured_item_in_main`、`get_context_menu_settings`、`update_context_menu_settings`、`get_browser_bridge_settings`、`update_browser_bridge_settings`、`open_browser_extension_folder`、`exclude_selection_app`、`get_selection_capture_settings`、`update_selection_capture_settings`、`open_selection_accessibility_settings`），`desktop/src/bridge/generated/` 保持 **147 文件**不变，同步更新 `DesktopBridge`/`TauriDesktopBridge`/`MockDesktopBridge`/`bridgeStub` 与设置 UI 卡片文案。验证：`cmd /c scripts\check.cmd` **137 suites / 2316 passed / 0 failed / 5 ignored**、`inflow-core --lib export --locked` **2 passed**、`desktop/src-tauri` **101 passed**（91 lib + 10 `no_legacy_core`）、`node --test extensions/browser-clipper/protocol.test.mjs` **6 passed**、前端 `npm test` **61 文件 / 635 passed** + `typecheck` + `build` 通过；Windows 实机 GUI 交互及 macOS 14+ 编译/真机验收待在目标平台执行。
 

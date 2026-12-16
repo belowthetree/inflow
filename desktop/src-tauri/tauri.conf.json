@@ -74,6 +74,9 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "shadow": false,
+        "focus": false,
+        "focusable": false,
+        "acceptFirstMouse": true,
         "visible": false
       }
     ],

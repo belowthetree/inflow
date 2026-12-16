@@ -516,16 +516,27 @@ jobs:
           "$SIGN_BIN" verify --manifest "$MANIFEST_PATH" --sig "$SIG_PATH"
 
           EXT_DIR="${RUNNER_TEMP}/artifacts/extension"
-          EXT_ZIP="${EXT_DIR}/inflow-browser-clipper-${RELEASE_VERSION}.zip"
+          EXT_CHROMIUM_ZIP="${EXT_DIR}/inflow-browser-clipper-${RELEASE_VERSION}-chromium.zip"
+          EXT_FIREFOX_ZIP="${EXT_DIR}/inflow-browser-clipper-${RELEASE_VERSION}-firefox.zip"
           mkdir -p "$EXT_DIR"
           (
             cd "${GITHUB_WORKSPACE}/extensions/browser-clipper"
-            zip -r -q "$EXT_ZIP" . -x '*.test.*'
+            zip -r -q "$EXT_CHROMIUM_ZIP" . -x '*.test.*' 'manifest.firefox.json'
+          )
+          EXT_FIREFOX_STAGE="${RUNNER_TEMP}/stage-extension-firefox"
+          rm -rf "$EXT_FIREFOX_STAGE"
+          mkdir -p "$EXT_FIREFOX_STAGE"
+          cp -R "${GITHUB_WORKSPACE}/extensions/browser-clipper/." "$EXT_FIREFOX_STAGE/"
+          rm -f "$EXT_FIREFOX_STAGE"/*.test.*
+          mv -f "$EXT_FIREFOX_STAGE/manifest.firefox.json" "$EXT_FIREFOX_STAGE/manifest.json"
+          (
+            cd "$EXT_FIREFOX_STAGE"
+            zip -r -q "$EXT_FIREFOX_ZIP" .
           )
 
-          RELEASE_ASSETS=("$NSIS" "$PORTABLE" "$APP_TAR_GZ" "$DMG" "$MANIFEST_PATH" "$SIG_PATH" "$EXT_ZIP")
+          RELEASE_ASSETS=("$NSIS" "$PORTABLE" "$APP_TAR_GZ" "$DMG" "$MANIFEST_PATH" "$SIG_PATH" "$EXT_CHROMIUM_ZIP" "$EXT_FIREFOX_ZIP")
           if [ -n "$MSI" ]; then
-            RELEASE_ASSETS=("$NSIS" "$MSI" "$PORTABLE" "$APP_TAR_GZ" "$DMG" "$MANIFEST_PATH" "$SIG_PATH" "$EXT_ZIP")
+            RELEASE_ASSETS=("$NSIS" "$MSI" "$PORTABLE" "$APP_TAR_GZ" "$DMG" "$MANIFEST_PATH" "$SIG_PATH" "$EXT_CHROMIUM_ZIP" "$EXT_FIREFOX_ZIP")
           fi
 
           {
@@ -586,10 +597,9 @@ jobs:
             FILES+=("$MSI")
           fi
           FILES+=("$PORTABLE" "$APP_TAR_GZ" "$DMG" "$MANIFEST_PATH" "$SIG_PATH")
-          EXT_ZIP="$(find "${RUNNER_TEMP}/artifacts/extension" -type f -name '*.zip' 2>/dev/null | head -n 1 || true)"
-          if [ -n "$EXT_ZIP" ]; then
-            FILES+=("$EXT_ZIP")
-          fi
+          while IFS= read -r ext_zip; do
+            FILES+=("$ext_zip")
+          done < <(find "${RUNNER_TEMP}/artifacts/extension" -type f -name '*.zip' 2>/dev/null | sort || true)
 
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           jq -r '.notes' "$MANIFEST_PATH" > "$NOTES_FILE"

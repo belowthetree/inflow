@@ -24,8 +24,8 @@ use inflow_core::dto::{
     CaptureImageInput, CaptureImageMeta, CaptureImageUrlInput, CaptureTextInput, CaptureUrlInput,
 };
 use inflow_core::ingress::{
-    self, resolve_ingress_data_dir, IngressRequest, IngressResponse, INGRESS_PROTOCOL_VERSION,
-    MAX_IMAGE_INPUT_BYTES,
+    self, resolve_ingress_data_dir, IngressRequest, IngressResponse, IngressSendOutcome,
+    StartupLock, INGRESS_PROTOCOL_VERSION, MAX_IMAGE_INPUT_BYTES,
 };
 use inflow_core::{IwCore, IwError};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,8 @@ const MAX_CONCURRENT_TRANSFERS: usize = 8;
 const MAX_TRANSFER_ID_BYTES: usize = 128;
 const PING_TIMEOUT: Duration = Duration::from_millis(500);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
+const IMAGE_URL_CAPTURE_TIMEOUT: Duration = Duration::from_secs(65);
+const OFFLINE_STARTUP_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_TEXT_CHARS: usize = 380;
 
 const CHROMIUM_ORIGIN_PREFIX: &str = "chrome-extension://";
@@ -427,7 +429,7 @@ fn handle_ping(explicit_data_dir: Option<&Path>) -> NativeResponse {
     };
     let desktop_running = matches!(
         ingress::try_send(&data_dir, &IngressRequest::Ping, &[], PING_TIMEOUT),
-        Some(Ok(IngressResponse::Pong { .. }))
+        IngressSendOutcome::Responded(IngressResponse::Pong { .. })
     );
     NativeResponse {
         ok: true,
@@ -582,10 +584,72 @@ struct OfflineCaptureOutcome {
     message: String,
 }
 
+fn deliver_online_request(
+    data_dir: &Path,
+    request: &IngressRequest,
+    bin: &[u8],
+    capture_timeout: Duration,
+) -> NativeResponse {
+    match ingress::try_send(data_dir, request, bin, capture_timeout) {
+        IngressSendOutcome::Responded(IngressResponse::Ok {
+            message,
+            item_id,
+            deduplicated,
+            ..
+        }) => NativeResponse {
+            ok: true,
+            item_id,
+            deduplicated: Some(deduplicated),
+            queued_offline: Some(false),
+            message: Some(truncate_text(&message, MAX_RESPONSE_TEXT_CHARS)),
+            ..NativeResponse::default()
+        },
+        IngressSendOutcome::Responded(IngressResponse::Err { code, message }) => {
+            // Live desktop actively rejected this capture: surface its error
+            // without duplicating work into an offline fallback transaction.
+            NativeResponse::error(code, message)
+        }
+        IngressSendOutcome::Responded(IngressResponse::Pong { .. })
+        | IngressSendOutcome::TransportError(_)
+        | IngressSendOutcome::Unavailable => NativeResponse::error(
+            "desktop_ipc_error",
+            "桌面端处理超时或连接中断，为避免重复写入未执行离线保存，请在桌面端确认结果。",
+        ),
+    }
+}
+
 fn deliver_capture<F>(
     explicit_data_dir: Option<&Path>,
     request: IngressRequest,
     bin: Vec<u8>,
+    offline_fn: F,
+) -> NativeResponse
+where
+    F: FnOnce(&IwCore, Vec<u8>) -> Result<OfflineCaptureOutcome, IwError>,
+{
+    let capture_timeout = if matches!(request, IngressRequest::CaptureImageUrl { .. }) {
+        IMAGE_URL_CAPTURE_TIMEOUT
+    } else {
+        CAPTURE_TIMEOUT
+    };
+    deliver_capture_with_timeouts(
+        explicit_data_dir,
+        request,
+        bin,
+        PING_TIMEOUT,
+        capture_timeout,
+        OFFLINE_STARTUP_LOCK_TIMEOUT,
+        offline_fn,
+    )
+}
+
+fn deliver_capture_with_timeouts<F>(
+    explicit_data_dir: Option<&Path>,
+    request: IngressRequest,
+    bin: Vec<u8>,
+    ping_timeout: Duration,
+    capture_timeout: Duration,
+    lock_timeout: Duration,
     offline_fn: F,
 ) -> NativeResponse
 where
@@ -596,30 +660,35 @@ where
         Err(err) => return NativeResponse::from_iw_error(&err),
     };
 
-    if let Some(Ok(response)) = ingress::try_send(&data_dir, &request, &bin, CAPTURE_TIMEOUT) {
-        match response {
-            IngressResponse::Ok {
-                message,
-                item_id,
-                deduplicated,
-                ..
-            } => {
-                return NativeResponse {
-                    ok: true,
-                    item_id,
-                    deduplicated: Some(deduplicated),
-                    queued_offline: Some(false),
-                    message: Some(truncate_text(&message, MAX_RESPONSE_TEXT_CHARS)),
-                    ..NativeResponse::default()
-                };
-            }
-            IngressResponse::Err { code, message } => {
-                // Live desktop actively rejected this capture: surface its error
-                // without duplicating work into an offline fallback transaction.
-                return NativeResponse::error(code, message);
-            }
-            IngressResponse::Pong { .. } => {}
+    match ingress::try_send(&data_dir, &IngressRequest::Ping, &[], ping_timeout) {
+        IngressSendOutcome::Responded(IngressResponse::Pong { .. }) => {
+            return deliver_online_request(&data_dir, &request, &bin, capture_timeout);
         }
+        IngressSendOutcome::Responded(IngressResponse::Err { code, message }) => {
+            return NativeResponse::error(code, message);
+        }
+        IngressSendOutcome::TransportError(err) => return NativeResponse::from_iw_error(&err),
+        IngressSendOutcome::Unavailable
+        | IngressSendOutcome::Responded(IngressResponse::Ok { .. }) => {}
+    }
+
+    let Some(_lock) = StartupLock::acquire(&data_dir, lock_timeout) else {
+        if matches!(
+            ingress::try_send(&data_dir, &IngressRequest::Ping, &[], ping_timeout),
+            IngressSendOutcome::Responded(IngressResponse::Pong { .. })
+        ) {
+            return deliver_online_request(&data_dir, &request, &bin, capture_timeout);
+        }
+        return NativeResponse::error("desktop_starting", "桌面端正在启动中，请稍后重试。");
+    };
+
+    // Re-probe inside StartupLock in case desktop finished binding just before lock acquisition.
+    if matches!(
+        ingress::try_send(&data_dir, &IngressRequest::Ping, &[], ping_timeout),
+        IngressSendOutcome::Responded(IngressResponse::Pong { .. })
+    ) {
+        drop(_lock);
+        return deliver_online_request(&data_dir, &request, &bin, capture_timeout);
     }
 
     let core = match IwCore::open(Some(&data_dir)) {
@@ -1076,6 +1145,80 @@ mod tests {
             .expect("stored text")
             .expect("text exists");
         assert_eq!(text_item.source.label, "浏览器扩展");
+        core.shutdown();
+    }
+
+    #[test]
+    fn post_write_timeout_surfaces_ipc_error_without_offline_duplicate_write() {
+        let dir = TempDataDir::new();
+        let mut server = IngressServer::bind(dir.path(), |req, _| match req {
+            IngressRequest::Ping => IngressResponse::Pong {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                protocol_version: INGRESS_PROTOCOL_VERSION,
+                pid: std::process::id(),
+            },
+            IngressRequest::CaptureText { .. } => {
+                std::thread::sleep(Duration::from_millis(350));
+                IngressResponse::Ok {
+                    message: "late-ok".to_owned(),
+                    item_id: Some("late-1".to_owned()),
+                    deduplicated: false,
+                    count: 1,
+                }
+            }
+            _ => IngressResponse::Err {
+                code: "unsupported".to_owned(),
+                message: "unexpected".to_owned(),
+            },
+        })
+        .expect("bind slow server");
+
+        let resp = deliver_capture_with_timeouts(
+            Some(dir.path()),
+            IngressRequest::CaptureText {
+                input: CaptureTextInput {
+                    text: "不要双写到离线库".to_owned(),
+                    title: None,
+                    item_type: None,
+                    security_level: None,
+                    cloud_policy: None,
+                    source_app: Some("browser_extension".to_owned()),
+                    metadata: None,
+                },
+            },
+            Vec::new(),
+            Duration::from_millis(500),
+            Duration::from_millis(80),
+            Duration::from_millis(200),
+            |core, _| {
+                let captured = core.capture_text(CaptureTextInput {
+                    text: "不要双写到离线库".to_owned(),
+                    title: None,
+                    item_type: None,
+                    security_level: None,
+                    cloud_policy: None,
+                    source_app: Some("browser_extension".to_owned()),
+                    metadata: None,
+                })?;
+                Ok(OfflineCaptureOutcome {
+                    item_id: captured.item.id,
+                    title: captured.item.title,
+                    deduplicated: false,
+                    message: "offline".to_owned(),
+                })
+            },
+        );
+        server.shutdown();
+
+        assert!(!resp.ok);
+        assert_eq!(resp.error_code.as_deref(), Some("desktop_ipc_error"));
+
+        let core = IwCore::open(Some(dir.path())).expect("open offline db");
+        let items = core.list(20, 0).expect("list items");
+        assert!(
+            items.is_empty(),
+            "timeout after dispatch must never write an offline fallback copy"
+        );
         core.shutdown();
     }
 }

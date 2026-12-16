@@ -39,5 +39,8 @@
       "id": "clipper@inflow.app",
       "strict_min_version": "115.0"
     }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' blob: data:"
   }
 }

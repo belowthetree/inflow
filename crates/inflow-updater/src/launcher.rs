@@ -94,6 +94,7 @@ try {
         }
 
         $managed = @('inflow-desktop.exe', 'inflow.exe', 'whisper-cli.exe', 'pdfium.dll', 'DirectML.dll', 'README.txt', '.portable')
+        $managedDirs = @('browser-clipper')
         $backupDir = Join-Path $AppDir '.update-backup'
         if (Test-Path -LiteralPath $backupDir) {
             Remove-Item -LiteralPath $backupDir -Recurse -Force
@@ -108,6 +109,14 @@ try {
                 $backedUp += $name
             }
         }
+        $backedUpDirs = @()
+        foreach ($dirName in $managedDirs) {
+            $dstDir = Join-Path $AppDir $dirName
+            if (Test-Path -LiteralPath $dstDir -PathType Container) {
+                Copy-Item -LiteralPath $dstDir -Destination (Join-Path $backupDir $dirName) -Recurse -Force
+                $backedUpDirs += $dirName
+            }
+        }
 
         try {
             foreach ($name in $managed) {
@@ -115,6 +124,21 @@ try {
                 if (Test-Path -LiteralPath $src -PathType Leaf) {
                     $dst = Join-Path $AppDir $name
                     Copy-Item -LiteralPath $src -Destination $dst -Force
+                }
+            }
+            foreach ($dirName in $managedDirs) {
+                $srcDir = Join-Path $PayloadPath $dirName
+                if (Test-Path -LiteralPath $srcDir -PathType Container) {
+                    $dstDir = Join-Path $AppDir $dirName
+                    $dstNew = "$dstDir.new"
+                    if (Test-Path -LiteralPath $dstNew) {
+                        Remove-Item -LiteralPath $dstNew -Recurse -Force
+                    }
+                    Copy-Item -LiteralPath $srcDir -Destination $dstNew -Recurse -Force
+                    if (Test-Path -LiteralPath $dstDir) {
+                        Remove-Item -LiteralPath $dstDir -Recurse -Force
+                    }
+                    Move-Item -LiteralPath $dstNew -Destination $dstDir -Force
                 }
             }
         }
@@ -129,6 +153,28 @@ try {
                     }
                     catch {
                         Write-UpdateLog "Rollback failed for ${name}: $($_.Exception.Message)"
+                    }
+                }
+            }
+            foreach ($dirName in $managedDirs) {
+                $dstDir = Join-Path $AppDir $dirName
+                $dstNew = "$dstDir.new"
+                if (Test-Path -LiteralPath $dstNew) {
+                    Remove-Item -LiteralPath $dstNew -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            foreach ($dirName in $backedUpDirs) {
+                $bakDir = Join-Path $backupDir $dirName
+                $dstDir = Join-Path $AppDir $dirName
+                if (Test-Path -LiteralPath $bakDir -PathType Container) {
+                    try {
+                        if (Test-Path -LiteralPath $dstDir) {
+                            Remove-Item -LiteralPath $dstDir -Recurse -Force
+                        }
+                        Copy-Item -LiteralPath $bakDir -Destination $dstDir -Recurse -Force
+                    }
+                    catch {
+                        Write-UpdateLog "Rollback failed for dir ${dirName}: $($_.Exception.Message)"
                     }
                 }
             }
@@ -464,6 +510,19 @@ mod tests {
         fs::write(staging.join("README.txt"), "new-readme").unwrap();
         fs::write(staging.join(".portable"), "inflow-portable\n").unwrap();
         fs::write(app_dir.join("user-custom-note.txt"), "keep-me").unwrap();
+        fs::create_dir_all(app_dir.join("browser-clipper")).unwrap();
+        fs::write(
+            app_dir.join("browser-clipper").join("manifest.json"),
+            "old-manifest",
+        )
+        .unwrap();
+        fs::write(app_dir.join("browser-clipper").join("stale.js"), "stale").unwrap();
+        fs::create_dir_all(staging.join("browser-clipper")).unwrap();
+        fs::write(
+            staging.join("browser-clipper").join("manifest.json"),
+            "new-manifest",
+        )
+        .unwrap();
 
         // 1. Rollback test: lock target `DirectML.dll` exclusively in this process so copying over it fails mid-way.
         {
@@ -506,6 +565,11 @@ mod tests {
             fs::read_to_string(app_dir.join("user-custom-note.txt")).unwrap(),
             "keep-me"
         );
+        assert_eq!(
+            fs::read_to_string(app_dir.join("browser-clipper").join("manifest.json")).unwrap(),
+            "old-manifest"
+        );
+        assert!(app_dir.join("browser-clipper").join("stale.js").is_file());
 
         // 2. Clean success path after lock is released.
         let status = Command::new("powershell.exe")
@@ -541,6 +605,11 @@ mod tests {
             fs::read_to_string(app_dir.join("user-custom-note.txt")).unwrap(),
             "keep-me"
         );
+        assert_eq!(
+            fs::read_to_string(app_dir.join("browser-clipper").join("manifest.json")).unwrap(),
+            "new-manifest"
+        );
+        assert!(!app_dir.join("browser-clipper").join("stale.js").exists());
         assert!(!app_dir.join(".update-backup").exists());
         assert!(!staging.exists());
     }

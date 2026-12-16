@@ -68,7 +68,7 @@ pub async fn confirm_selection_capture(
         crate::capture_overlay::EVENT_LIBRARY_MUTATED,
         (),
     );
-    overlay.mark_selection_confirmed(std::time::Duration::from_millis(1500));
+    overlay.mark_selection_confirmed(&app, token, std::time::Duration::from_millis(1500));
     Ok(result)
 }
 

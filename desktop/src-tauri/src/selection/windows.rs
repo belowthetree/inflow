@@ -12,6 +12,7 @@ use windows::core::{BSTR, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -21,7 +22,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardSequenceNumber, GetOpenClipboardWindow, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -34,10 +36,12 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, SetWinEventHook,
     UIA_TextPatternId, UnhookWinEvent, HWINEVENTHOOK,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetDoubleClickTime, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
-    VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -45,21 +49,21 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
     GetCursorInfo, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
-    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, LoadCursorW,
-    PeekMessageW, PostThreadMessageW, SendMessageTimeoutW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, WindowFromPoint, CURSORINFO, CURSOR_SHOWING, EVENT_SYSTEM_FOREGROUND,
-    GA_ROOT, GUITHREADINFO, GWL_STYLE, HCURSOR, HTCLIENT, HWND_MESSAGE, IDC_IBEAM, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, SMTO_ABORTIFHUNG, SMTO_BLOCK, SM_CXDOUBLECLK, WH_MOUSE_LL,
-    WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_GETTEXT, WM_GETTEXTLENGTH,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_QUIT, WM_RBUTTONDOWN, WS_OVERLAPPED,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindowUnicode,
+    LoadCursorW, PeekMessageW, PostThreadMessageW, SendMessageTimeoutW, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CURSORINFO, CURSOR_SHOWING,
+    EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, GWL_STYLE, HCURSOR, HTCLIENT, HWND_MESSAGE,
+    IDC_IBEAM, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SMTO_ABORTIFHUNG, SMTO_BLOCK, SM_CXDOUBLECLK,
+    WH_MOUSE_LL, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_GETTEXT,
+    WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_QUIT, WM_RBUTTONDOWN, WS_OVERLAPPED,
 };
 
 use super::config::SelectionTriggerMode;
 use super::rules::{
     build_preview_text, clean_selected_text, detect_selection_kind, display_app_name,
-    is_excluded_process, should_allow_clipboard_fallback, GestureContext, ModifierState,
-    MouseGestureTracker, MAX_CLIPBOARD_FORMAT_BYTES,
+    is_excluded_process, is_terminal_window_class, should_allow_clipboard_fallback, GestureContext,
+    ModifierState, MouseGestureTracker, MAX_CLIPBOARD_FORMAT_BYTES,
 };
 use super::{
     is_selection_overlay_visible, selection_overlay_hwnd, SelectionDetected, SelectionEvent,
@@ -67,8 +71,16 @@ use super::{
 };
 
 const EM_GETSEL: u32 = 0x00B0;
+const EM_GETPASSWORDCHAR: u32 = 0x00D2;
 const ES_PASSWORD: i32 = 0x0020;
+const CF_TEXT: u32 = 1;
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
+const CF_DIB: u32 = 8;
+const CF_PALETTE: u32 = 9;
 const CF_UNICODETEXT: u32 = 13;
+const CF_ENHMETAFILE: u32 = 14;
+const CF_DIBV5: u32 = 17;
 
 static HOOK_TX: OnceLock<Mutex<Option<mpsc::SyncSender<WorkerMsg>>>> = OnceLock::new();
 
@@ -497,6 +509,26 @@ fn point_in_overlay(x: i32, y: i32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
 }
 
+fn query_dpi_scale_for_point(root_hwnd: isize, pt: POINT) -> f64 {
+    let hmonitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    if !hmonitor.is_invalid() {
+        let mut dpi_x: u32 = 0;
+        let mut dpi_y: u32 = 0;
+        if unsafe { GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+            && dpi_x >= 72
+        {
+            return f64::from(dpi_x) / 96.0;
+        }
+    }
+    if root_hwnd != 0 {
+        let dpi = unsafe { GetDpiForWindow(HWND(root_hwnd as *mut c_void)) };
+        if dpi >= 72 {
+            return f64::from(dpi) / 96.0;
+        }
+    }
+    1.0
+}
+
 fn build_gesture_context(x: i32, y: i32, timestamp_ms: u64) -> GestureContext {
     let pt = POINT { x, y };
     let hit_hwnd = unsafe { WindowFromPoint(pt) };
@@ -511,13 +543,14 @@ fn build_gesture_context(x: i32, y: i32, timestamp_ms: u64) -> GestureContext {
         }
     };
     let is_client_area = !hit_hwnd.is_invalid() && is_hit_client_area(hit_hwnd, x, y);
+    let scale_factor = query_dpi_scale_for_point(root_hwnd, pt);
     GestureContext {
         x,
         y,
         root_hwnd,
         timestamp_ms,
         is_client_area,
-        scale_factor: 1.0,
+        scale_factor,
         modifiers: read_modifiers(),
     }
 }
@@ -585,7 +618,7 @@ fn try_capture_selection(
     let mut raw_text: Option<String> = None;
 
     if let Some(uia_client) = uia {
-        match extract_via_uia(uia_client, cursor_phys, !from_hotkey) {
+        match extract_via_uia(uia_client, pid, cursor_phys, !from_hotkey) {
             UiExtraction::Password => return,
             UiExtraction::Text(text) => raw_text = Some(text),
             UiExtraction::Empty => {}
@@ -593,7 +626,7 @@ fn try_capture_selection(
     }
 
     if raw_text.is_none() && thread_id != 0 {
-        match extract_via_em_getsel(thread_id) {
+        match extract_via_em_getsel(thread_id, pid) {
             UiExtraction::Password => return,
             UiExtraction::Text(text) => raw_text = Some(text),
             UiExtraction::Empty => {}
@@ -601,9 +634,11 @@ fn try_capture_selection(
     }
 
     if raw_text.is_none() {
+        let is_term_class = is_terminal_hwnd_or_focus(root_hwnd, thread_id);
         raw_text = extract_via_clipboard_fallback(
             cfg.clipboard_fallback,
             &process_name,
+            is_term_class,
             pid,
             from_hotkey,
             clip_owner,
@@ -627,6 +662,7 @@ fn try_capture_selection(
         char_count,
         detected_kind,
         preview_text,
+        source_pid: pid as i32,
         source_process: process_name,
         source_app_name,
         cursor_phys,
@@ -670,13 +706,48 @@ fn is_fullscreen_or_busy() -> bool {
     state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE
 }
 
+fn query_window_class_name(hwnd: HWND) -> Option<String> {
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut class_buf = [0u16; 128];
+    let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+    if class_len <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&class_buf[..class_len as usize]).to_ascii_lowercase())
+}
+
+fn is_terminal_hwnd_or_focus(root_hwnd: HWND, thread_id: u32) -> bool {
+    if query_window_class_name(root_hwnd)
+        .is_some_and(|class_name| is_terminal_window_class(&class_name))
+    {
+        return true;
+    }
+    if thread_id != 0 {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetGUIThreadInfo(thread_id, &mut info) }.is_ok()
+            && !info.hwndFocus.is_invalid()
+            && query_window_class_name(info.hwndFocus)
+                .is_some_and(|class_name| is_terminal_window_class(&class_name))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn extract_via_uia(
     uia: &IUIAutomation,
+    target_pid: u32,
     cursor_phys: (i32, i32),
     allow_point_fallback: bool,
 ) -> UiExtraction {
     if let Ok(focused) = unsafe { uia.GetFocusedElement() } {
-        match extract_from_uia_element(&focused) {
+        match extract_from_uia_element(&focused, target_pid) {
             UiExtraction::Empty => {}
             outcome => return outcome,
         }
@@ -687,13 +758,19 @@ fn extract_via_uia(
             y: cursor_phys.1,
         };
         if let Ok(at_point) = unsafe { uia.ElementFromPoint(pt) } {
-            return extract_from_uia_element(&at_point);
+            return extract_from_uia_element(&at_point, target_pid);
         }
     }
     UiExtraction::Empty
 }
 
-fn extract_from_uia_element(elem: &IUIAutomationElement) -> UiExtraction {
+fn extract_from_uia_element(elem: &IUIAutomationElement, target_pid: u32) -> UiExtraction {
+    let Ok(elem_pid) = (unsafe { elem.CurrentProcessId() }) else {
+        return UiExtraction::Empty;
+    };
+    if elem_pid != target_pid as i32 {
+        return UiExtraction::Empty;
+    }
     if unsafe { elem.CurrentIsPassword() }.is_ok_and(|b| b.as_bool()) {
         return UiExtraction::Password;
     }
@@ -733,7 +810,7 @@ fn extract_from_uia_element(elem: &IUIAutomationElement) -> UiExtraction {
     }
 }
 
-fn extract_via_em_getsel(thread_id: u32) -> UiExtraction {
+fn extract_via_em_getsel(thread_id: u32, target_pid: u32) -> UiExtraction {
     let mut info = GUITHREADINFO {
         cbSize: size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
@@ -742,18 +819,37 @@ fn extract_via_em_getsel(thread_id: u32) -> UiExtraction {
         return UiExtraction::Empty;
     }
     let focus_hwnd = info.hwndFocus;
-    let mut class_buf = [0u16; 128];
-    let class_len = unsafe { GetClassNameW(focus_hwnd, &mut class_buf) };
-    if class_len <= 0 {
+    let mut focus_pid: u32 = 0;
+    let _ = unsafe { GetWindowThreadProcessId(focus_hwnd, Some(&mut focus_pid)) };
+    if focus_pid != target_pid {
         return UiExtraction::Empty;
     }
-    let class_name =
-        String::from_utf16_lossy(&class_buf[..class_len as usize]).to_ascii_lowercase();
-    if !class_name.contains("edit") {
+    let Some(class_name) = query_window_class_name(focus_hwnd) else {
+        return UiExtraction::Empty;
+    };
+    if class_name != "edit" {
+        return UiExtraction::Empty;
+    }
+    if !unsafe { IsWindowUnicode(focus_hwnd) }.as_bool() {
         return UiExtraction::Empty;
     }
     let style = unsafe { GetWindowLongW(focus_hwnd, GWL_STYLE) };
     if (style & ES_PASSWORD) != 0 {
+        return UiExtraction::Password;
+    }
+    let mut pwd_char: usize = 0;
+    let pwd_ok = unsafe {
+        SendMessageTimeoutW(
+            focus_hwnd,
+            EM_GETPASSWORDCHAR,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            100,
+            Some(&mut pwd_char),
+        )
+    };
+    if pwd_ok.0 != 0 && pwd_char != 0 {
         return UiExtraction::Password;
     }
 
@@ -812,6 +908,9 @@ fn extract_via_em_getsel(thread_id: u32) -> UiExtraction {
     }
     let actual_len = copied.min(buf.len());
     if end > actual_len || start >= end {
+        return UiExtraction::Empty;
+    }
+    if (0xDC00..=0xDFFF).contains(&buf[start]) || (0xD800..=0xDBFF).contains(&buf[end - 1]) {
         return UiExtraction::Empty;
     }
     UiExtraction::Text(String::from_utf16_lossy(&buf[start..end]))
@@ -907,34 +1006,67 @@ fn is_same_or_lower_integrity(target_pid: u32) -> bool {
     target_rid <= self_rid
 }
 
-fn wait_for_modifiers_released(timeout: Duration) -> ModifierState {
-    let deadline = Instant::now() + timeout;
+fn any_mouse_button_down() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+        .into_iter()
+        .any(|vk| (unsafe { GetAsyncKeyState(i32::from(vk.0)) } as u16 & 0x8000) != 0)
+}
+
+fn foreground_window_matches_pid(target_pid: u32) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let mut fg_pid: u32 = 0;
+    let _ = unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+    fg_pid != 0 && fg_pid == target_pid
+}
+
+fn wait_for_safe_fallback_input(from_hotkey: bool) -> Option<ModifierState> {
+    if any_mouse_button_down() {
+        return None;
+    }
+    let initial = read_modifiers();
+    if !initial.any_held() {
+        return Some(initial);
+    }
+    if !from_hotkey && !initial.only_selection_modifiers_held() {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(500);
     loop {
-        let mods = read_modifiers();
-        if !mods.any_held() || Instant::now() >= deadline {
-            return mods;
+        if Instant::now() >= deadline {
+            return None;
         }
         thread::sleep(Duration::from_millis(15));
+        if any_mouse_button_down() {
+            return None;
+        }
+        let mods = read_modifiers();
+        if !mods.any_held() {
+            return Some(mods);
+        }
+        if !from_hotkey && !mods.only_selection_modifiers_held() {
+            return None;
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_via_clipboard_fallback(
     clipboard_fallback: bool,
     process_name: &str,
+    is_terminal_class: bool,
     target_pid: u32,
     from_hotkey: bool,
     clip_owner: Option<HWND>,
     ibeam_cursor: HCURSOR,
     last_fallback_at: &mut Option<Instant>,
 ) -> Option<String> {
-    if !clipboard_fallback {
+    if !clipboard_fallback || is_terminal_class {
         return None;
     }
-    let modifiers = if from_hotkey {
-        wait_for_modifiers_released(Duration::from_millis(300))
-    } else {
-        read_modifiers()
-    };
+    let modifiers = wait_for_safe_fallback_input(from_hotkey)?;
     let is_ibeam = is_ibeam_cursor(ibeam_cursor);
     let same_or_lower = is_same_or_lower_integrity(target_pid);
     let elapsed_ms = last_fallback_at.map(|t| t.elapsed().as_millis() as u64);
@@ -950,27 +1082,40 @@ fn extract_via_clipboard_fallback(
     ) {
         return None;
     }
+    if !foreground_window_matches_pid(target_pid) {
+        return None;
+    }
     *last_fallback_at = Some(Instant::now());
 
     let owner = clip_owner?;
     let (seq_before, snapshot) = snapshot_clipboard(owner)?;
 
+    if any_mouse_button_down()
+        || read_modifiers().any_held()
+        || !foreground_window_matches_pid(target_pid)
+    {
+        return None;
+    }
     send_ctrl_c();
 
-    let mut changed = false;
-    for _ in 0..12 {
+    let mut changed_seq: Option<u32> = None;
+    let mut settled_open = false;
+    for _ in 0..25 {
         thread::sleep(Duration::from_millis(10));
-        if unsafe { GetClipboardSequenceNumber() } != seq_before {
-            changed = true;
-            break;
+        let cur = unsafe { GetClipboardSequenceNumber() };
+        if cur != seq_before {
+            changed_seq = Some(cur);
+            let open_hwnd = unsafe { GetOpenClipboardWindow() }.unwrap_or_default();
+            if open_hwnd.is_invalid() {
+                settled_open = true;
+                break;
+            }
         }
     }
 
-    if !changed {
-        return None;
-    }
-
-    read_text_and_restore_clipboard(owner, &snapshot)
+    changed_seq?;
+    let expected_seq = changed_seq.filter(|_| settled_open);
+    read_text_and_restore_clipboard(owner, expected_seq, &snapshot)
 }
 
 fn open_clipboard_retry(owner: HWND) -> bool {
@@ -983,27 +1128,78 @@ fn open_clipboard_retry(owner: HWND) -> bool {
     false
 }
 
-fn register_privacy_formats() -> (u32, u32, u32) {
-    let history_name = HSTRING::from("CanIncludeInClipboardHistory");
-    let cloud_name = HSTRING::from("CanUploadToCloudClipboard");
-    let exclude_name = HSTRING::from("ExcludeClipboardContentFromMonitorProcessing");
-    unsafe {
-        (
-            RegisterClipboardFormatW(&history_name),
-            RegisterClipboardFormatW(&cloud_name),
-            RegisterClipboardFormatW(&exclude_name),
-        )
+struct RegisteredClipFormats {
+    history: u32,
+    cloud: u32,
+    exclude: u32,
+    data_object: u32,
+    ole_private: u32,
+}
+
+impl RegisteredClipFormats {
+    fn skip_on_snapshot(&self) -> [u32; 5] {
+        [
+            self.history,
+            self.cloud,
+            self.exclude,
+            self.data_object,
+            self.ole_private,
+        ]
     }
 }
 
-fn is_non_hglobal_format(fmt: u32) -> bool {
-    matches!(fmt, 2 | 3 | 9 | 14 | 0x80..=0x8E | 0x0200..=0x03FF)
+fn register_privacy_formats() -> RegisteredClipFormats {
+    let history_name = HSTRING::from("CanIncludeInClipboardHistory");
+    let cloud_name = HSTRING::from("CanUploadToCloudClipboard");
+    let exclude_name = HSTRING::from("ExcludeClipboardContentFromMonitorProcessing");
+    let data_obj_name = HSTRING::from("DataObject");
+    let ole_priv_name = HSTRING::from("Ole Private Data");
+    unsafe {
+        RegisteredClipFormats {
+            history: RegisterClipboardFormatW(&history_name),
+            cloud: RegisterClipboardFormatW(&cloud_name),
+            exclude: RegisterClipboardFormatW(&exclude_name),
+            data_object: RegisterClipboardFormatW(&data_obj_name),
+            ole_private: RegisterClipboardFormatW(&ole_priv_name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardFormatAction {
+    Copy,
+    Skip,
+    Abort,
+}
+
+fn classify_clipboard_format(
+    fmt: u32,
+    has_dib: bool,
+    has_text: bool,
+    skip_formats: &[u32],
+) -> ClipboardFormatAction {
+    if fmt != 0 && skip_formats.contains(&fmt) {
+        return ClipboardFormatAction::Skip;
+    }
+    if matches!(fmt, CF_BITMAP | CF_PALETTE) && has_dib {
+        return ClipboardFormatAction::Skip;
+    }
+    if matches!(fmt, CF_METAFILEPICT | CF_ENHMETAFILE) && (has_dib || has_text) {
+        return ClipboardFormatAction::Skip;
+    }
+    if matches!(
+        fmt,
+        CF_BITMAP | CF_METAFILEPICT | CF_PALETTE | CF_ENHMETAFILE | 0x80..=0x8E | 0x0200..=0x03FF
+    ) {
+        return ClipboardFormatAction::Abort;
+    }
+    ClipboardFormatAction::Copy
 }
 
 type ClipboardSnapshot = Vec<(u32, Vec<u8>)>;
 
 fn snapshot_clipboard(owner: HWND) -> Option<(u32, ClipboardSnapshot)> {
-    let (fmt_history, fmt_cloud, fmt_exclude) = register_privacy_formats();
+    let formats = register_privacy_formats();
     if !open_clipboard_retry(owner) {
         return None;
     }
@@ -1019,18 +1215,31 @@ fn snapshot_clipboard(owner: HWND) -> Option<(u32, ClipboardSnapshot)> {
     let _clip_guard = ClipGuard;
 
     let seq_before = unsafe { GetClipboardSequenceNumber() };
-    let mut entries: ClipboardSnapshot = Vec::new();
+    let mut format_ids: Vec<u32> = Vec::new();
     let mut fmt = 0u32;
     loop {
         fmt = unsafe { EnumClipboardFormats(fmt) };
         if fmt == 0 {
             break;
         }
-        if fmt == fmt_history || fmt == fmt_cloud || fmt == fmt_exclude {
-            continue;
-        }
-        if is_non_hglobal_format(fmt) {
-            return None;
+        format_ids.push(fmt);
+    }
+
+    let has_dib = format_ids.iter().any(|&f| matches!(f, CF_DIB | CF_DIBV5));
+    let has_text = format_ids
+        .iter()
+        .any(|&f| matches!(f, CF_TEXT | CF_UNICODETEXT));
+    let skip_list = formats.skip_on_snapshot();
+
+    let mut entries: ClipboardSnapshot = Vec::new();
+    let mut total_bytes: usize = 0;
+    let total_budget = MAX_CLIPBOARD_FORMAT_BYTES.saturating_mul(2);
+
+    for fmt in format_ids {
+        match classify_clipboard_format(fmt, has_dib, has_text, &skip_list) {
+            ClipboardFormatAction::Skip => continue,
+            ClipboardFormatAction::Abort => return None,
+            ClipboardFormatAction::Copy => {}
         }
         let Ok(handle) = (unsafe { GetClipboardData(fmt) }) else {
             return None;
@@ -1044,6 +1253,9 @@ fn snapshot_clipboard(owner: HWND) -> Option<(u32, ClipboardSnapshot)> {
         if size == 0 || size > MAX_CLIPBOARD_FORMAT_BYTES {
             return None;
         }
+        if total_bytes.saturating_add(size) > total_budget {
+            return None;
+        }
         let locked = unsafe { GlobalLock(hglobal) };
         if locked.is_null() {
             return None;
@@ -1052,14 +1264,19 @@ fn snapshot_clipboard(owner: HWND) -> Option<(u32, ClipboardSnapshot)> {
         // `size` bytes until `GlobalUnlock` is called below.
         let bytes = unsafe { std::slice::from_raw_parts(locked.cast::<u8>(), size).to_vec() };
         let _ = unsafe { GlobalUnlock(hglobal) };
+        total_bytes = total_bytes.saturating_add(bytes.len());
         entries.push((fmt, bytes));
     }
 
     Some((seq_before, entries))
 }
 
-fn read_text_and_restore_clipboard(owner: HWND, snapshot: &[(u32, Vec<u8>)]) -> Option<String> {
-    let (fmt_history, fmt_cloud, fmt_exclude) = register_privacy_formats();
+fn read_text_and_restore_clipboard(
+    owner: HWND,
+    expected_seq: Option<u32>,
+    snapshot: &[(u32, Vec<u8>)],
+) -> Option<String> {
+    let formats = register_privacy_formats();
     if !open_clipboard_retry(owner) {
         return None;
     }
@@ -1076,13 +1293,15 @@ fn read_text_and_restore_clipboard(owner: HWND, snapshot: &[(u32, Vec<u8>)]) -> 
 
     let extracted = read_cf_unicode_text();
 
-    if unsafe { EmptyClipboard() }.is_ok() && !snapshot.is_empty() {
+    let seq_unchanged =
+        expected_seq.is_some_and(|exp| unsafe { GetClipboardSequenceNumber() } == exp);
+    if seq_unchanged && unsafe { EmptyClipboard() }.is_ok() && !snapshot.is_empty() {
         for (fmt, bytes) in snapshot {
             let _ = write_clipboard_bytes(*fmt, bytes);
         }
-        let _ = write_clipboard_dword(fmt_history, 0);
-        let _ = write_clipboard_dword(fmt_cloud, 0);
-        let _ = write_clipboard_dword(fmt_exclude, 1);
+        let _ = write_clipboard_dword(formats.history, 0);
+        let _ = write_clipboard_dword(formats.cloud, 0);
+        let _ = write_clipboard_dword(formats.exclude, 1);
     }
 
     extracted
@@ -1178,5 +1397,63 @@ fn send_ctrl_c() {
     ];
     unsafe {
         let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_format_classifier_handles_synthesized_gdi_and_ole_formats() {
+        let skip = [49_100, 49_101, 49_102, 49_200, 49_201];
+
+        // Privacy / DataObject / Ole Private Data skipped cleanly without aborting.
+        assert_eq!(
+            classify_clipboard_format(49_200, true, false, &skip),
+            ClipboardFormatAction::Skip
+        );
+        assert_eq!(
+            classify_clipboard_format(49_201, false, true, &skip),
+            ClipboardFormatAction::Skip
+        );
+
+        // Synthesized CF_BITMAP / CF_PALETTE skipped when DIB exists, aborted otherwise.
+        assert_eq!(
+            classify_clipboard_format(CF_BITMAP, true, false, &skip),
+            ClipboardFormatAction::Skip
+        );
+        assert_eq!(
+            classify_clipboard_format(CF_PALETTE, true, false, &skip),
+            ClipboardFormatAction::Skip
+        );
+        assert_eq!(
+            classify_clipboard_format(CF_BITMAP, false, false, &skip),
+            ClipboardFormatAction::Abort
+        );
+
+        // Office CF_ENHMETAFILE skipped when text or DIB exists, aborted alone.
+        assert_eq!(
+            classify_clipboard_format(CF_ENHMETAFILE, false, true, &skip),
+            ClipboardFormatAction::Skip
+        );
+        assert_eq!(
+            classify_clipboard_format(CF_ENHMETAFILE, false, false, &skip),
+            ClipboardFormatAction::Abort
+        );
+
+        // Standard HGLOBAL and unknown GDI/owner ranges.
+        assert_eq!(
+            classify_clipboard_format(CF_UNICODETEXT, false, true, &skip),
+            ClipboardFormatAction::Copy
+        );
+        assert_eq!(
+            classify_clipboard_format(15, false, false, &skip),
+            ClipboardFormatAction::Copy
+        );
+        assert_eq!(
+            classify_clipboard_format(0x0205, false, false, &skip),
+            ClipboardFormatAction::Abort
+        );
     }
 }

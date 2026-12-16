@@ -6,12 +6,12 @@
 //! Base64 bloat on images and without triggering Windows Firewall dialogs or
 //! opening the local port to arbitrary browser Fetch/XHR requests.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -19,10 +19,12 @@ use inflow_domain::limits;
 pub use inflow_domain::limits::{MAX_CONTEXT_MENU_BATCH, MAX_IMAGE_INPUT_BYTES};
 use inflow_domain::{IwError, Result};
 use inflow_storage::paths::resolve_data_dir;
+use inflow_storage::platform::{default_dir_acl, AclOutcome};
 use ring::hmac::{self, HMAC_SHA256};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::dto::{CaptureImageMeta, CaptureImageUrlInput, CaptureTextInput, CaptureUrlInput};
 
@@ -37,9 +39,21 @@ pub const INGRESS_HEADER_LEN: usize = 4 + INGRESS_TOKEN_LEN + 4 + 4;
 /// Discovery file name below `<data_dir>/tmp`.
 pub const INGRESS_FILE_NAME: &str = "desktop-ingress.json";
 
-const MAX_CONCURRENT_CONNECTIONS: usize = 16;
+const MAX_CONCURRENT_CONNECTIONS: usize = 128;
+const HEADER_READ_DEADLINE: Duration = Duration::from_secs(2);
 const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Outcome of probing or delivering an `IFW1` frame via [`try_send`].
+#[derive(Debug)]
+pub enum IngressSendOutcome {
+    /// No active/matching desktop ingress answered before sending or during `Ping` auth.
+    Unavailable,
+    /// The running desktop processed the request and returned an `IngressResponse`.
+    Responded(IngressResponse),
+    /// A post-write read/serialization/timeout error occurred while talking to a live server.
+    TransportError(IwError),
+}
 
 /// Endpoint discovery record persisted under `<data_dir>/tmp/desktop-ingress.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,10 +130,47 @@ pub fn ingress_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join("tmp").join(INGRESS_FILE_NAME)
 }
 
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    if let Ok(exact) = fs::canonicalize(path) {
+        return exact;
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut prefix = abs.clone();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canon) = fs::canonicalize(&prefix) {
+            let mut out = canon;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (
+            prefix.file_name().map(|s| s.to_os_string()),
+            prefix.parent(),
+        ) {
+            (Some(name), Some(parent)) => {
+                suffix.push(name);
+                prefix = parent.to_path_buf();
+            }
+            _ => return abs,
+        }
+    }
+}
+
 /// Deterministic 16-hex-character identifier for a data directory path.
+///
+/// Canonicalizes the deepest existing ancestor so callers computing the hash
+/// before `<data_dir>` exists match callers hashing after directory creation.
 #[must_use]
 pub fn data_dir_hash(data_dir: &Path) -> String {
-    let normalized = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let normalized = canonicalize_existing_prefix(data_dir);
     let mut text = normalized.to_string_lossy().into_owned();
     if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
         text = format!(r"\\{unc}");
@@ -140,6 +191,39 @@ pub fn data_dir_hash(data_dir: &Path) -> String {
     hex
 }
 
+/// Read and validate the `<data_dir>/tmp/desktop-ingress.json` discovery file.
+#[must_use]
+pub fn read_endpoint(data_dir: &Path) -> Option<IngressEndpoint> {
+    let endpoint_path = ingress_file_path(data_dir);
+    let raw = fs::read_to_string(&endpoint_path).ok()?;
+    let endpoint = serde_json::from_str::<IngressEndpoint>(&raw).ok()?;
+    if endpoint.version != INGRESS_PROTOCOL_VERSION {
+        return None;
+    }
+    if endpoint.data_dir_hash != data_dir_hash(data_dir) {
+        return None;
+    }
+    Some(endpoint)
+}
+
+/// POSIX liveness check for peer process IDs reported in `desktop-ingress.json`.
+#[cfg(unix)]
+#[must_use]
+pub fn is_unix_pid_alive(pid: u32) -> bool {
+    let Ok(pid_t) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid_t <= 0 {
+        return false;
+    }
+    // SAFETY: Signal `0` validates existence/permission without sending a signal.
+    let rc = unsafe { libc::kill(pid_t, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// Running authenticated loopback ingress server inside the desktop process.
 pub struct IngressServer {
     addr: SocketAddr,
@@ -147,6 +231,7 @@ pub struct IngressServer {
     endpoint: IngressEndpoint,
     shutdown: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
+    conn_handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl IngressServer {
@@ -181,6 +266,8 @@ impl IngressServer {
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_thread = Arc::clone(&shutdown);
         let active_connections = Arc::new(AtomicUsize::new(0));
+        let conn_handles: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+        let conn_handles_thread = Arc::clone(&conn_handles);
         let handler = Arc::new(handler);
 
         let join = thread::Builder::new()
@@ -193,21 +280,30 @@ impl IngressServer {
                     let Ok(stream) = stream_result else {
                         continue;
                     };
-                    if active_connections.load(Ordering::Acquire) >= MAX_CONCURRENT_CONNECTIONS {
+                    let prev = active_connections.fetch_add(1, Ordering::AcqRel);
+                    if prev >= MAX_CONCURRENT_CONNECTIONS {
+                        active_connections.fetch_sub(1, Ordering::AcqRel);
                         let _ = stream.shutdown(Shutdown::Both);
                         continue;
                     }
                     let guard_counter = Arc::clone(&active_connections);
                     let handler = Arc::clone(&handler);
-                    guard_counter.fetch_add(1, Ordering::AcqRel);
-                    let spawn_res = thread::Builder::new()
+                    match thread::Builder::new()
                         .name("iw-ingress-conn".to_owned())
                         .spawn(move || {
                             let _guard = ConnectionCounterGuard(guard_counter);
                             handle_connection(stream, &token, handler.as_ref());
-                        });
-                    if spawn_res.is_err() {
-                        active_connections.fetch_sub(1, Ordering::AcqRel);
+                        }) {
+                        Ok(handle) => {
+                            let mut handles = conn_handles_thread
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            handles.retain(|h| !h.is_finished());
+                            handles.push(handle);
+                        }
+                        Err(_) => {
+                            active_connections.fetch_sub(1, Ordering::AcqRel);
+                        }
                     }
                 }
             })
@@ -222,6 +318,7 @@ impl IngressServer {
             endpoint,
             shutdown,
             join: Some(join),
+            conn_handles,
         })
     }
 
@@ -231,13 +328,21 @@ impl IngressServer {
         self.addr.port()
     }
 
-    /// Stop accepting new frames, wake the accept loop, and remove the discovery file.
+    /// Stop accepting new frames, wait for active connection threads, and
+    /// remove the discovery file.
     pub fn shutdown(&mut self) {
         if !self.shutdown.swap(true, Ordering::AcqRel) {
             let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
         }
         if let Some(join) = self.join.take() {
             let _ = join.join();
+        }
+        let remaining = {
+            let mut handles = self.conn_handles.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *handles)
+        };
+        for handle in remaining {
+            let _ = handle.join();
         }
         let _ = remove_own_endpoint_file(&self.endpoint_path, &self.endpoint);
     }
@@ -265,9 +370,20 @@ fn handle_connection(
     let _ = stream.set_read_timeout(Some(SOCKET_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
 
-    let (json_bytes, bin_bytes) = match read_frame(&mut stream, expected_token) {
+    let header_deadline = Instant::now() + HEADER_READ_DEADLINE;
+    let (json_bytes, bin_bytes) = match read_frame(
+        &mut stream,
+        expected_token,
+        header_deadline,
+        SOCKET_IO_TIMEOUT,
+    ) {
         Ok(parts) => parts,
-        Err(FrameReadError::AuthOrProtocol) => {
+        Err(
+            FrameReadError::AuthOrProtocol
+            | FrameReadError::EofBeforeHeader
+            | FrameReadError::Timeout
+            | FrameReadError::Io(_),
+        ) => {
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }
@@ -297,57 +413,78 @@ fn handle_connection(
 
 /// Probe and send one request to a running desktop ingress if available.
 ///
-/// Returns `None` when the discovery file is missing/stale/mismatched or the
-/// loopback port is unreachable, so callers can safely fall back to offline
-/// startup or direct core execution.
+/// Explicitly separates unreachable/unauthenticated peers ([`IngressSendOutcome::Unavailable`])
+/// from post-write read timeouts or mid-flight errors ([`IngressSendOutcome::TransportError`])
+/// so callers never fall back to concurrent offline database writes after a request was dispatched.
 pub fn try_send(
     data_dir: &Path,
     request: &IngressRequest,
     bin: &[u8],
     timeout: Duration,
-) -> Option<Result<IngressResponse>> {
-    let endpoint_path = ingress_file_path(data_dir);
-    let raw = fs::read_to_string(&endpoint_path).ok()?;
-    let endpoint = serde_json::from_str::<IngressEndpoint>(&raw).ok()?;
-    if endpoint.version != INGRESS_PROTOCOL_VERSION {
-        return None;
-    }
-    if endpoint.data_dir_hash != data_dir_hash(data_dir) {
-        return None;
-    }
-    let token = decode_token_hex(&endpoint.token_hex)?;
+) -> IngressSendOutcome {
+    let Some(endpoint) = read_endpoint(data_dir) else {
+        return IngressSendOutcome::Unavailable;
+    };
+    let Some(token) = decode_token_hex(&endpoint.token_hex) else {
+        return IngressSendOutcome::Unavailable;
+    };
     let addr = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT.min(timeout)).ok()?;
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT.min(timeout)) else {
+        return IngressSendOutcome::Unavailable;
+    };
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
 
     let json_bytes = match serde_json::to_vec(request) {
         Ok(bytes) => bytes,
         Err(error) => {
-            return Some(Err(IwError::internal(format!(
+            return IngressSendOutcome::TransportError(IwError::internal(format!(
                 "failed to serialize ingress request: {error}"
-            ))));
+            )));
         }
     };
     if let Err(error) = write_frame(&mut stream, &token, &json_bytes, bin) {
-        return Some(Err(error));
+        return IngressSendOutcome::TransportError(error);
     }
-    let (resp_json, _) = match read_frame(&mut stream, &token) {
+
+    let is_ping = matches!(request, IngressRequest::Ping);
+    let header_deadline = Instant::now() + timeout;
+    let (resp_json, _) = match read_frame(&mut stream, &token, header_deadline, timeout) {
         Ok(parts) => parts,
-        Err(FrameReadError::AuthOrProtocol) => return None,
+        Err(FrameReadError::EofBeforeHeader | FrameReadError::AuthOrProtocol) if is_ping => {
+            return IngressSendOutcome::Unavailable;
+        }
         Err(FrameReadError::BadRequest(msg)) => {
-            return Some(Err(IwError::internal(msg)));
+            return IngressSendOutcome::TransportError(IwError::internal(msg));
+        }
+        Err(FrameReadError::Timeout) => {
+            return IngressSendOutcome::TransportError(IwError::internal(
+                "timed out waiting for desktop ingress response",
+            ));
+        }
+        Err(FrameReadError::Io(err)) => {
+            return IngressSendOutcome::TransportError(IwError::internal(format!(
+                "failed reading desktop ingress response: {err}"
+            )));
+        }
+        Err(FrameReadError::EofBeforeHeader | FrameReadError::AuthOrProtocol) => {
+            return IngressSendOutcome::TransportError(IwError::internal(
+                "desktop ingress closed connection or returned invalid frame",
+            ));
         }
     };
     match serde_json::from_slice::<IngressResponse>(&resp_json) {
-        Ok(response) => Some(Ok(response)),
-        Err(error) => Some(Err(IwError::internal(format!(
+        Ok(response) => IngressSendOutcome::Responded(response),
+        Err(error) => IngressSendOutcome::TransportError(IwError::internal(format!(
             "failed to decode ingress response: {error}"
-        )))),
+        ))),
     }
 }
 
 enum FrameReadError {
+    EofBeforeHeader,
+    Timeout,
+    Io(std::io::Error),
     AuthOrProtocol,
     BadRequest(String),
 }
@@ -384,14 +521,88 @@ fn write_frame(
         .map_err(|error| IwError::internal(format!("failed writing ingress frame: {error}")))
 }
 
-fn read_frame(
-    reader: &mut impl Read,
-    expected_token: &[u8; INGRESS_TOKEN_LEN],
-) -> std::result::Result<(Vec<u8>, Vec<u8>), FrameReadError> {
+fn read_header_with_deadline(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> std::result::Result<[u8; INGRESS_HEADER_LEN], FrameReadError> {
     let mut header = [0u8; INGRESS_HEADER_LEN];
-    if reader.read_exact(&mut header).is_err() {
-        return Err(FrameReadError::AuthOrProtocol);
+    let mut total_read = 0usize;
+    while total_read < INGRESS_HEADER_LEN {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(FrameReadError::Timeout);
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let _ = stream.set_read_timeout(Some(remaining.max(Duration::from_millis(1))));
+        match stream.read(&mut header[total_read..]) {
+            Ok(0) => {
+                if total_read == 0 {
+                    return Err(FrameReadError::EofBeforeHeader);
+                }
+                return Err(FrameReadError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "eof while reading ingress header",
+                )));
+            }
+            Ok(n) => {
+                total_read += n;
+                if total_read >= 4 && header[..4] != INGRESS_MAGIC {
+                    return Err(FrameReadError::AuthOrProtocol);
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(FrameReadError::Timeout);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(FrameReadError::Io(err)),
+        }
     }
+    Ok(header)
+}
+
+fn read_exact_with_timeout(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+) -> std::result::Result<(), FrameReadError> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => {
+                return Err(FrameReadError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "eof while reading ingress payload",
+                )));
+            }
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(FrameReadError::Timeout);
+            }
+            Err(err) => return Err(FrameReadError::Io(err)),
+        }
+    }
+    Ok(())
+}
+
+fn read_frame(
+    stream: &mut TcpStream,
+    expected_token: &[u8; INGRESS_TOKEN_LEN],
+    header_deadline: Instant,
+    body_timeout: Duration,
+) -> std::result::Result<(Vec<u8>, Vec<u8>), FrameReadError> {
+    let header = read_header_with_deadline(stream, header_deadline)?;
     if header[..4] != INGRESS_MAGIC {
         return Err(FrameReadError::AuthOrProtocol);
     }
@@ -406,13 +617,12 @@ fn read_frame(
         ));
     }
 
+    let _ = stream.set_read_timeout(Some(body_timeout));
     let mut json_buf = vec![0u8; json_len];
-    if reader.read_exact(&mut json_buf).is_err() {
-        return Err(FrameReadError::AuthOrProtocol);
-    }
+    read_exact_with_timeout(stream, &mut json_buf)?;
     let mut bin_buf = vec![0u8; bin_len];
-    if bin_len > 0 && reader.read_exact(&mut bin_buf).is_err() {
-        return Err(FrameReadError::AuthOrProtocol);
+    if bin_len > 0 {
+        read_exact_with_timeout(stream, &mut bin_buf)?;
     }
     Ok((json_buf, bin_buf))
 }
@@ -436,8 +646,24 @@ fn write_endpoint_atomic(path: &Path, endpoint: &IngressEndpoint) -> Result<()> 
     let payload = serde_json::to_string_pretty(endpoint).map_err(|error| {
         IwError::internal(format!("failed serializing ingress endpoint: {error}"))
     })?;
-    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let temp_name = format!(".desktop-ingress.{}.tmp", Uuid::now_v7());
+    let temp = match path.parent() {
+        Some(parent) => parent.join(temp_name),
+        None => PathBuf::from(temp_name),
+    };
     write_restricted_file(&temp, payload.as_bytes())?;
+
+    let acl = default_dir_acl();
+    match acl.restrict_file(&temp) {
+        Ok(AclOutcome::Hardened) => {}
+        Ok(AclOutcome::Unsupported) | Err(_) => {
+            let _ = fs::remove_file(&temp);
+            return Err(IwError::internal(
+                "failed restricting ingress endpoint permissions",
+            ));
+        }
+    }
+
     if let Err(rename_err) = fs::rename(&temp, path) {
         if path.exists() {
             let _ = fs::remove_file(path);
@@ -454,28 +680,42 @@ fn write_endpoint_atomic(path: &Path, endpoint: &IngressEndpoint) -> Result<()> 
             )));
         }
     }
-    Ok(())
+
+    match acl.restrict_file(path) {
+        Ok(AclOutcome::Hardened) => Ok(()),
+        Ok(AclOutcome::Unsupported) | Err(_) => {
+            let _ = fs::remove_file(path);
+            Err(IwError::internal(
+                "failed verifying ingress endpoint permissions",
+            ))
+        }
+    }
 }
 
 #[cfg(unix)]
 fn write_restricted_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::fs::OpenOptions;
     use std::os::unix::fs::OpenOptionsExt;
 
     let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .write(true)
         .mode(0o600)
         .open(path)
         .map_err(|error| IwError::internal(format!("failed opening ingress endpoint: {error}")))?;
     file.write_all(bytes)
+        .and_then(|()| file.sync_all())
         .map_err(|error| IwError::internal(format!("failed writing ingress endpoint: {error}")))
 }
 
 #[cfg(not(unix))]
 fn write_restricted_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    fs::write(path, bytes)
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| IwError::internal(format!("failed opening ingress endpoint: {error}")))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
         .map_err(|error| IwError::internal(format!("failed writing ingress endpoint: {error}")))
 }
 
@@ -572,7 +812,6 @@ enum LockAttempt {
 fn try_acquire_lock_at(lock_path: &Path, deadline: Instant) -> LockAttempt {
     #[cfg(windows)]
     {
-        use std::fs::OpenOptions;
         use std::os::windows::fs::OpenOptionsExt;
 
         loop {
@@ -597,8 +836,7 @@ fn try_acquire_lock_at(lock_path: &Path, deadline: Instant) -> LockAttempt {
     }
     #[cfg(unix)]
     {
-        use std::fs::OpenOptions;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         use std::os::unix::io::AsRawFd;
 
         let Ok(file) = OpenOptions::new()
@@ -607,20 +845,36 @@ fn try_acquire_lock_at(lock_path: &Path, deadline: Instant) -> LockAttempt {
             .create(true)
             .truncate(false)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(lock_path)
         else {
             return LockAttempt::UnusableDir;
         };
+        let Ok(meta) = file.metadata() else {
+            return LockAttempt::UnusableDir;
+        };
+        // SAFETY: `geteuid()` requires no pointers and cannot fail.
+        let uid = unsafe { libc::geteuid() };
+        if !meta.is_file() || meta.uid() != uid {
+            return LockAttempt::UnusableDir;
+        }
         loop {
             // SAFETY: `file.as_raw_fd()` is an open descriptor owned by `file`.
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc == 0 {
                 return LockAttempt::Acquired(StartupLock { _file: file });
             }
-            if Instant::now() >= deadline {
-                return LockAttempt::TimedOut;
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            match errno {
+                Some(code) if code == libc::EINTR => continue,
+                Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN => {
+                    if Instant::now() >= deadline {
+                        return LockAttempt::TimedOut;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                _ => return LockAttempt::UnusableDir,
             }
-            thread::sleep(Duration::from_millis(20));
         }
     }
     #[cfg(not(any(windows, unix)))]
@@ -659,12 +913,13 @@ mod tests {
         })
         .expect("bind ingress");
 
-        let ping = try_send(data_dir, &IngressRequest::Ping, &[], Duration::from_secs(2))
-            .expect("ingress available")
-            .expect("ping ok");
+        let ping = match try_send(data_dir, &IngressRequest::Ping, &[], Duration::from_secs(2)) {
+            IngressSendOutcome::Responded(resp) => resp,
+            other => panic!("expected Pong response, got {other:?}"),
+        };
         assert!(matches!(ping, IngressResponse::Pong { .. }));
 
-        let img_resp = try_send(
+        let img_resp = match try_send(
             data_dir,
             &IngressRequest::CaptureImage {
                 meta: CaptureImageMeta {
@@ -674,9 +929,10 @@ mod tests {
             },
             &[1, 2, 3, 4],
             Duration::from_secs(2),
-        )
-        .expect("ingress available")
-        .expect("image ok");
+        ) {
+            IngressSendOutcome::Responded(resp) => resp,
+            other => panic!("expected CaptureImage response, got {other:?}"),
+        };
         assert_eq!(
             img_resp,
             IngressResponse::Ok {
@@ -718,17 +974,101 @@ mod tests {
 
         // Mismatched dataDirHash is ignored.
         let other = TempDataDir::new();
-        assert!(try_send(
-            other.path(),
-            &IngressRequest::Ping,
-            &[],
-            Duration::from_secs(1),
-        )
-        .is_none());
+        assert!(matches!(
+            try_send(
+                other.path(),
+                &IngressRequest::Ping,
+                &[],
+                Duration::from_secs(1),
+            ),
+            IngressSendOutcome::Unavailable
+        ));
 
         server.shutdown();
         assert!(!ingress_file_path(data_dir).exists());
-        assert!(try_send(data_dir, &IngressRequest::Ping, &[], Duration::from_secs(1),).is_none());
+        assert!(matches!(
+            try_send(data_dir, &IngressRequest::Ping, &[], Duration::from_secs(1)),
+            IngressSendOutcome::Unavailable
+        ));
+    }
+
+    #[test]
+    fn post_write_timeout_returns_transport_error_and_hash_ignores_dir_creation() {
+        let dir = TempDataDir::new();
+        let future_data_dir = dir.path().join("not-yet-created").join("vault");
+        let hash_before = data_dir_hash(&future_data_dir);
+        fs::create_dir_all(&future_data_dir).expect("create future data dir");
+        let hash_after = data_dir_hash(&future_data_dir);
+        assert_eq!(hash_before, hash_after);
+
+        let mut server = IngressServer::bind(&future_data_dir, |req, _| match req {
+            IngressRequest::CaptureText { .. } => {
+                thread::sleep(Duration::from_millis(350));
+                IngressResponse::Ok {
+                    message: "late".to_owned(),
+                    item_id: Some("late-1".to_owned()),
+                    deduplicated: false,
+                    count: 1,
+                }
+            }
+            _ => IngressResponse::Pong {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                protocol_version: INGRESS_PROTOCOL_VERSION,
+                pid: std::process::id(),
+            },
+        })
+        .expect("bind slow server");
+
+        let outcome = try_send(
+            &future_data_dir,
+            &IngressRequest::CaptureText {
+                input: CaptureTextInput {
+                    text: "hello".to_owned(),
+                    title: None,
+                    item_type: None,
+                    security_level: None,
+                    cloud_policy: None,
+                    source_app: None,
+                    metadata: None,
+                },
+            },
+            &[],
+            Duration::from_millis(80),
+        );
+        assert!(
+            matches!(outcome, IngressSendOutcome::TransportError(_)),
+            "post-write timeout must not collapse into Unavailable: {outcome:?}"
+        );
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn slow_partial_header_times_out_within_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().expect("local addr");
+        let hold = thread::spawn(move || {
+            let (mut client, _) = TcpStream::connect(addr)
+                .map(|s| (s, ()))
+                .expect("connect client");
+            client.write_all(b"IF").expect("write partial magic");
+            thread::sleep(Duration::from_millis(250));
+            let _ = client;
+        });
+
+        let (mut server_stream, _) = listener.accept().expect("accept client");
+        let err = match read_header_with_deadline(
+            &mut server_stream,
+            Instant::now() + Duration::from_millis(60),
+        ) {
+            Ok(_) => panic!("partial slow header must time out"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, FrameReadError::Timeout),
+            "expected FrameReadError::Timeout"
+        );
+        let _ = hold.join();
     }
 
     #[test]

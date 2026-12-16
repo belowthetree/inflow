@@ -29,7 +29,7 @@ pub(crate) fn format_context_menu_icon(exe_path: &Path) -> String {
 }
 
 /// Formats the Windows `command` value passing `--capture-path` and `placeholder`
-/// (`"%1"` for files/folders or `"%V"` for directory background).
+/// (`"%1"` for files/folders or `r"%V\."` for directory background).
 #[cfg(any(windows, test))]
 pub(crate) fn format_context_menu_command(exe_path: &Path, placeholder: &str) -> String {
     format!(
@@ -395,7 +395,7 @@ mod platform {
             write_shell_verb(KEY_FILES, &icon, &item_cmd, true)?;
             write_shell_verb(KEY_DIRECTORY, &icon, &item_cmd, true)?;
             if include_background {
-                let bg_cmd = format_context_menu_command(exe_path, "%V");
+                let bg_cmd = format_context_menu_command(exe_path, r"%V\.");
                 write_shell_verb(KEY_BACKGROUND, &icon, &bg_cmd, false)?;
             } else {
                 delete_shell_verb(KEY_BACKGROUND)?;
@@ -757,8 +757,8 @@ mod tests {
             r#""C:\Program Files\信息流\inflow-desktop.exe" --capture-path "%1""#
         );
         assert_eq!(
-            format_context_menu_command(local, "%V"),
-            r#""C:\Program Files\信息流\inflow-desktop.exe" --capture-path "%V""#
+            format_context_menu_command(local, r"%V\."),
+            r#""C:\Program Files\信息流\inflow-desktop.exe" --capture-path "%V\.""#
         );
 
         let unc = Path::new(r"\\?\UNC\server\共享目录\inflow-desktop.exe");

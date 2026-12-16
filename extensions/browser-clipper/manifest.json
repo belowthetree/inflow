@@ -9,6 +9,7 @@
     "nativeMessaging",
     "scripting",
     "activeTab",
+    "declarativeNetRequestWithHostAccess",
     "notifications",
     "offscreen"
   ],

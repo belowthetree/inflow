@@ -39,9 +39,10 @@ pub fn dismiss_capture_overlay(
 #[tauri::command]
 pub fn set_capture_overlay_hover(
     hovered: bool,
+    seq: Option<u64>,
     manager: State<'_, CaptureOverlayManager>,
 ) -> Result<(), String> {
-    manager.set_hover(hovered);
+    manager.set_hover(hovered, seq);
     Ok(())
 }
 
@@ -138,9 +139,10 @@ pub fn update_browser_bridge_settings(
 /// 在系统原生文件管理器中打开随应用分发的 `browser-clipper` 浏览器扩展目录。
 #[tauri::command]
 pub fn open_browser_extension_folder(
+    app: tauri::AppHandle,
     manager: State<'_, BrowserBridgeManager>,
 ) -> Result<(), IwError> {
-    manager.open_extension_folder()
+    manager.open_extension_folder(&app)
 }
 
 /// 读取快速搜索快捷键设置与操作系统当前热键注册状态。

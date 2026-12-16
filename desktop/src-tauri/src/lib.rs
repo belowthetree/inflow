@@ -59,6 +59,7 @@ pub fn run() {
 
     let initial_capture_paths = launch_args.capture_paths.clone();
     let launched_silently = launch_args.autostart || !launch_args.capture_paths.is_empty();
+    let retry_launch_args = launch_args;
 
     let app = match tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("inflow-asset", asset_protocol::handle_asset_protocol)
@@ -81,10 +82,14 @@ pub fn run() {
             // a worker or unwinding a panic out of Tauri setup.
             if let Err(error) = embedded.start_worker() {
                 if error.code() == ErrorCode::JobStateError {
+                    embedded.shutdown();
+                    drop(startup_lock.take());
+                    if capture_ingress::try_handoff_only(&retry_launch_args) {
+                        std::process::exit(0);
+                    }
                     eprintln!(
                         "提示：已有另一个信息流实例正在运行（可能最小化在右下角系统托盘）。\n请从系统托盘打开主窗口，或右键托盘图标选择「退出信息流」后再重新启动。"
                     );
-                    embedded.shutdown();
                     std::process::exit(2);
                 }
                 return Err(error.into());

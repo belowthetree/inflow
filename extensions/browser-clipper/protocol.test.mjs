@@ -9,16 +9,19 @@ import {
   base64ToBytes,
   bytesToBase64,
   CHUNK_BYTES,
+  createPortClient,
   deriveFileNameFromUrl,
   detectImageFormat,
   HOST_NAME,
   MAX_IMAGE_BYTES,
   needsRasterization,
   parseDataImageUrl,
+  readResponseBytesBounded,
   sendNativeRequest,
   sliceIntoChunks,
   uploadImageChunks,
 } from "./lib/protocol.js";
+import { ensureSvgExplicitDimensions } from "./lib/rasterize.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -253,6 +256,11 @@ test("manifests and exported 16/32/48/128 PNG icons match repository invariants"
 
   assert.equal(firefox.key, undefined);
   assert.ok(!firefox.permissions.includes("offscreen"));
+  assert.ok(chromium.permissions.includes("declarativeNetRequestWithHostAccess"));
+  assert.match(
+    firefox.content_security_policy?.extension_pages ?? "",
+    /script-src 'self'/,
+  );
   assert.deepEqual(firefox.background.scripts, ["background.js"]);
   assert.equal(firefox.browser_specific_settings.gecko.id, "clipper@inflow.app");
 
@@ -262,4 +270,73 @@ test("manifests and exported 16/32/48/128 PNG icons match repository invariants"
     assert.equal(buf.readUInt32BE(16), size);
     assert.equal(buf.readUInt32BE(20), size);
   }
+});
+
+test("readResponseBytesBounded stops streaming above limit and merges valid chunks", async () => {
+  const validStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1, 2, 3]));
+      controller.enqueue(new Uint8Array([4, 5]));
+      controller.close();
+    },
+  });
+  const okBytes = await readResponseBytesBounded(
+    new Response(validStream, { headers: { "content-length": "5" } }),
+    10,
+  );
+  assert.deepEqual([...okBytes], [1, 2, 3, 4, 5]);
+
+  let cancelled = false;
+  const abortController = new AbortController();
+  const oversizedStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await assert.rejects(
+    readResponseBytesBounded(
+      new Response(oversizedStream),
+      6,
+      abortController,
+    ),
+    /20 MiB/,
+  );
+  assert.equal(abortController.signal.aborted, true);
+  assert.equal(cancelled, true);
+});
+
+test("createPortClient rejects on request timeout and disconnects port", async () => {
+  let disconnected = false;
+  const stallingConnect = () => ({
+    onMessage: { addListener() {} },
+    onDisconnect: { addListener() {} },
+    postMessage() {},
+    disconnect() {
+      disconnected = true;
+    },
+  });
+
+  const client = createPortClient(stallingConnect, null, { timeoutMs: 25 });
+  await assert.rejects(client.send({ type: "ping" }), /超时/);
+  assert.equal(disconnected, true);
+  assert.equal(client.isClosed, true);
+});
+
+test("ensureSvgExplicitDimensions adds numeric width/height from viewBox", () => {
+  const svg = '<svg viewBox="0 0 1200 600" xmlns="http://www.w3.org/2000/svg"><rect /></svg>';
+  const out = new TextDecoder().decode(
+    ensureSvgExplicitDimensions(new TextEncoder().encode(svg), 800),
+  );
+  assert.match(out, /\bwidth="800"/);
+  assert.match(out, /\bheight="400"/);
+
+  const percentSvg = '<svg width="100%" viewBox="0 0 400 200"></svg>';
+  const outPercent = new TextDecoder().decode(
+    ensureSvgExplicitDimensions(new TextEncoder().encode(percentSvg), 8192),
+  );
+  assert.match(outPercent, /\bwidth="400"/);
+  assert.match(outPercent, /\bheight="200"/);
 });

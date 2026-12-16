@@ -10,12 +10,12 @@
 
 1. 打开浏览器扩展管理页（`chrome://extensions` 或 `edge://extensions`）。
 2. 开启右上角 **开发者模式**。
-3. 在桌面端设置页点击 **打开扩展目录**（或解压发行包内附带的 `inflow-browser-clipper-<version>.zip`）。
+3. 在桌面端设置页点击 **打开扩展目录**（或解压发行包内附带的 `inflow-browser-clipper-<version>-chromium.zip`）。
 4. 点击 **加载已解压的扩展程序**，选择该扩展目录（使用根目录下的 `manifest.json`）。
 5. 内置固定扩展 ID 为 `aighemglggbcphhpfhmagdcjmmlfgdkn`，可直接与本地宿主 `com.inflow.desktop` 通信。
 
 ### Firefox
 
-1. 如使用压缩包或扩展目录副本，请将其中的 `manifest.firefox.json` 重命名并覆盖为 `manifest.json`（Firefox 需使用 `background.scripts` 与 `browser_specific_settings.gecko`）。
+1. 如从发行包安装，可直接解压 `inflow-browser-clipper-<version>-firefox.zip`；如直接加载仓库/扩展目录副本，请将其中的 `manifest.firefox.json` 重命名并覆盖为 `manifest.json`（Firefox 需使用 `background.scripts` 与 `browser_specific_settings.gecko`）。
 2. 打开 `about:debugging#/runtime/this-firefox`。
 3. 点击 **临时载入附加组件…**，选择该目录中的 `manifest.json`。

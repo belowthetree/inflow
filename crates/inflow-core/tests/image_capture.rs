@@ -83,6 +83,7 @@ fn capture_image_bytes_persists_managed_image_dedups_and_skips_watch_targets() {
     assert!(first.job_id.is_some());
     assert_eq!(first.item.title, "系统架构图");
     assert_eq!(first.item.primary_type.as_str(), "image");
+    assert_eq!(first.item.category.as_deref(), Some("图片"));
     assert_eq!(first.item.save_mode.as_str(), "managed");
     assert_eq!(first.item.source.kind.as_str(), "url");
     assert_eq!(
@@ -106,6 +107,23 @@ fn capture_image_bytes_persists_managed_image_dedups_and_skips_watch_targets() {
     assert!(dup.deduplicated);
     assert!(dup.job_id.is_none());
     assert_eq!(dup.item.id, first.item.id);
+
+    // Same bytes & same page at Private security level must NOT collapse into Normal item.
+    let private_copy = core
+        .capture_image_bytes(CaptureImageInput {
+            bytes: png.clone(),
+            meta: CaptureImageMeta {
+                source_url: Some("https://example.com/posts/1".to_owned()),
+                security_level: Some(SecurityLevel::Private),
+                cloud_policy: Some(CloudPolicy::LocalOnly),
+                enqueue_parse: false,
+                ..CaptureImageMeta::default()
+            },
+        })
+        .expect("capture private image separately");
+    assert!(!private_copy.deduplicated);
+    assert_ne!(private_copy.item.id, first.item.id);
+    assert_eq!(private_copy.item.category.as_deref(), Some("图片"));
 
     // Different page does not fold.
     let other_page = core
@@ -246,10 +264,37 @@ fn capture_image_url_uses_transport_and_rejects_non_image_bodies() {
         })
         .expect("capture image url");
     assert_eq!(captured.item.primary_type.as_str(), "image");
+    assert_eq!(captured.item.category.as_deref(), Some("图片"));
     assert_eq!(
         captured.item.source.location.as_deref(),
         Some("https://example.com/article")
     );
+
+    let cjk_dir = TempDataDir::new();
+    let cjk_core = IwCore::open(Some(cjk_dir.path())).expect("open core");
+    let cjk_img = cjk_core
+        .capture_image_bytes(CaptureImageInput {
+            bytes: encode_png(10, 10),
+            meta: CaptureImageMeta {
+                file_name: Some("系统架构图.png".to_owned()),
+                enqueue_parse: false,
+                ..CaptureImageMeta::default()
+            },
+        })
+        .expect("capture cjk filename");
+    assert_eq!(cjk_img.item.title, "系统架构图.png");
+
+    let evil_img = cjk_core
+        .capture_image_bytes(CaptureImageInput {
+            bytes: encode_png(11, 11),
+            meta: CaptureImageMeta {
+                file_name: Some("../../evil/图:1?.jpg".to_owned()),
+                enqueue_parse: false,
+                ..CaptureImageMeta::default()
+            },
+        })
+        .expect("capture sanitized filename");
+    assert_eq!(evil_img.item.title, "图1.png");
 
     let bad_dir = TempDataDir::new();
     let bad_core = IwCore::open(Some(bad_dir.path()))

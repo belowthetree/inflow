@@ -89,7 +89,7 @@ flowchart LR
 
 执行不变量：
 1. **先对象库、后单事务写库**：调用 [`ObjectStore::put_bytes`](../crates/inflow-storage/src/objects.rs#L182) 写入 `<data_dir>/objects/ab/cd/<sha256>`，利用内容寻址自动完成物理字节去重。
-2. **逻辑去重**：在 [`crates/inflow-storage/src/repositories.rs`](../crates/inflow-storage/src/repositories.rs) 新增 `find_active_managed_image_by_sha256(conn, sha256, source_url)`；若库中已存在未软删除、相同 `sha256` 且相同规范化 `source_url`（或同为空）的 `ItemType::Image + StorageMode::Managed` 条目，直接返回 `deduplicated: true, job_id: None`，不重复入队。
+2. **逻辑去重**：在 [`crates/inflow-storage/src/repositories.rs`](../crates/inflow-storage/src/repositories.rs) 新增 `find_active_managed_image_by_sha256(conn, sha256, source_url, security_level)`；写入前先计算内存字节 SHA-256 并在写事务内加 `security_level` 条件复查未软删、相同 `sha256` 与相同规范化 `source_url`（或同为空）的 `ItemType::Image + StorageMode::Managed` 条目，防止 `normal`/`private` 跨安全级别误去重或并发重复写。图片分类显式按 `SourceKind::File` 归为 `"图片"`，并由 `asset_preview::captured_image_decode_limits()` 统一限幅解码、`webpage.rs` 对每跳 HTTP 请求通过 `resolve_to_addrs` 绑定已校验解析 IP 防止 DNS 重绑定。
 3. **无监控写入与安全来源映射**：单事务写入 `ItemType::Image`、`ItemFormat::Image`、`StorageMode::Managed` 与首个 `Revision`，**绝不写入 `watch_targets`**。来源行规则：
    - 存在有效 HTTP(S) `source_url`（或 `source_url` 缺失而 `image_url` 为有效 HTTP(S)）时：写入 `SourceKind::Url`（`uri_or_path` 为规范化后的 HTTP(S) URL），保留 [`ItemDetail.tsx`](../desktop/src/components/ItemDetail.tsx#L1015-L1030) 与 [`open_item_url`](../desktop/src-tauri/src/commands/folder.rs#L148-L158) 的回跳能力；
    - 来源为 `data:` / `blob:` 或无 HTTP(S) URL 时：绝不将 `data:`/`blob:` 写入 `SourceKind::Url`，改记为 `SourceKind::File` 并使用合成标识 `inline-image:<item_id>` 满足 `Source::from_parts` 非空约束；`core.rs::item_source` 会过滤该 `inline-image:` 合成标识而不暴露给 `ItemSource.location`，[`resolve_item_location`](../crates/inflow-core/src/folder.rs#L1091) 会自然回落至 `assets` 的 `object_key` 供「打开/定位」。
@@ -169,12 +169,12 @@ flowchart TD
 为节省 WebView2 内存与启动开销，划词动作条与桌面右下角采集轻提示**共用同一个预热透明窗口 `capture-overlay`**（全应用仅新增 **1 个** WebView）：
 
 - **窗口配置**：在 [`tauri.conf.json`](../desktop/src-tauri/tauri.conf.json)、[`vite.config.ts`](../desktop/vite.config.ts) 与新增最小权限 `desktop/src-tauri/capabilities/capture-overlay.json`（仅允许 `core:event:allow-listen` 与 `core:event:allow-unlisten`）中声明 `capture-overlay.html`：
-  - `decorations: false`、`transparent: true`、`alwaysOnTop: true`、`skipTaskbar: true`、`shadow: false`、`resizable: false`、`focus: false`、`visible: false`。
+  - `decorations: false`、`transparent: true`、`alwaysOnTop: true`、`skipTaskbar: true`、`shadow: false`、`resizable: false`、`focus: false`、`focusable: false`、`acceptFirstMouse: true`、`visible: false`；前端按 `seq` 绑定槽位 `key`、`activeSeqRef` 防过期悬停回调并在所有交互按钮与 Toast 槽位拦截 `onMouseDown` `preventDefault()`。
   - 前端样式自动监听并同步主窗口的浅色「晨雾」/ 深色「石墨」主题（复用 [`theme.ts`](../desktop/src/lib/theme.ts) 的 `localStorage` 与 `storage` 事件）。
 - **绝不抢夺宿主窗口焦点**：
   - **Windows（Phase 1/4）**：在窗口初始化时追加扩展样式 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`；显窗一律使用 `ShowWindow(hwnd, SW_SHOWNOACTIVATE)` 与 `SetWindowPos(..., SWP_NOACTIVATE)`；通过窗口子类回调拦截 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。若实机测试发现部分 WebView2/Chromium 版本在未激活窗口上拒绝触发 DOM `click`，则在鼠标按下前记录 `prev_hwnd = GetForegroundWindow()`，短暂放行点击并在命令执行后立即切回 `prev_hwnd`（点击「查看」跳转主窗口除外）。
-  - **macOS（Phase 5）**：复用 [`quick_search.rs`](../desktop/src-tauri/src/quick_search.rs#L709-L729) 的 `NSWindowCollectionBehavior::CanJoinAllSpaces | FullScreenAuxiliary` 与 `setHidesOnDeactivate(false)`，设置面板层级为 `NSPopUpMenuWindowLevel`，调用 `orderFrontRegardless()` 显窗（不调用 `activateIgnoringOtherApps`）。
-- **工作区定位与防遮挡**：复用 [`quick_search.rs`](../desktop/src-tauri/src/quick_search.rs#L547-L664) 的光标所在显示器 `WorkArea`（支持多屏负坐标与混合 DPI 换算）：
+  - **macOS（Phase 5，Option A 保留 `TaoWindow`）**：显式**不**将 `TaoWindow` cast 为 `NSPanel`（`objc2 0.6.5` `AnyObject::set_class` 要求严格等大小且 `TaoWindow` 与 `NSPanel` 为同级子类、`TaoWindowDelegate` 直接解引用 `TaoWindow` ivars），保留 `TaoWindow` 并启用 `"focus": false, "focusable": false, "acceptFirstMouse": true`、配置 `NSWindowCollectionBehavior::{CanJoinAllSpaces, FullScreenAuxiliary, Stationary, IgnoresCycle}`、`setHidesOnDeactivate(false)` 与 `NSPopUpMenuWindowLevel`、`orderFrontRegardless()` 显窗；工作区监听忽略自身 PID 激活事件，同时记录 `active_source_pid`，在确认采集或非「查看主窗口」关闭后自动将焦点还给原宿主应用。
+- **工作区定位与防遮挡**：统一由 [`quick_search.rs`](../desktop/src-tauri/src/quick_search.rs) 提供 Windows `rcWork` 与 macOS `NSScreen` Cocoa 坐标的多屏 `resolve_monitor_for_point` 解析，配合锁同步的 `OVERLAY_VISIBLE` / `OVERLAY_RECT_*` 与 `seq`/`token` 校验：
   - **`toast` 模式**：锚定当前显示器工作区右下角（距底/右边缘各留 `16px` 逻辑间距）。
   - **`selection` 模式**：默认锚定在鼠标抬起坐标下方 `12px` 逻辑像素处并水平居中于光标；若底部将超出工作区（靠近任务栏/Dock），自动翻转到光标上方 `12px`，左右始终钳制在当前屏幕 `WorkArea` 内。
 
@@ -236,8 +236,8 @@ flowchart TD
 
 | 平台 | Tier 1：零副作用首选（不碰剪贴板、不发模拟按键） | Tier 2：受控回退（覆盖 Chrome / Electron / 微信等未暴露文本树的控件） |
 | --- | --- | --- |
-| **Windows** | 通过 `IUIAutomation::GetFocusedElement`（失败回退 `ElementFromPoint`）获取元素 → 校验 `CurrentIsPassword == false` → 读取 `IUIAutomationTextPattern::GetSelection`；若为传统 Win32 `Edit`/`RichEdit` 控件，追加 `SendMessageTimeoutW(EM_GETSEL, 100ms)` 兜底。 | 仅在满足全部守卫时执行：<br>1. `clipboardFallback == true` 且非 **终端黑名单**（`cmd.exe`、`powershell.exe`、`pwsh.exe`、`windowsterminal.exe`、`wt.exe`、`mintty.exe`、`putty.exe`、`alacritty.exe`、`wezterm-gui.exe`、`kitty.exe`，严防向终端发送 `Ctrl+C` 触发 `SIGINT` 误杀正在运行的命令）；<br>2. 当前光标为 `IDC_IBEAM`（文本输入/可选光标，排除画布拖拽/图标误触发）；<br>3. 所有物理修饰键已抬起（防止与 `Shift` 拼成 `Ctrl+Shift+C` 意外打开浏览器 DevTools）；<br>4. 目标窗口非管理员权限（UIPI 同级或更低），记录 `GetClipboardSequenceNumber()`，备份现有剪贴板格式（若单格式超 `16 MiB` 或为延迟渲染句柄则直接放弃不破坏用户数据）→ `SendInput(Ctrl+C)` → 轮询最多 `120ms` 等待序列号递增并读取 `CF_UNICODETEXT` → 原样恢复快照，并在恢复及中间写入时附带 `CanIncludeInClipboardHistory = 0` 与 `ExcludeClipboardContentFromMonitorProcessing = 1` 避免污染 `Win+V` 剪贴板历史；<br>5. 两次回退间隔至少 `250ms`。 |
-| **macOS**（Phase 5） | 通过 `AXUIElementCreateSystemWide` → `kAXFocusedUIElementAttribute` → 跳过 `AXSecureTextField` 与 `IsSecureEventInputEnabled()` → 读取 `kAXSelectedTextAttribute`。 | 同理，仅在 `clipboardFallback == true`、非终端黑名单（`Terminal`、`iTerm2`、`Warp`、`Alacritty`、`WezTerm`、`kitty`）、无修饰键残余时执行：记录 `NSPasteboard.changeCount` 与已有数据快照 → 发送 `CGEvent` `Cmd+C` → 最多等待 `120ms` 读取纯文本 → 还原剪贴板原状并附带隐私标记（无辅助功能权限时用户也可改用第 5.2 节 `NSServices` 右键菜单）。 |
+| **Windows** | 经 `GetDpiForMonitor`/`GetDpiForWindow` 换算像素坐标，通过 `IUIAutomation::GetFocusedElement`（核对 `CurrentProcessId == target_pid` 且 `CurrentIsPassword == false`，失败回退 `ElementFromPoint`）读取 `IUIAutomationTextPattern::GetSelection`；对传统 Win32 `Edit`（`IsWindowUnicode` + `EM_GETPASSWORDCHAR == 0` + UTF-16 代理对边界对齐）通过 `SendMessageTimeoutW(EM_GETSEL, 100ms)` 兜底。 | 仅在满足全部守卫时执行：<br>1. `clipboardFallback == true` 且非 29 项 **终端黑名单**（校验窗口句柄及焦点控件类名，含 `cmd.exe`、`powershell.exe`、`pwsh.exe`、`windowsterminal.exe`、`wt.exe`、`mintty.exe`、`putty.exe`、`alacritty.exe`、`wezterm-gui.exe`、`kitty.exe` 等）；<br>2. 当前光标为 `IDC_IBEAM` 且无鼠标按键按下；<br>3. 等待 500ms 释放仅划词修饰键且前台窗口 PID 匹配；<br>4. 目标窗口非管理员权限，检查 `GetOpenClipboardWindow` 空闲并备份非合成剪贴板格式（跳过 `CF_BITMAP`/`CF_PALETTE`/`CF_METAFILEPICT`/`CF_ENHMETAFILE`/`DataObject`/`Ole Private Data`，超 16 MiB 或延迟渲染则放弃）→ `SendInput(Ctrl+C)` → 轮询最多 250ms 等待序列号递增后读取 `CF_UNICODETEXT` → 校验序列号再 `EmptyClipboard` 原样恢复快照并附带 `Win+V` 隐私标志。 |
+| **macOS**（Phase 5） | 包裹 `autoreleasepool`，经 `AXUIElementCopyElementAtPosition` + `CFHash` 区分客户区与 `AXParent` 非客户区、`AXUIElementCreateSystemWide` → `kAXFocusedUIElementAttribute`（校验 PID 与非 `AXSecureTextField`）读取 `kAXSelectedTextAttribute`；工作区点击同时排除命中 `capture-overlay` 自身矩形。 | 仅在 `clipboardFallback == true`、非终端黑名单、无残余修饰键、等待 500ms 释放且 `NSCursor::currentSystemCursor` TIFF 字节匹配 `IBeamCursor`/`IBeamCursorForVerticalLayout` 时执行：在主线程对 `NSPasteboardItem` 多条目做完整类型快照与恢复（写入 `TransientType`/`AutoGeneratedType`）→ `CGEvent` `Cmd+C` → 最多等待 250ms 读取纯文本 → 还原剪贴板原状。 |
 
 > 重复弹窗隔离策略：浏览器内嵌内容脚本在 Phase 1–5 不注入划词悬浮球，由桌面端划词统一承载；若用户在浏览器中需要保留 `pageUrl`/`pageTitle` 元数据，可通过第 4 节的浏览器右键菜单「添加到信息流」完成。后续若增加扩展侧划词，将通过配置同步自动屏蔽桌面端对浏览器进程的重复响应。
 
@@ -321,9 +321,9 @@ extensions/browser-clipper/
   - `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.inflow.desktop`
   - `HKCU\Software\Chromium\NativeMessagingHosts\com.inflow.desktop`
   - `HKCU\Software\Mozilla\NativeMessagingHosts\com.inflow.desktop`
-- **macOS 注册（Phase 5，写当前用户目录）**：写入 `~/Library/Application Support/{Google/Chrome,Microsoft Edge,BraveSoftware/Brave-Browser,Arc/User Data,Mozilla}/NativeMessagingHosts/com.inflow.desktop.json`，并复用 [`autostart.rs`](../desktop/src-tauri/src/autostart.rs#L88-L98) 的校验拒绝 `/Volumes/` 与 `/AppTranslocation/`。
+- **macOS 注册（Phase 5，写当前用户目录）**：写入 `~/Library/Application Support/{Google/Chrome,Microsoft Edge,BraveSoftware/Brave-Browser,Chromium,Arc/User Data,Mozilla}/NativeMessagingHosts/com.inflow.desktop.json`，并复用 [`autostart.rs`](../desktop/src-tauri/src/autostart.rs#L88-L98) 的校验拒绝 `/Volumes/` 与 `/AppTranslocation/`。
 - **默认开启与路径自愈**：`browser-bridge.json` 默认 `enabled: true`（受 `INFOWORLD_DISABLE_BROWSER_BRIDGE=1` 与 `Dev` 模式跳过自动写入守卫保护）。每次冷启动校验注册表/清单内的 `"path"` 是否指向当前 `inflow` 可执行文件（复用 [`lib.rs`](../desktop/src-tauri/src/lib.rs#L377-L387) 的资源路径解析逻辑），便携版移动目录或自动更新后自动修复。
-- **打包与安装引导**：在 [`scripts/prepare-tauri-bundle.mjs`](../scripts/prepare-tauri-bundle.mjs)（及 `prepare-tauri-bundle.ps1`）将 `extensions/browser-clipper` 作为应用资源打包随安装包分发（并在 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 附带产出 `inflow-browser-clipper-<version>.zip`）。未上架商店期间，设置页提供 **「打开扩展目录」** 按钮（`open_browser_extension_folder`）、两步加载说明（「开启开发者模式 → 加载已解压的扩展程序」）以及可选自定义扩展 ID 输入框。
+- **打包与安装引导**：在 [`scripts/prepare-tauri-bundle.mjs`](../scripts/prepare-tauri-bundle.mjs)（及 `prepare-tauri-bundle.ps1`、`inflow-updater` 便携包更新回滚中的 `browser-clipper` 目录替换）将 `extensions/browser-clipper` 作为应用资源打包随安装包分发（并在 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 分别产出 `inflow-browser-clipper-<version>-chromium.zip` 与 `-firefox.zip`）。未上架商店期间，设置页提供 **「打开扩展目录」** 按钮（`open_browser_extension_folder`，`.app` 捆绑形态自动同步副本至安全用户目录再打开）、两步加载说明以及可选自定义扩展 ID 输入框；扩展内置有界流式抓取（`readResponseBytesBounded` + `AbortController`）、Chromium `declarativeNetRequestWithHostAccess` 临时 `Referer` 规则与启动清理、`ensureSvgExplicitDimensions` `viewBox` 尺寸兜底、Firefox CSP（`content_security_policy.extension_pages`）、全入口 `isHttpUrl` 校验、Offscreen 30s 空闲清理与 `createPortClient` 请求超时断开。
 
 ---
 
@@ -337,14 +337,14 @@ extensions/browser-clipper/
 | --- | --- | --- | --- |
 | 所有文件 | `HKCU\Software\Classes\*\shell\InfoWorldAdd` | `MUIVerb = "添加到信息流"`<br>`Icon = "<exe_path>,0"`<br>`MultiSelectModel = "Document"`<br>`command = "\"<exe_path>\" --capture-path \"%1\""` | `MultiSelectModel = "Document"` 支持单选/多选（静默多选上限 15 个，超限改由 Phase 6 扩展解决） |
 | 文件夹图标 | `HKCU\Software\Classes\Directory\shell\InfoWorldAdd` | 同上（`"%1"`） | 直接收藏文件夹（原址引用 + 目录树扫描） |
-| 文件夹背景空白处 | `HKCU\Software\Classes\Directory\Background\shell\InfoWorldAdd` | `command = "\"<exe_path>\" --capture-path \"%V\""` | 必须使用 **`%V`**（传递目录路径）；受配置 `includeBackground` 控制（默认开启，可独立关闭）；**刻意不注册** `Drive\shell` 与桌面背景空白处，避免误收藏整盘或桌面；若用户在根目录或系统目录误点，[`folder.rs`](../crates/inflow-core/src/folder.rs#L144-L186) 的 `is_disallowed_root_or_system_dir` 会清晰拦截并反馈提示。 |
+| 文件夹背景空白处 | `HKCU\Software\Classes\Directory\Background\shell\InfoWorldAdd` | `command = "\"<exe_path>\" --capture-path \"%V\\.\""` | 使用 **`%V\.`**（避免驱动器根末尾反斜杠转义引号）；受配置 `includeBackground` 控制（默认开启）；**刻意不注册** `Drive\shell` 与桌面背景空白处，避免误收藏整盘或桌面；若用户在根目录或系统目录误点，[`folder.rs`](../crates/inflow-core/src/folder.rs#L144-L186) 的 `is_disallowed_root_or_system_dir` 会清晰拦截并反馈提示。 |
 
 - **已知 Win11 显示差异**：在未完成代码签名与 Sparse Package 打包身份前，Windows 11 默认将经典注册表动词收纳在右键菜单 **「显示更多选项」（`Shift+F10`）** 中，Windows 10 则直接显示在一级菜单。设置页清晰说明该系统机制与「Phase 6 签名后升级一级菜单」预期。
 - **默认开启与安全保护**：
   - `context-menu.json` 默认 `{ "version": 1, "enabled": true, "includeBackground": true }`。
   - 环境变量 `INFOWORLD_DISABLE_CONTEXT_MENU=1` 供 E2E/CI 测试跳过写注册表；`InstallKind::Dev`（开发运行态）不自动覆盖已有注册表项，避免 `run.bat dev` 污染本机已安装正式版。
   - **禁止调用 `SHChangeNotify(SHCNE_ASSOCCHANGED)`**：避免用户在设置页开关右键菜单时引起整个桌面与任务栏图标闪烁重建。
-- **卸载彻底清理**：在 `desktop/src-tauri/windows/hooks.nsh` 添加 NSIS 卸载钩子（通过 [`tauri.windows.conf.json`](../desktop/src-tauri/tauri.windows.conf.json) `bundle.windows.nsis.installerHooks` 引入），卸载时精准删除 `HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\InfoWorldAdd` 及上述 5 处 `NativeMessagingHosts\com.inflow.desktop` 键值，不残留无效菜单。
+- **卸载彻底清理**：在 `desktop/src-tauri/windows/hooks.nsh` 添加 NSIS 卸载钩子（清理 `HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\InfoWorldAdd`、5 处 `NativeMessagingHosts\com.inflow.desktop` 与 `HKCU\...\Run\InfoWorld`），并在 [`desktop/src-tauri/windows/uninstall-cleanup.wxs`](../desktop/src-tauri/windows/uninstall-cleanup.wxs)（经 [`tauri.windows.conf.json`](../desktop/src-tauri/tauri.windows.conf.json) 引入）为 MSI 安装包提供相同 8 处用户集成子键的卸载清理。
 
 ### 5.2 macOS 14+ 系统右键与快速操作（Phase 5）
 
@@ -352,10 +352,10 @@ extensions/browser-clipper/
 
 - **主方案 — 系统服务（`NSServices`）**：
   - 在 [`desktop/src-tauri/Info.plist`](../desktop/src-tauri/Info.plist) 声明 `NSServices` 数组，注册服务菜单项 **`添加到信息流`**（对应 Objective-C selector `captureFromService:userData:error:`），声明支持剪贴板/拖拽类型：`public.file-url`、`NSFilenamesPboardType`、`public.utf8-plain-text`、`public.url`、`public.png`、`public.tiff`。
-  - 在 `desktop/src-tauri/src/macos_services.rs` 中通过 `objc2::define_class!` 定义服务接收对象，在主线程调用 `NSApplication::setServicesProvider` 挂载（**绝不替换 Tauri/tao 自有的 `NSApplicationDelegate`**）。
+  - 在 `desktop/src-tauri/src/macos_services.rs` 中通过 `objc2::define_class!` 定义服务接收对象，在主线程调用 `NSApplication::setServicesProvider` 挂载（**绝不替换 Tauri/tao 自有的 `NSApplicationDelegate`**）；文件路径提取优先通过 `NSURL::filePathURL()` 解析文件引用 URL 并回退 `NSFilenamesPboardType`。
   - 接收载荷后直接按类型分流：文件/文件夹 URL → 批量聚合 `capture_path(..., Some("macos_service"))`；图片（TIFF 自动通过 `image` crate 转 PNG）→ `capture_image_bytes`；纯文本/网址 → `desktop_capture_text`。即使用户右键时信息流尚未启动，macOS LaunchServices 也会自动拉起应用并投递服务消息。
 - **可选增强 — Finder「快速操作」工作流**：
-  - 在设置页提供可选开关，开启后原子向 `~/Library/Services/添加到信息流.workflow/Contents/` 写入纯 XML 的 `Info.plist` 与 `document.wflow`（调用 `inflow` 或打开自定义参数；复用 [`autostart.rs`](../desktop/src-tauri/src/autostart.rs#L88-L114) 的路径校验与 XML 转义，零外部命令调用），使其直接出现在 Finder 右键 → **「快速操作」** 菜单并支持单次接收全部选中路径。
+  - 在设置页提供可选开关，开启后原子向 `~/Library/Services/添加到信息流.workflow/Contents/` 写入纯 XML 的 `Info.plist` 与 `document.wflow`（通过 `nohup ... >/dev/null 2>&1 </dev/null &` 后台拉起 `inflow-desktop --capture-path` 避免 Finder 快速操作超时；复用 [`autostart.rs`](../desktop/src-tauri/src/autostart.rs#L88-L114) 的路径校验与 XML 转义，零外部命令调用），使其直接出现在 Finder 右键 → **「快速操作」** 菜单并支持单次接收全部选中路径。
 
 ### 5.3 Windows 11 一级右键菜单（Phase 6，依赖代码签名证书）
 
@@ -375,7 +375,7 @@ extensions/browser-clipper/
 | --- | --- | --- | --- |
 | `confirm_selection_capture` | **数据（+1）** | Phase 4 | `(token: u64, cloudPolicy?: CloudPolicy) -> CaptureTextResult`；严格 1 次 `run_core_blocking` 委托 `desktop_capture_text`，消费即焚内存暂存 |
 | `dismiss_capture_overlay` | 纯窗口/壳 | Phase 1 | `() -> ()`；隐藏浮窗并清空在途划词暂存 |
-| `set_capture_overlay_hover` | 纯窗口/壳 | Phase 1 | `(hovered: bool) -> ()`；暂停/恢复自动隐藏计时器 |
+| `set_capture_overlay_hover` | 纯窗口/壳 | Phase 1 | `(hovered: bool, seq?: number) -> ()`；按 `seq` 防过期地暂停/恢复自动隐藏计时器 |
 | `open_captured_item_in_main` | 纯窗口/壳 | Phase 1 | `(itemId?: string) -> ()`；唤起 `main` 并复用 `quick-search:handoff` 定位条目 |
 | `get_context_menu_settings` | 纯窗口/壳 | Phase 2 | `() -> ContextMenuSettingsView` |
 | `update_context_menu_settings` | 纯窗口/壳 | Phase 2 | `(input: ContextMenuSettingsInput) -> ContextMenuSettingsView` |
@@ -406,7 +406,7 @@ extensions/browser-clipper/
   3. **全局划词添加**（Phase 4 落地：主开关、触发模式、全局快捷键录制、剪贴板回退开关、全屏抑制、应用黑名单管理、Phase 5 增加 macOS 辅助功能授权状态与引导按钮）。
 - **主要变更文件分布**：
   - 核心与 CLI：`crates/inflow-domain/src/limits.rs`、`crates/inflow-storage/src/repositories.rs`、`crates/inflow-parsing/src/{contracts,handler,registry}.rs`、`crates/inflow-core/src/{core,dto,asset_preview,image_capture,webpage,ingress,lib}.rs`、`crates/inflow-cli/src/{cli/{args,dispatch,mod,native_host},lib,main}.rs`
-  - 桌面壳 Rust：`desktop/src-tauri/src/{lib,autostart,tray,hotkey,capture_ingress,capture_overlay,context_menu,browser_bridge,macos_services,selection/}.rs`、`desktop/src-tauri/src/commands/{folder,library,window}.rs`、`desktop/src-tauri/{tauri.conf.json,tauri.windows.conf.json,tauri.macos.conf.json,Info.plist,build.rs,Cargo.toml,Cargo.lock}`、`desktop/src-tauri/capabilities/capture-overlay.json`、`desktop/src-tauri/windows/hooks.nsh`、`desktop/src-tauri/tests/no_legacy_core.rs`
+  - 桌面壳 Rust：`desktop/src-tauri/src/{lib,autostart,tray,hotkey,capture_ingress,capture_overlay,context_menu,browser_bridge,macos_services,selection/}.rs`、`desktop/src-tauri/src/commands/{folder,library,window}.rs`、`desktop/src-tauri/{tauri.conf.json,tauri.windows.conf.json,tauri.macos.conf.json,Info.plist,build.rs,Cargo.toml,Cargo.lock}`、`desktop/src-tauri/capabilities/capture-overlay.json`、`desktop/src-tauri/windows/{hooks.nsh,uninstall-cleanup.wxs}`、`desktop/src-tauri/tests/no_legacy_core.rs`
   - 前端：`desktop/capture-overlay.html`、`desktop/vite.config.ts`、`desktop/src/capture-overlay.tsx`、`desktop/src/capture-overlay/`、`desktop/src/app/App.tsx`、`desktop/src/bridge/{DesktopBridge,TauriDesktopBridge,MockDesktopBridge,commandContract.test,types}.ts`、`desktop/src/components/{SettingsDialog,settings/QuickCaptureSettingsSection,presenters/FormatContentViewer}.tsx`、`desktop/src/styles/{capture-overlay,quick-search}.css`、`desktop/src/test/bridgeStub.ts`
   - 扩展与构建：`extensions/browser-clipper/**`、`scripts/prepare-tauri-bundle.{mjs,ps1}`、`scripts/package-portable.ps1`、`.github/workflows/release.yml`
   - 文档（各阶段实现后同步更新）：`docs/desktop-contract.md`、`docs/modules/{rust-core,rust-cli,rust-parsing,rust-storage,desktop-tauri,desktop-ui}.md`、`README.md`
@@ -450,7 +450,7 @@ extensions/browser-clipper/
 - **阶段验收**：核心与桌面单测及前端组件单测全绿；Windows 实机记事本/浏览器/终端/密码框/全屏与焦点不丢失待实机验收。
 
 ### Phase 5 — macOS 14+ 全量适配 ✅ 代码与跨平台单测已落地（macOS 宿主机编译/真机待验收）
-- **交付内容**：Unix `flock` 启动锁与 `0o600` 发现文件、`inflow_core::transcode_tiff_to_png` 有界 TIFF→PNG 转码、`capture-overlay` macOS `NSPopUpMenuWindowLevel` 与全屏 Spaces 非激活置顶、`Info.plist` `NSServices` + `macos_services.rs`（`InflowServicesProvider` 接收文件/文本/URL/PNG/TIFF）+ `context_menu.rs` 可选 Finder `.workflow` 快速操作、`browser_bridge.rs` macOS Chrome/Edge/Brave/Arc/Firefox 清单与 `/Volumes/`/`AppTranslocation` 守卫、`selection/macos.rs`（`NSEvent` 全局监听、`NSWorkspace` 切换监听、`AXUIElement` + `NSPasteboard` 回退、`AXIsProcessTrusted` 权限检查与 `open_selection_accessibility_settings`，最终契约 **`122 = 92 + 30`**）。
+- **交付内容**：Unix `flock` 启动锁与 `0o600` 发现文件、`inflow_core::transcode_tiff_to_png` 有界 TIFF→PNG 转码、`capture-overlay` macOS Option A（保留 `TaoWindow` + `focusable: false` + `acceptFirstMouse: true` + `NSPopUpMenuWindowLevel` 与全屏 Spaces 非激活置顶 + `active_source_pid` 焦点归还）、`Info.plist` `NSServices` + `macos_services.rs`（`InflowServicesProvider` 解析 `filePathURL`/`NSFilenamesPboardType`，`.workflow` `nohup` 后台拉起）、`browser_bridge.rs` macOS 5 浏览器清单与 `.app` 安全副本打开、`selection/macos.rs`（`NSEvent` + `NSWorkspace` 忽略自身 PID + `autoreleasepool` + `AXUIElementCopyElementAtPosition`/`CFHash` 客户区判定 + `NSCursor` TIFF 校验 + 多条目 `NSPasteboardItem` 快照恢复 + 浮窗矩形防穿透，最终契约 **`122 = 92 + 30`**）。
 - **阶段验收**：在 Windows 宿主机已完成 `Info.plist`、Finder `.workflow`、macOS 清单后端、Cocoa 坐标换算与 `transcode_tiff_to_png` 的跨平台单测；**macOS 14+ 编译、`./scripts/check.sh` 与真机 GUI 验收尚待 macOS 宿主机执行**。
 
 ### Phase 6 — 后续扩展（依赖代码签名证书）

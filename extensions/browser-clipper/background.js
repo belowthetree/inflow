@@ -7,6 +7,7 @@ import {
   MAX_RASTER_DIMENSION,
   needsRasterization,
   parseDataImageUrl,
+  readResponseBytesBounded,
   sendNativeRequest,
   uploadImageChunks,
 } from "./lib/protocol.js";
@@ -18,8 +19,18 @@ const MENU_IMAGE_ID = "inflow-capture-image";
 const MENU_SELECTION_ID = "inflow-capture-selection";
 const MENU_PAGE_ID = "inflow-capture-page";
 
+const IMAGE_FETCH_TIMEOUT_MS = 20_000;
+const PAGE_BLOB_FETCH_TIMEOUT_MS = 15_000;
+const FALLBACK_IMAGE_URL_TIMEOUT_MS = 75_000;
+const OFFSCREEN_IDLE_TIMEOUT_MS = 30_000;
+const REFERER_RULE_BASE_ID = 900_000;
+const REFERER_RULE_SPAN = 10_000;
+
 let badgeResetTimer = null;
 let offscreenCreatePromise = null;
+let offscreenIdleTimer = null;
+let offscreenActiveCount = 0;
+let refererRuleCounter = 0;
 
 function isHttpUrl(raw) {
   return (
@@ -126,6 +137,108 @@ function presentException(error) {
   showNotification("信息流剪藏失败", message);
 }
 
+function clearOffscreenIdleTimer() {
+  if (offscreenIdleTimer !== null) {
+    clearTimeout(offscreenIdleTimer);
+    offscreenIdleTimer = null;
+  }
+}
+
+function scheduleOffscreenIdleClose() {
+  clearOffscreenIdleTimer();
+  if (offscreenActiveCount > 0 || !api.offscreen?.closeDocument) {
+    return;
+  }
+  offscreenIdleTimer = setTimeout(() => {
+    offscreenIdleTimer = null;
+    if (offscreenActiveCount > 0) {
+      return;
+    }
+    void api.offscreen?.closeDocument?.().catch(() => {});
+  }, OFFSCREEN_IDLE_TIMEOUT_MS);
+}
+
+async function cleanupStaleRefererRules() {
+  const dnr = api.declarativeNetRequest;
+  if (!dnr?.getDynamicRules || !dnr?.updateDynamicRules) {
+    return;
+  }
+  try {
+    const existing = await dnr.getDynamicRules();
+    const staleIds = existing
+      .map((rule) => rule.id)
+      .filter(
+        (id) =>
+          Number.isInteger(id) &&
+          id >= REFERER_RULE_BASE_ID &&
+          id < REFERER_RULE_BASE_ID + REFERER_RULE_SPAN,
+      );
+    if (staleIds.length > 0) {
+      await dnr.updateDynamicRules({ removeRuleIds: staleIds });
+    }
+  } catch {
+    // Ignore environments without dynamic rule permissions or API support.
+  }
+}
+
+async function withTemporaryRefererRule(targetUrl, pageUrl, fn) {
+  const dnr = api.declarativeNetRequest;
+  if (!dnr?.updateDynamicRules || !isHttpUrl(targetUrl) || !isHttpUrl(pageUrl)) {
+    return await fn();
+  }
+
+  let normalizedTarget = "";
+  let normalizedPage = "";
+  try {
+    const targetObj = new URL(targetUrl);
+    targetObj.hash = "";
+    normalizedTarget = targetObj.href;
+    normalizedPage = new URL(pageUrl).href;
+  } catch {
+    return await fn();
+  }
+
+  const ruleId =
+    REFERER_RULE_BASE_ID + (refererRuleCounter++ % REFERER_RULE_SPAN);
+  let installed = false;
+  try {
+    await dnr.updateDynamicRules({
+      removeRuleIds: [ruleId],
+      addRules: [
+        {
+          id: ruleId,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: [
+              {
+                header: "Referer",
+                operation: "set",
+                value: normalizedPage,
+              },
+            ],
+          },
+          condition: {
+            urlFilter: `|${normalizedTarget}|`,
+            resourceTypes: ["xmlhttprequest", "other", "image"],
+          },
+        },
+      ],
+    });
+    installed = true;
+  } catch {
+    installed = false;
+  }
+
+  try {
+    return await fn();
+  } finally {
+    if (installed) {
+      await dnr.updateDynamicRules({ removeRuleIds: [ruleId] }).catch(() => {});
+    }
+  }
+}
+
 async function ensureOffscreenDocument() {
   if (!api.offscreen?.createDocument) {
     return false;
@@ -162,17 +275,24 @@ async function ensureOffscreenDocument() {
 
 async function rasterizeToPng(bytes, mimeType) {
   if (api.offscreen?.createDocument) {
-    await ensureOffscreenDocument();
-    const reply = await api.runtime.sendMessage({
-      target: "offscreen",
-      type: "rasterize",
-      mimeType,
-      bytesBase64: bytesToBase64(bytes),
-    });
-    if (!reply?.ok) {
-      throw new Error(reply?.message || "Offscreen 光栅化失败");
+    offscreenActiveCount += 1;
+    clearOffscreenIdleTimer();
+    try {
+      await ensureOffscreenDocument();
+      const reply = await api.runtime.sendMessage({
+        target: "offscreen",
+        type: "rasterize",
+        mimeType,
+        bytesBase64: bytesToBase64(bytes),
+      });
+      if (!reply?.ok) {
+        throw new Error(reply?.message || "Offscreen 光栅化失败");
+      }
+      return base64ToBytes(reply.pngBase64);
+    } finally {
+      offscreenActiveCount = Math.max(0, offscreenActiveCount - 1);
+      scheduleOffscreenIdleClose();
     }
-    return base64ToBytes(reply.pngBase64);
   }
   return rasterizeToPngBytes(bytes, mimeType, MAX_RASTER_DIMENSION);
 }
@@ -195,7 +315,7 @@ async function readImageContextInPage(tab, info, readBlobBytes) {
   try {
     const results = await api.scripting.executeScript({
       target,
-      func: async (targetSrc, shouldFetchBlob, maxBytes) => {
+      func: async (targetSrc, shouldFetchBlob, maxBytes, timeoutMs) => {
         let alt = "";
         let title = "";
         const imgs = document.querySelectorAll("img");
@@ -209,32 +329,54 @@ async function readImageContextInPage(tab, info, readBlobBytes) {
         if (!shouldFetchBlob) {
           return { alt, title };
         }
-        const resp = await fetch(targetSrc);
-        if (!resp.ok) {
-          return { alt, title, error: `HTTP ${resp.status}` };
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const resp = await fetch(targetSrc, { signal: controller.signal });
+          if (!resp.ok) {
+            return { alt, title, error: `HTTP ${resp.status}` };
+          }
+          const contentLen = Number(resp.headers.get("content-length") || "0");
+          if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+            await resp.body?.cancel?.().catch(() => {});
+            return { alt, title, error: "blob 图片大小超出 20 MiB 上限" };
+          }
+          const blob = await resp.blob();
+          if (blob.size > maxBytes) {
+            return { alt, title, error: "blob 图片大小超出 20 MiB 上限" };
+          }
+          const buf = new Uint8Array(await blob.arrayBuffer());
+          const chunks = [];
+          for (let offset = 0; offset < buf.byteLength; offset += 0x8000) {
+            chunks.push(
+              String.fromCharCode.apply(
+                null,
+                buf.subarray(offset, Math.min(offset + 0x8000, buf.byteLength)),
+              ),
+            );
+          }
+          return {
+            alt,
+            title,
+            mimeType: blob.type || "",
+            base64: btoa(chunks.join("")),
+          };
+        } catch (err) {
+          return {
+            alt,
+            title,
+            error:
+              err?.name === "AbortError"
+                ? "读取页面 blob 图片超时"
+                : err instanceof Error
+                  ? err.message
+                  : "读取页面 blob 图片失败",
+          };
+        } finally {
+          clearTimeout(timer);
         }
-        const blob = await resp.blob();
-        if (blob.size > maxBytes) {
-          return { alt, title, error: "blob 图片大小超出 20 MiB 上限" };
-        }
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        const chunks = [];
-        for (let offset = 0; offset < buf.byteLength; offset += 0x8000) {
-          chunks.push(
-            String.fromCharCode.apply(
-              null,
-              buf.subarray(offset, Math.min(offset + 0x8000, buf.byteLength)),
-            ),
-          );
-        }
-        return {
-          alt,
-          title,
-          mimeType: blob.type || "",
-          base64: btoa(chunks.join("")),
-        };
       },
-      args: [info.srcUrl, readBlobBytes, MAX_IMAGE_BYTES],
+      args: [info.srcUrl, readBlobBytes, MAX_IMAGE_BYTES, PAGE_BLOB_FETCH_TIMEOUT_MS],
     });
     return results?.[0]?.result || null;
   } catch {
@@ -287,25 +429,30 @@ async function handleCaptureImage(info, tab) {
       bytes = base64ToBytes(pageMeta.base64);
       mimeType = pageMeta.mimeType || "";
     } else if (isHttpUrl(srcUrl)) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(
+        () => controller.abort(),
+        IMAGE_FETCH_TIMEOUT_MS,
+      );
       try {
-        const resp = await fetch(srcUrl, {
-          credentials: "include",
-          referrer: pageUrl,
+        await withTemporaryRefererRule(srcUrl, pageUrl, async () => {
+          const resp = await fetch(srcUrl, {
+            credentials: "include",
+            referrer: pageUrl,
+            signal: controller.signal,
+          });
+          if (resp.ok) {
+            const arr = await readResponseBytesBounded(
+              resp,
+              MAX_IMAGE_BYTES,
+              controller,
+            );
+            if (arr.byteLength > 0) {
+              bytes = arr;
+              mimeType = resp.headers.get("content-type") || "";
+            }
+          }
         });
-        if (resp.ok) {
-          const contentLen = Number(resp.headers.get("content-length") || "0");
-          if (contentLen > MAX_IMAGE_BYTES) {
-            throw new Error("图片大小超出 20 MiB 上限");
-          }
-          const arr = new Uint8Array(await resp.arrayBuffer());
-          if (arr.byteLength > MAX_IMAGE_BYTES) {
-            throw new Error("图片大小超出 20 MiB 上限");
-          }
-          if (arr.byteLength > 0) {
-            bytes = arr;
-            mimeType = resp.headers.get("content-type") || "";
-          }
-        }
       } catch (fetchErr) {
         if (
           fetchErr instanceof Error &&
@@ -314,6 +461,8 @@ async function handleCaptureImage(info, tab) {
           throw fetchErr;
         }
         bytes = null;
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
 
@@ -339,7 +488,7 @@ async function handleCaptureImage(info, tab) {
     }
 
     const metadata = compactObject({
-      pageUrl: rawPageUrl || undefined,
+      pageUrl,
       pageTitle: pageTitle || undefined,
       browser,
     });
@@ -389,6 +538,7 @@ async function handleCaptureImage(info, tab) {
         },
       },
       getLastError,
+      { timeoutMs: FALLBACK_IMAGE_URL_TIMEOUT_MS },
     );
     presentCaptureOutcome(fallbackResponse, "已添加图片");
   } catch (error) {
@@ -406,9 +556,10 @@ async function handleCaptureSelection(info, tab) {
   }
 
   const rawPageUrl = info.pageUrl || tab?.url || "";
+  const pageUrl = isHttpUrl(rawPageUrl) ? rawPageUrl : undefined;
   const pageTitle = typeof tab?.title === "string" ? tab.title.trim() : "";
   const metadata = compactObject({
-    pageUrl: rawPageUrl || undefined,
+    pageUrl,
     pageTitle: pageTitle || undefined,
     browser: detectBrowserName(),
   });
@@ -507,10 +658,12 @@ function registerContextMenus() {
 
 api.runtime.onInstalled.addListener(() => {
   registerContextMenus();
+  void cleanupStaleRefererRules();
 });
 
 api.runtime.onStartup?.addListener(() => {
   registerContextMenus();
+  void cleanupStaleRefererRules();
 });
 
 api.contextMenus?.onClicked.addListener((info, tab) => {

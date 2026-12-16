@@ -1,5 +1,96 @@
 import { MAX_RASTER_DIMENSION } from "./protocol.js";
 
+const svgDecoder = new TextDecoder("utf-8", { fatal: false });
+const svgEncoder = new TextEncoder();
+
+function readSvgAttr(attrs, name) {
+  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
+  const match = attrs.match(re);
+  return match ? (match[1] ?? match[2] ?? "").trim() : null;
+}
+
+function hasConcreteSvgDimension(value) {
+  if (!value || value.endsWith("%")) {
+    return false;
+  }
+  return /^\d+(?:\.\d+)?(?:px|pt|pc|cm|mm|in|em|rem)?$/i.test(value);
+}
+
+/**
+ * Ensure an `<svg>` root element specifies explicit numeric `width` and `height`
+ * derived from its `viewBox` (clamped to `maxDim`), avoiding `0x0` intrinsic sizing
+ * in Chromium offscreen `<img>` decoding.
+ */
+export function ensureSvgExplicitDimensions(bytes, maxDim = MAX_RASTER_DIMENSION) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+    return bytes;
+  }
+  const text = svgDecoder.decode(bytes);
+  const openTagMatch = text.match(/<svg\b([^>]*?)(\/?)>/i);
+  if (!openTagMatch) {
+    return bytes;
+  }
+
+  const attrs = openTagMatch[1] || "";
+  const selfClosing = openTagMatch[2] || "";
+  const rawWidth = readSvgAttr(attrs, "width");
+  const rawHeight = readSvgAttr(attrs, "height");
+  if (hasConcreteSvgDimension(rawWidth) && hasConcreteSvgDimension(rawHeight)) {
+    return bytes;
+  }
+
+  let vbWidth = 512;
+  let vbHeight = 512;
+  const viewBox = readSvgAttr(attrs, "viewBox");
+  if (viewBox) {
+    const parts = viewBox
+      .split(/[\s,]+/)
+      .map((part) => Number(part));
+    if (
+      parts.length === 4 &&
+      parts.every((num) => Number.isFinite(num)) &&
+      parts[2] > 0 &&
+      parts[3] > 0
+    ) {
+      vbWidth = parts[2];
+      vbHeight = parts[3];
+    }
+  }
+
+  const longest = Math.max(vbWidth, vbHeight);
+  const scale = longest > maxDim && longest > 0 ? maxDim / longest : 1;
+  const fallbackWidth = Math.max(1, Math.round(vbWidth * scale));
+  const fallbackHeight = Math.max(1, Math.round(vbHeight * scale));
+
+  let updatedAttrs = attrs;
+  if (!hasConcreteSvgDimension(rawWidth)) {
+    if (rawWidth !== null) {
+      updatedAttrs = updatedAttrs.replace(
+        /(\bwidth\s*=\s*)(?:"[^"]*"|'[^']*')/i,
+        `$1"${fallbackWidth}"`,
+      );
+    } else {
+      updatedAttrs = `${updatedAttrs} width="${fallbackWidth}"`;
+    }
+  }
+  if (!hasConcreteSvgDimension(rawHeight)) {
+    if (rawHeight !== null) {
+      updatedAttrs = updatedAttrs.replace(
+        /(\bheight\s*=\s*)(?:"[^"]*"|'[^']*')/i,
+        `$1"${fallbackHeight}"`,
+      );
+    } else {
+      updatedAttrs = `${updatedAttrs} height="${fallbackHeight}"`;
+    }
+  }
+
+  const normalizedTag = `<svg${updatedAttrs}${selfClosing}>`;
+  const start = openTagMatch.index ?? 0;
+  const end = start + openTagMatch[0].length;
+  const patched = `${text.slice(0, start)}${normalizedTag}${text.slice(end)}`;
+  return svgEncoder.encode(patched);
+}
+
 function loadImageElement(objectUrl) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -32,7 +123,11 @@ export async function rasterizeToPngBytes(
   mimeType,
   maxDim = MAX_RASTER_DIMENSION,
 ) {
-  const blob = new Blob([bytes], { type: mimeType });
+  const sourceBytes =
+    mimeType === "image/svg+xml"
+      ? ensureSvgExplicitDimensions(bytes, maxDim)
+      : bytes;
+  const blob = new Blob([sourceBytes], { type: mimeType });
   const objectUrl = URL.createObjectURL(blob);
 
   let bitmap = null;

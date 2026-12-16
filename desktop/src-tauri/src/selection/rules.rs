@@ -16,24 +16,90 @@ pub(crate) const MAX_CLIPBOARD_FORMAT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Terminal emulators where synthesized Ctrl+C / Cmd+C could send SIGINT to
 /// foreground commands. Only zero-side-effect Tier 1 (UIA / AX) may run here.
-pub(crate) const TERMINAL_BLACKLIST: [&str; 16] = [
+pub(crate) const TERMINAL_BLACKLIST: &[&str] = &[
     "cmd.exe",
     "powershell.exe",
     "pwsh.exe",
     "windowsterminal.exe",
+    "windowsterminalpreview.exe",
     "wt.exe",
     "mintty.exe",
     "putty.exe",
     "alacritty.exe",
     "wezterm-gui.exe",
     "kitty.exe",
+    "ssh.exe",
+    "wsl.exe",
+    "conhost.exe",
+    "openconsole.exe",
+    "git-bash.exe",
+    "bash.exe",
+    "hyper.exe",
+    "tabby.exe",
     "terminal",
     "iterm2",
     "warp",
     "alacritty",
     "wezterm",
     "kitty",
+    "ghostty",
+    "rio",
+    "hyper",
+    "tabby",
 ];
+
+#[cfg(any(windows, test))]
+pub(crate) fn is_terminal_window_class(class_name: &str) -> bool {
+    matches!(
+        class_name.trim().to_ascii_lowercase().as_str(),
+        "consolewindowclass"
+            | "cascadia_hosting_window_class"
+            | "mintty"
+            | "putty"
+            | "virtualconsoleclass"
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_macos_non_client_role(role: &str, subrole: Option<&str>) -> bool {
+    let role_hit = matches!(
+        role,
+        "AXTitleBar"
+            | "AXToolbar"
+            | "AXScrollBar"
+            | "AXValueIndicator"
+            | "AXGrowArea"
+            | "AXSplitter"
+            | "AXMenuBar"
+            | "AXMenuBarItem"
+            | "AXMenu"
+            | "AXMenuItem"
+            | "AXDockItem"
+            | "AXCloseButton"
+            | "AXMinimizeButton"
+            | "AXZoomButton"
+            | "AXFullScreenButton"
+            | "AXIncrementor"
+            | "AXSlider"
+            | "AXResizeHandle"
+            | "AXTabGroup"
+            | "AXTab"
+    );
+    if role_hit {
+        return true;
+    }
+    subrole.is_some_and(|sr| {
+        matches!(
+            sr,
+            "AXCloseButton"
+                | "AXMinimizeButton"
+                | "AXZoomButton"
+                | "AXFullScreenButton"
+                | "AXToolbarButton"
+                | "AXTabButton"
+        )
+    })
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ModifierState {
@@ -52,6 +118,10 @@ impl ModifierState {
 
     pub(crate) fn any_held(self) -> bool {
         self.ctrl || self.alt || self.shift || self.win
+    }
+
+    pub(crate) fn only_selection_modifiers_held(self) -> bool {
+        (self.alt || self.shift) && !self.ctrl && !self.win
     }
 }
 
@@ -397,6 +467,19 @@ impl PendingSelectionStore {
     pub(crate) fn clear(&mut self) {
         self.current = None;
     }
+
+    pub(crate) fn clear_if_token(&mut self, token: u64) -> bool {
+        let matches = self
+            .current
+            .as_ref()
+            .is_some_and(|entry| entry.token == token);
+        if matches {
+            self.current = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -581,11 +664,32 @@ mod tests {
             "mintty.exe",
             "Terminal",
             "iTerm2",
+            "ssh.exe",
+            "wsl.exe",
+            "conhost.exe",
+            "ghostty",
         ] {
             assert!(is_terminal_process(term), "{term} must be blacklisted");
         }
         assert!(!is_terminal_process("chrome.exe"));
         assert!(!is_terminal_process("notepad.exe"));
+        assert!(is_terminal_window_class("ConsoleWindowClass"));
+        assert!(is_terminal_window_class("CASCADIA_HOSTING_WINDOW_CLASS"));
+        assert!(!is_terminal_window_class("Chrome_WidgetWin_1"));
+        assert!(is_macos_non_client_role("AXTitleBar", None));
+        assert!(is_macos_non_client_role("AXButton", Some("AXTabButton")));
+        assert!(!is_macos_non_client_role("AXTextArea", None));
+        assert!(ModifierState {
+            alt: true,
+            ..Default::default()
+        }
+        .only_selection_modifiers_held());
+        assert!(!ModifierState {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        }
+        .only_selection_modifiers_held());
 
         assert!(is_excluded_process(
             "C:\\Program Files\\1Password\\1Password.exe",
@@ -711,8 +815,16 @@ mod tests {
         assert!(!debug_str.contains("secret two"));
         assert!(store.take(t2).is_none());
         let t3 = store.store("third".to_owned(), "code.exe".to_owned(), "code".to_owned());
-        store.clear();
+        assert!(!store.clear_if_token(t3 + 99));
+        assert!(store.clear_if_token(t3));
         assert!(store.take(t3).is_none());
+        let t4 = store.store(
+            "fourth".to_owned(),
+            "code.exe".to_owned(),
+            "code".to_owned(),
+        );
+        store.clear();
+        assert!(store.take(t4).is_none());
 
         assert_eq!(
             cocoa_point_to_top_left_phys(120.0, 700.0, 900.0, 2.0),

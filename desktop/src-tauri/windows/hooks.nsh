@@ -8,5 +8,6 @@
     DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.inflow.desktop"
     DeleteRegKey HKCU "Software\Chromium\NativeMessagingHosts\com.inflow.desktop"
     DeleteRegKey HKCU "Software\Mozilla\NativeMessagingHosts\com.inflow.desktop"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "InfoWorld"
   ${EndIf}
 !macroend

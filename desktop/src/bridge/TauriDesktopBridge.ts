@@ -641,8 +641,11 @@ export class TauriDesktopBridge implements DesktopBridge {
     await this.call<void>("dismiss_capture_overlay");
   }
 
-  async setCaptureOverlayHover(hovered: boolean): Promise<void> {
-    await this.call<void>("set_capture_overlay_hover", { hovered });
+  async setCaptureOverlayHover(hovered: boolean, seq?: number): Promise<void> {
+    await this.call<void>("set_capture_overlay_hover", {
+      hovered,
+      ...(seq !== undefined ? { seq } : {}),
+    });
   }
 
   async openCapturedItemInMain(itemId?: string | null): Promise<void> {

@@ -166,8 +166,9 @@ describe("CaptureOverlayApp 非激活采集浮窗", () => {
     fireEvent.mouseEnter(slot);
     fireEvent.mouseLeave(slot);
 
-    expect(bridge.setCaptureOverlayHover).toHaveBeenNthCalledWith(1, true);
-    expect(bridge.setCaptureOverlayHover).toHaveBeenNthCalledWith(2, false);
+    expect(bridge.setCaptureOverlayHover).toHaveBeenNthCalledWith(1, true, 1);
+    expect(bridge.setCaptureOverlayHover).toHaveBeenNthCalledWith(2, false, 1);
+    expect(fireEvent.mouseDown(slot)).toBe(false);
   });
 
   it("点击查看只触发 openCapturedItemInMain 而不重复调用 dismissCaptureOverlay", async () => {
@@ -297,6 +298,16 @@ describe("CaptureOverlayApp 非激活采集浮窗", () => {
     expect(screen.getByTestId("selection-confirm")).toHaveTextContent(
       "添加为信息",
     );
+    expect(fireEvent.mouseDown(screen.getByTestId("selection-confirm"))).toBe(
+      false,
+    );
+    expect(fireEvent.mouseDown(screen.getByTestId("selection-more"))).toBe(
+      false,
+    );
+
+    const selectionSlot = screen.getByTestId("capture-overlay-slot");
+    fireEvent.mouseEnter(selectionSlot);
+    expect(bridge.setCaptureOverlayHover).toHaveBeenLastCalledWith(true, 11);
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("selection-confirm"));

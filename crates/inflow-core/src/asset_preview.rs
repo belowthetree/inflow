@@ -503,10 +503,12 @@ impl IwCore {
             }
         }
 
-        let decoded = image::ImageReader::open(&asset.path)
+        let mut reader = image::ImageReader::open(&asset.path)
             .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to open image asset"))?
             .with_guessed_format()
-            .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to identify image format"))?
+            .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to identify image format"))?;
+        reader.limits(captured_image_decode_limits());
+        let decoded = reader
             .decode()
             .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to decode image asset"))?;
         let resized = decoded.thumbnail(MAX_THUMBNAIL_EDGE, MAX_THUMBNAIL_EDGE);
@@ -1158,10 +1160,12 @@ pub(crate) fn view_item_image_preview_with_db(
 }
 
 fn encode_vision_jpeg(path: &Path, detail: &str) -> Result<(String, usize, u32, u32)> {
-    let decoded = image::ImageReader::open(path)
+    let mut reader = image::ImageReader::open(path)
         .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to open image asset"))?
         .with_guessed_format()
-        .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to identify image format"))?
+        .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to identify image format"))?;
+    reader.limits(captured_image_decode_limits());
+    let decoded = reader
         .decode()
         .map_err(|_| IwError::new(ErrorCode::ParseFailed, "failed to decode image asset"))?;
 
@@ -1289,6 +1293,16 @@ pub fn parse_byte_range(header: &str, total_size: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
+/// Bounded decoder limits shared across captured/archived raster images to
+/// reject decompression bombs before pixel buffers are allocated.
+pub(crate) fn captured_image_decode_limits() -> image::Limits {
+    let mut decode_limits = image::Limits::default();
+    decode_limits.max_image_width = Some(limits::MAX_CAPTURED_IMAGE_DIMENSION);
+    decode_limits.max_image_height = Some(limits::MAX_CAPTURED_IMAGE_DIMENSION);
+    decode_limits.max_alloc = Some(limits::MAX_CAPTURED_IMAGE_PIXELS.saturating_mul(8));
+    decode_limits
+}
+
 /// Inspect raw raster bytes strictly by magic header and dimensions.
 ///
 /// Only `PNG`, `JPEG`, `WebP`, `GIF` and `BMP` are accepted; `SVG`, `HTML` and
@@ -1306,9 +1320,16 @@ pub(crate) fn inspect_raster_image(
         image::ImageFormat::Bmp => ("image/bmp", "bmp"),
         _ => return None,
     };
-    let reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(captured_image_decode_limits());
     let (width, height) = reader.into_dimensions().ok()?;
-    if width < min_dim || height < min_dim {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width < min_dim
+        || height < min_dim
+        || width > limits::MAX_CAPTURED_IMAGE_DIMENSION
+        || height > limits::MAX_CAPTURED_IMAGE_DIMENSION
+        || pixels > limits::MAX_CAPTURED_IMAGE_PIXELS
+    {
         return None;
     }
     Some((mime, ext, width, height))

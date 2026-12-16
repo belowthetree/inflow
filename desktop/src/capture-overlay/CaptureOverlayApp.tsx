@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { describeError } from "../bridge/DesktopBridge";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
 import type { CloudPolicy } from "../bridge/types";
@@ -57,6 +63,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
   const [hovered, setHovered] = useState(false);
   const lastSeqRef = useRef(0);
   const selectionSeqRef = useRef(0);
+  const activeSeqRef = useRef(0);
   const openingRef = useRef(false);
   const confirmingRef = useRef(false);
 
@@ -88,6 +95,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
             if (payload.mode === "toast") {
               lastSeqRef.current = payload.seq;
               selectionSeqRef.current = 0;
+              activeSeqRef.current = payload.seq;
               confirmingRef.current = false;
               setHovered(false);
               setSelection(null);
@@ -106,6 +114,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
             ) {
               lastSeqRef.current = payload.seq;
               selectionSeqRef.current = payload.seq;
+              activeSeqRef.current = payload.seq;
               confirmingRef.current = false;
               setHovered(false);
               setToast(null);
@@ -135,6 +144,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
           }
           confirmingRef.current = false;
           selectionSeqRef.current = 0;
+          activeSeqRef.current = 0;
           setHovered(false);
           setToast(null);
           setSelection(null);
@@ -162,6 +172,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
       openingRef.current = true;
       confirmingRef.current = false;
       selectionSeqRef.current = 0;
+      activeSeqRef.current = 0;
       setHovered(false);
       setToast(null);
       setSelection(null);
@@ -177,6 +188,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
     }
     confirmingRef.current = false;
     selectionSeqRef.current = 0;
+    activeSeqRef.current = 0;
     setHovered(false);
     setToast(null);
     setSelection(null);
@@ -247,6 +259,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
       }
       confirmingRef.current = false;
       selectionSeqRef.current = 0;
+      activeSeqRef.current = 0;
       setHovered(false);
       setSelection(null);
     } catch (err) {
@@ -300,13 +313,22 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
 
   const handleMouseEnter = useCallback(() => {
     setHovered(true);
-    void bridge.setCaptureOverlayHover(true).catch(() => {});
+    const seq = activeSeqRef.current > 0 ? activeSeqRef.current : undefined;
+    void bridge.setCaptureOverlayHover(true, seq).catch(() => {});
   }, [bridge]);
 
   const handleMouseLeave = useCallback(() => {
     setHovered(false);
-    void bridge.setCaptureOverlayHover(false).catch(() => {});
+    const seq = activeSeqRef.current > 0 ? activeSeqRef.current : undefined;
+    void bridge.setCaptureOverlayHover(false, seq).catch(() => {});
   }, [bridge]);
+
+  const preventMouseDownFocus = useCallback(
+    (event: ReactMouseEvent<HTMLElement>) => {
+      event.preventDefault();
+    },
+    [],
+  );
 
   const isSelection = selection !== null;
 
@@ -321,10 +343,12 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
     >
       {selection ? (
         <div
+          key={`selection-${selection.seq}`}
           className="capture-overlay-slot is-selection"
           data-testid="capture-overlay-slot"
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
+          onMouseDown={preventMouseDownFocus}
         >
           <div
             className="selection-pill"
@@ -339,6 +363,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   className="selection-pill-btn is-primary"
                   data-testid="selection-confirm"
                   title={selection.previewText || undefined}
+                  onMouseDown={preventMouseDownFocus}
                   onClick={() => void handleConfirm()}
                 >
                   {selection.detectedKind === "webpage" ? "添加网页" : "添加为信息"}
@@ -350,6 +375,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   data-testid="selection-more"
                   aria-label="更多选项"
                   aria-expanded={false}
+                  onMouseDown={preventMouseDownFocus}
                   onClick={() =>
                     setSelection((prev) =>
                       prev ? { ...prev, phase: "menu" } : prev,
@@ -365,6 +391,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   type="button"
                   className="selection-pill-btn is-compact"
                   data-testid="selection-confirm-local"
+                  onMouseDown={preventMouseDownFocus}
                   onClick={() => void handleConfirm("local_only")}
                 >
                   仅本地保存
@@ -377,6 +404,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                       className="selection-pill-btn is-compact"
                       data-testid="selection-exclude-app"
                       title={selection.sourceAppName || selection.sourceProcess}
+                      onMouseDown={preventMouseDownFocus}
                       onClick={() => void handleExcludeApp()}
                     >
                       在此应用中禁用
@@ -389,6 +417,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   className="selection-pill-btn is-icon"
                   data-testid="selection-menu-back"
                   aria-label="返回"
+                  onMouseDown={preventMouseDownFocus}
                   onClick={() =>
                     setSelection((prev) =>
                       prev ? { ...prev, phase: "idle" } : prev,
@@ -416,6 +445,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   type="button"
                   className="selection-pill-btn is-compact"
                   data-testid="selection-view-item"
+                  onMouseDown={preventMouseDownFocus}
                   onClick={() => handleOpenItem(selection.savedItemId ?? "")}
                 >
                   查看
@@ -437,6 +467,7 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
                   type="button"
                   className="selection-pill-btn is-icon"
                   aria-label="关闭"
+                  onMouseDown={preventMouseDownFocus}
                   onClick={handleDismiss}
                 >
                   ×
@@ -447,10 +478,12 @@ export function CaptureOverlayApp({ bridge }: CaptureOverlayAppProps) {
         </div>
       ) : toast ? (
         <div
+          key={`toast-${toast.id}`}
           className="capture-overlay-slot"
           data-testid="capture-overlay-slot"
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
+          onMouseDown={preventMouseDownFocus}
         >
           <CaptureToast
             toast={toast}

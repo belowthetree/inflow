@@ -533,6 +533,53 @@ fn set_window_anchor_position<R: Runtime>(
     }
 }
 
+pub(crate) fn resolve_monitor_for_point<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::WebviewWindow<R>,
+    point_phys: (i32, i32),
+) -> (WorkArea, f64) {
+    #[cfg(windows)]
+    if let Some((work, scale)) = monitor_work_area_for_point_windows(
+        app,
+        window,
+        windows::Win32::Foundation::POINT {
+            x: point_phys.0,
+            y: point_phys.1,
+        },
+    ) {
+        return (work, scale);
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some((work, scale)) = monitor_work_area_for_point_macos(window, point_phys) {
+        return (work, scale);
+    }
+
+    if let Ok(monitors) = app.available_monitors() {
+        if let Some(monitor) = monitors.into_iter().find(|monitor| {
+            let pos = monitor.position();
+            let size = monitor.size();
+            point_phys.0 >= pos.x
+                && point_phys.0 < pos.x + size.width as i32
+                && point_phys.1 >= pos.y
+                && point_phys.1 < pos.y + size.height as i32
+        }) {
+            let area = monitor.work_area();
+            return (
+                WorkArea {
+                    left: area.position.x,
+                    top: area.position.y,
+                    width: area.size.width as i32,
+                    height: area.size.height as i32,
+                },
+                monitor.scale_factor(),
+            );
+        }
+    }
+
+    resolve_active_monitor(app, window)
+}
+
 pub(crate) fn resolve_active_monitor<R: Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
@@ -582,13 +629,23 @@ fn cursor_monitor_work_area_windows<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
 ) -> Option<(WorkArea, f64)> {
     use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    };
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
     let mut pt = POINT::default();
     unsafe { GetCursorPos(&mut pt) }.ok()?;
+    monitor_work_area_for_point_windows(app, window, pt)
+}
+
+#[cfg(windows)]
+fn monitor_work_area_for_point_windows<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::WebviewWindow<R>,
+    pt: windows::Win32::Foundation::POINT,
+) -> Option<(WorkArea, f64)> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+
     let hmonitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
     if hmonitor.is_invalid() {
         return None;
@@ -652,6 +709,53 @@ pub(crate) fn cocoa_visible_frame_to_work_area(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn cocoa_point_in_screen_phys(
+    primary_frame_height: f64,
+    frame_x: f64,
+    frame_y: f64,
+    frame_w: f64,
+    frame_h: f64,
+    scale_factor: f64,
+    point_phys: (i32, i32),
+) -> bool {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let left = (frame_x * scale).round() as i32;
+    let top_logical = primary_frame_height - (frame_y + frame_h);
+    let top = (top_logical * scale).round() as i32;
+    let right = left + (frame_w * scale).round() as i32;
+    let bottom = top + (frame_h * scale).round() as i32;
+    point_phys.0 >= left && point_phys.0 < right && point_phys.1 >= top && point_phys.1 < bottom
+}
+
+#[cfg(target_os = "macos")]
+fn work_area_from_ns_screen<R: Runtime>(
+    screen: &objc2_app_kit::NSScreen,
+    primary_frame_height: f64,
+    window: &tauri::WebviewWindow<R>,
+) -> (WorkArea, f64) {
+    let visible = screen.visibleFrame();
+    let raw_scale = screen.backingScaleFactor();
+    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+        raw_scale
+    } else {
+        window.scale_factor().unwrap_or(1.0)
+    };
+    let work = cocoa_visible_frame_to_work_area(
+        primary_frame_height,
+        visible.origin.x,
+        visible.origin.y,
+        visible.size.width,
+        visible.size.height,
+        scale,
+    );
+    (work, scale)
+}
+
 #[cfg(target_os = "macos")]
 fn cursor_monitor_work_area_macos<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -676,22 +780,48 @@ fn cursor_monitor_work_area_macos<R: Runtime>(
         })
         .unwrap_or(primary);
 
-    let visible = target.visibleFrame();
-    let raw_scale = target.backingScaleFactor();
-    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
-        raw_scale
-    } else {
-        window.scale_factor().unwrap_or(1.0)
-    };
-    let work = cocoa_visible_frame_to_work_area(
+    Some(work_area_from_ns_screen(
+        target,
         primary_frame_height,
-        visible.origin.x,
-        visible.origin.y,
-        visible.size.width,
-        visible.size.height,
-        scale,
-    );
-    Some((work, scale))
+        window,
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn monitor_work_area_for_point_macos<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    point_phys: (i32, i32),
+) -> Option<(WorkArea, f64)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+
+    let mtm = MainThreadMarker::new()?;
+    let screens = NSScreen::screens(mtm).to_vec();
+    let primary = screens.first()?;
+    let primary_frame_height = primary.frame().size.height;
+
+    let target = screens
+        .iter()
+        .find(|screen| {
+            let frame = screen.frame();
+            let raw_scale = screen.backingScaleFactor();
+            cocoa_point_in_screen_phys(
+                primary_frame_height,
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.width,
+                frame.size.height,
+                raw_scale,
+                point_phys,
+            )
+        })
+        .unwrap_or(primary);
+
+    Some(work_area_from_ns_screen(
+        target,
+        primary_frame_height,
+        window,
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -891,5 +1021,33 @@ mod tests {
                 height: 1055,
             }
         );
+
+        assert!(cocoa_point_in_screen_phys(
+            982.0,
+            0.0,
+            0.0,
+            1512.0,
+            982.0,
+            2.0,
+            (1000, 1000)
+        ));
+        assert!(!cocoa_point_in_screen_phys(
+            982.0,
+            0.0,
+            0.0,
+            1512.0,
+            982.0,
+            2.0,
+            (500, -100)
+        ));
+        assert!(cocoa_point_in_screen_phys(
+            982.0,
+            0.0,
+            982.0,
+            1920.0,
+            1080.0,
+            1.0,
+            (500, -100)
+        ));
     }
 }

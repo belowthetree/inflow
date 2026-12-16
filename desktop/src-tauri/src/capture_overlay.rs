@@ -12,7 +12,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Runtime};
 
 use crate::quick_search::{
-    resolve_active_monitor, QuickSearchHandoff, WorkArea, EVENT_QUICK_SEARCH_HANDOFF,
+    resolve_active_monitor, resolve_monitor_for_point, QuickSearchHandoff, WorkArea,
+    EVENT_QUICK_SEARCH_HANDOFF,
 };
 
 pub(crate) const CAPTURE_OVERLAY_WINDOW_LABEL: &str = "capture-overlay";
@@ -82,9 +83,55 @@ struct OverlayState {
     visible: bool,
     hovered: bool,
     mode: Option<OverlayMode>,
+    active_token: Option<u64>,
+    active_source_pid: i32,
     hide_deadline: Option<Instant>,
     started_at: Instant,
     shutdown: bool,
+}
+
+impl OverlayState {
+    fn clear_hidden_selection_flags(&mut self) -> (Option<u64>, i32) {
+        self.visible = false;
+        self.hovered = false;
+        self.mode = None;
+        self.hide_deadline = None;
+        let stale_token = self.active_token.take();
+        let source_pid = std::mem::take(&mut self.active_source_pid);
+        crate::selection::set_selection_overlay_visible(false);
+        crate::selection::set_selection_overlay_rect_pt(0, 0, 0, 0);
+        (stale_token, source_pid)
+    }
+
+    fn apply_hover(&mut self, hovered: bool, seq: Option<u64>, now: Instant) -> bool {
+        if !self.visible {
+            return false;
+        }
+        if let Some(expected_seq) = seq {
+            if self.seq != expected_seq {
+                return false;
+            }
+        }
+        self.hovered = hovered;
+        if hovered {
+            self.hide_deadline = None;
+        } else {
+            self.hide_deadline = Some(now + TOAST_UNHOVER_GRACE);
+        }
+        true
+    }
+
+    fn confirm_selection(&mut self, token: u64, now: Instant, duration: Duration) -> Option<i32> {
+        if self.visible
+            && self.mode == Some(OverlayMode::Selection)
+            && self.active_token == Some(token)
+        {
+            self.hide_deadline = (!self.hovered).then(|| now + duration);
+            let pid = std::mem::take(&mut self.active_source_pid);
+            return Some(pid);
+        }
+        None
+    }
 }
 
 /// Manages `capture-overlay` positioning, non-activating reveal, hover pause,
@@ -108,6 +155,8 @@ impl CaptureOverlayManager {
                 visible: false,
                 hovered: false,
                 mode: None,
+                active_token: None,
+                active_source_pid: 0,
                 hide_deadline: None,
                 started_at: Instant::now(),
                 shutdown: false,
@@ -162,24 +211,27 @@ impl CaptureOverlayManager {
         } else {
             TOAST_SUCCESS_DURATION
         };
-        let (seq, cold_start, replaced_selection) = {
+        let (seq, cold_start, stale_token) = {
             let (lock, condvar) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             if guard.shutdown {
                 return;
             }
-            let replaced_selection = guard.mode == Some(OverlayMode::Selection);
+            let stale_token = guard.active_token.take();
+            guard.active_source_pid = 0;
             guard.seq = guard.seq.saturating_add(1);
             guard.visible = true;
             guard.hovered = false;
             guard.mode = Some(OverlayMode::Toast);
             guard.hide_deadline = Some(Instant::now() + duration);
+            crate::selection::set_selection_overlay_visible(false);
+            crate::selection::set_selection_overlay_rect_pt(0, 0, 0, 0);
             let cold_start = guard.started_at.elapsed() < COLD_START_REEMIT_WINDOW;
             condvar.notify_one();
-            (guard.seq, cold_start, replaced_selection)
+            (guard.seq, cold_start, stale_token)
         };
-        if replaced_selection {
-            clear_selection_state(app);
+        if let Some(token) = stale_token {
+            clear_selection_token(app, token);
         }
 
         let payload = CaptureOverlayToastPayload {
@@ -233,6 +285,7 @@ impl CaptureOverlayManager {
         cursor_phys: (i32, i32),
         auto_hide_ms: u64,
         token: u64,
+        source_pid: i32,
         preview_text: String,
         char_count: usize,
         detected_kind: &'static str,
@@ -240,22 +293,30 @@ impl CaptureOverlayManager {
         source_process: String,
     ) {
         let clamped_ms = auto_hide_ms.clamp(1500, 30_000);
-        let (seq, cold_start) = {
+        let (seq, cold_start, replaced_token) = {
             let (lock, condvar) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             if guard.shutdown {
                 return;
             }
+            let replaced_token = guard
+                .active_token
+                .replace(token)
+                .filter(|prev| *prev != token);
+            guard.active_source_pid = source_pid;
             guard.seq = guard.seq.saturating_add(1);
             guard.visible = true;
             guard.hovered = false;
             guard.mode = Some(OverlayMode::Selection);
             guard.hide_deadline = Some(Instant::now() + Duration::from_millis(clamped_ms));
+            crate::selection::set_selection_overlay_visible(true);
             let cold_start = guard.started_at.elapsed() < COLD_START_REEMIT_WINDOW;
             condvar.notify_one();
-            (guard.seq, cold_start)
+            (guard.seq, cold_start, replaced_token)
         };
-        crate::selection::set_selection_overlay_visible(true);
+        if let Some(prev) = replaced_token {
+            clear_selection_token(app, prev);
+        }
 
         let payload = CaptureOverlaySelectionPayload {
             mode: "selection",
@@ -284,7 +345,7 @@ impl CaptureOverlayManager {
                 return;
             };
             record_overlay_hwnd(&window);
-            let (work, scale) = resolve_active_monitor(&app_for_main, &window);
+            let (work, scale) = resolve_monitor_for_point(&app_for_main, &window, cursor_phys);
             let (x_phys, y_phys) = compute_selection_position(
                 work,
                 scale,
@@ -293,6 +354,19 @@ impl CaptureOverlayManager {
                 SELECTION_WIDTH_LOGICAL,
                 SELECTION_HEIGHT_LOGICAL,
             );
+            #[cfg(target_os = "macos")]
+            {
+                let s = if scale.is_finite() && scale > 0.0 {
+                    scale
+                } else {
+                    1.0
+                };
+                let left = (f64::from(x_phys) / s).round() as i32;
+                let top = (f64::from(y_phys) / s).round() as i32;
+                let right = left + SELECTION_WIDTH_LOGICAL.round() as i32;
+                let bottom = top + SELECTION_HEIGHT_LOGICAL.round() as i32;
+                crate::selection::set_selection_overlay_rect_pt(left, top, right, bottom);
+            }
             set_overlay_position(&window, x_phys, y_phys, scale);
             let _ = window.set_size(LogicalSize::new(
                 SELECTION_WIDTH_LOGICAL,
@@ -314,49 +388,53 @@ impl CaptureOverlayManager {
 
     /// Hide `capture-overlay` immediately and reset pending auto-hide timers.
     pub fn dismiss<R: Runtime>(&self, app: &AppHandle<R>) -> Result<(), String> {
-        let was_selection = {
+        self.dismiss_with_restore(app, true)
+    }
+
+    fn dismiss_with_restore<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        restore_focus: bool,
+    ) -> Result<(), String> {
+        let (stale_token, source_pid) = {
             let (lock, condvar) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let was_selection = guard.mode == Some(OverlayMode::Selection);
-            guard.visible = false;
-            guard.hovered = false;
-            guard.mode = None;
-            guard.hide_deadline = None;
+            let cleared = guard.clear_hidden_selection_flags();
             condvar.notify_one();
-            was_selection
+            cleared
         };
-        if was_selection {
-            clear_selection_state(app);
-        } else {
-            crate::selection::set_selection_overlay_visible(false);
+        if let Some(token) = stale_token {
+            clear_selection_token(app, token);
         }
         if let Some(window) = app.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL) {
             window.hide().map_err(|error| error.to_string())?;
         }
         let _ = app.emit_to(CAPTURE_OVERLAY_WINDOW_LABEL, EVENT_CAPTURE_OVERLAY_HIDE, ());
+        if restore_focus && source_pid > 0 {
+            restore_previous_app_if_needed(app, source_pid);
+        }
         Ok(())
     }
 
     /// Hide only when currently displaying the `selection` pill (never hides a toast).
     pub(crate) fn dismiss_if_selection<R: Runtime>(&self, app: &AppHandle<R>) {
-        let seq_dismissed = {
+        let dismissed = {
             let (lock, condvar) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             if guard.visible && guard.mode == Some(OverlayMode::Selection) {
-                guard.visible = false;
-                guard.hovered = false;
-                guard.mode = None;
-                guard.hide_deadline = None;
+                let (stale_token, _) = guard.clear_hidden_selection_flags();
                 condvar.notify_one();
-                Some(guard.seq)
+                Some((guard.seq, stale_token))
             } else {
                 None
             }
         };
-        let Some(seq_dismissed) = seq_dismissed else {
+        let Some((seq_dismissed, stale_token)) = dismissed else {
             return;
         };
-        clear_selection_state(app);
+        if let Some(token) = stale_token {
+            clear_selection_token(app, token);
+        }
 
         let app_for_main = app.clone();
         let shared_for_main = Arc::clone(&self.shared);
@@ -381,27 +459,35 @@ impl CaptureOverlayManager {
     }
 
     /// Keep the selection pill alive briefly after confirm so the inline
-    /// "✓ 已添加 · 查看" confirmation can fade cleanly.
-    pub(crate) fn mark_selection_confirmed(&self, duration: Duration) {
-        let (lock, condvar) = &*self.shared;
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.visible && guard.mode == Some(OverlayMode::Selection) {
-            guard.hide_deadline = (!guard.hovered).then(|| Instant::now() + duration);
-            condvar.notify_one();
+    /// "✓ 已添加 · 查看" confirmation can fade cleanly, and hand macOS focus
+    /// back to the source application if the click temporarily activated us.
+    pub(crate) fn mark_selection_confirmed<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        token: u64,
+        duration: Duration,
+    ) {
+        let source_pid = {
+            let (lock, condvar) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let pid = guard.confirm_selection(token, Instant::now(), duration);
+            if pid.is_some() {
+                condvar.notify_one();
+            }
+            pid
+        };
+        if let Some(pid) = source_pid.filter(|p| *p > 0) {
+            restore_previous_app_if_needed(app, pid);
         }
     }
 
     /// Pause auto-hide while hovered; resume with a short grace window on leave.
-    pub fn set_hover(&self, hovered: bool) {
+    pub fn set_hover(&self, hovered: bool, seq: Option<u64>) {
         let (lock, condvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.hovered = hovered;
-        if hovered {
-            guard.hide_deadline = None;
-        } else if guard.visible {
-            guard.hide_deadline = Some(Instant::now() + TOAST_UNHOVER_GRACE);
+        if guard.apply_hover(hovered, seq, Instant::now()) {
+            condvar.notify_one();
         }
-        condvar.notify_one();
     }
 
     /// Dismiss the overlay, reveal the main window, and optionally jump to an item.
@@ -410,7 +496,7 @@ impl CaptureOverlayManager {
         app: &AppHandle<R>,
         item_id: Option<String>,
     ) -> Result<(), String> {
-        let _ = self.dismiss(app);
+        let _ = self.dismiss_with_restore(app, false);
         crate::tray::show_main_window(app)?;
         if let Some(id) = item_id
             .map(|s| s.trim().to_owned())
@@ -434,8 +520,7 @@ impl CaptureOverlayManager {
             let (lock, condvar) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             guard.shutdown = true;
-            guard.visible = false;
-            guard.hide_deadline = None;
+            let _ = guard.clear_hidden_selection_flags();
             condvar.notify_one();
         }
         if let Some(handle) = self
@@ -480,16 +565,11 @@ fn run_timer_loop<R: Runtime>(app: &AppHandle<R>, shared: &Arc<(Mutex<OverlaySta
         }
 
         let seq_expired = guard.seq;
-        let was_selection = guard.mode == Some(OverlayMode::Selection);
-        guard.visible = false;
-        guard.mode = None;
-        guard.hide_deadline = None;
+        let (stale_token, _) = guard.clear_hidden_selection_flags();
         drop(guard);
 
-        if was_selection {
-            clear_selection_state(app);
-        } else {
-            crate::selection::set_selection_overlay_visible(false);
+        if let Some(token) = stale_token {
+            clear_selection_token(app, token);
         }
 
         let app_for_main = app.clone();
@@ -547,12 +627,55 @@ fn spawn_cold_start_reemit<R: Runtime, P: Serialize + Clone + Send + 'static>(
         });
 }
 
-fn clear_selection_state<R: Runtime>(app: &AppHandle<R>) {
-    crate::selection::set_selection_overlay_visible(false);
+fn clear_selection_token<R: Runtime>(app: &AppHandle<R>, token: u64) {
     if let Some(selection) = app.try_state::<crate::selection::SelectionCaptureManager>() {
-        selection.clear_pending();
+        selection.clear_pending_if(token);
     }
 }
+
+#[cfg(target_os = "macos")]
+fn restore_previous_app_if_needed<R: Runtime>(app: &AppHandle<R>, source_pid: i32) {
+    let own_pid = std::process::id() as i32;
+    if source_pid <= 0 || source_pid == own_pid {
+        return;
+    }
+    let main_focused = app
+        .get_webview_window(crate::tray::MAIN_WINDOW_LABEL)
+        .is_some_and(|window| {
+            window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+        });
+    if main_focused {
+        return;
+    }
+    let app_for_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let main_still_focused = app_for_main
+            .get_webview_window(crate::tray::MAIN_WINDOW_LABEL)
+            .is_some_and(|window| {
+                window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+            });
+        if main_still_focused {
+            return;
+        }
+        let ws = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        let front_is_self = ws
+            .frontmostApplication()
+            .is_some_and(|front| front.processIdentifier() == own_pid);
+        if !front_is_self {
+            return;
+        }
+        if let Some(target) =
+            objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(source_pid)
+        {
+            #[allow(deprecated)]
+            let _ =
+                target.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn restore_previous_app_if_needed<R: Runtime>(_app: &AppHandle<R>, _source_pid: i32) {}
 
 fn set_overlay_position<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -751,10 +874,23 @@ fn configure_overlay_window<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     if objc2::MainThreadMarker::new().is_some() {
         if let Ok(raw) = window.ns_window() {
             if !raw.is_null() {
+                use objc2_app_kit::{NSPopUpMenuWindowLevel, NSWindow, NSWindowCollectionBehavior};
+
+                // Keep `TaoWindow`'s ObjC class intact (no `object_setClass` to
+                // `NSPanel`) so `TaoWindowDelegate` ivar access stays UB-free;
+                // non-activating behavior comes from `focusable: false` +
+                // `acceptFirstMouse: true` + coordinated `source_pid` handback.
+                //
                 // SAFETY: `ns_window()` returns the live AppKit `NSWindow *`
                 // on the main thread, verified by `MainThreadMarker::new()`.
-                let ns_window = unsafe { &*(raw.cast::<objc2_app_kit::NSWindow>()) };
-                ns_window.setLevel(objc2_app_kit::NSPopUpMenuWindowLevel);
+                let ns_window = unsafe { &*(raw.cast::<NSWindow>()) };
+                let behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::IgnoresCycle;
+                ns_window.setCollectionBehavior(behavior);
+                ns_window.setHidesOnDeactivate(false);
+                ns_window.setLevel(NSPopUpMenuWindowLevel);
             }
         }
     }
@@ -888,5 +1024,47 @@ mod tests {
         let (tx, ty) = compute_selection_position(tiny, 1.0, 10, 10, 264.0, 48.0);
         assert!(tx >= 0);
         assert!(ty >= 0);
+    }
+
+    #[test]
+    fn overlay_state_guards_stale_hover_seq_and_stale_confirmation_token() {
+        let now = Instant::now();
+        let initial_deadline = now + Duration::from_secs(4);
+        let mut state = OverlayState {
+            seq: 2,
+            visible: true,
+            hovered: false,
+            mode: Some(OverlayMode::Selection),
+            active_token: Some(42),
+            active_source_pid: 1234,
+            hide_deadline: Some(initial_deadline),
+            started_at: now,
+            shutdown: false,
+        };
+
+        // Stale seq hover from previous pill/toast must be ignored.
+        assert!(!state.apply_hover(true, Some(1), now));
+        assert!(!state.hovered);
+        assert_eq!(state.hide_deadline, Some(initial_deadline));
+
+        // Matching seq pauses deadline; unhover sets grace deadline.
+        assert!(state.apply_hover(true, Some(2), now));
+        assert!(state.hovered);
+        assert!(state.hide_deadline.is_none());
+        assert!(state.apply_hover(false, Some(2), now));
+        assert!(!state.hovered);
+        assert_eq!(state.hide_deadline, Some(now + TOAST_UNHOVER_GRACE));
+
+        // Stale token confirmation must be ignored; active token confirms once and
+        // consumes active_source_pid so later auto-dismiss doesn't yank focus again.
+        assert!(state
+            .confirm_selection(41, now, Duration::from_millis(1500))
+            .is_none());
+        assert_eq!(
+            state.confirm_selection(42, now, Duration::from_millis(1500)),
+            Some(1234)
+        );
+        assert_eq!(state.active_source_pid, 0);
+        assert_eq!(state.hide_deadline, Some(now + Duration::from_millis(1500)));
     }
 }

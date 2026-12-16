@@ -3,13 +3,15 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use inflow_core::dto::{CaptureImageInput, CaptureTextInput, CaptureUrlInput};
 use inflow_core::ingress::{
-    self, IngressRequest, IngressResponse, IngressServer, StartupLock, MAX_CONTEXT_MENU_BATCH,
+    self, IngressRequest, IngressResponse, IngressSendOutcome, IngressServer, StartupLock,
+    MAX_CONTEXT_MENU_BATCH,
 };
 use inflow_core::IwCore;
 use tauri::{AppHandle, Manager, Runtime};
@@ -20,9 +22,37 @@ use crate::capture_overlay::{CaptureOverlayManager, ExternalCaptureNotice};
 const CAPTURE_PATH_ARG: &str = "--capture-path";
 const DISABLE_SINGLE_INSTANCE_ENV: &str = "INFOWORLD_DISABLE_SINGLE_INSTANCE";
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(5);
-const STARTUP_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+const STARTUP_LOCK_TIMEOUT: Duration = Duration::from_secs(20);
 const BATCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const BATCH_HARD_CAP: Duration = Duration::from_millis(1000);
+
+/// Cleans Explorer directory-background `--capture-path` quirks such as
+/// `%V\.` suffixes and legacy `"D:\"` -> `D:"` `CommandLineToArgvW` escapes.
+pub(crate) fn normalize_captured_cli_path(raw: &str) -> String {
+    let mut cleaned = raw.trim().to_owned();
+    if cfg!(any(windows, test)) {
+        let is_escaped_drive_root = cleaned.len() == 3
+            && cleaned.as_bytes()[0].is_ascii_alphabetic()
+            && &cleaned.as_bytes()[1..] == b":\"";
+        let is_escaped_unc_root = cleaned.starts_with(r"\\") && cleaned.ends_with('"');
+        if is_escaped_drive_root || is_escaped_unc_root {
+            cleaned.pop();
+            cleaned.push('\\');
+        }
+        if let Some(stem) = cleaned.strip_suffix(r"\.") {
+            let trimmed_stem = stem.trim_end_matches('\\');
+            if trimmed_stem.len() == 2
+                && trimmed_stem.as_bytes()[0].is_ascii_alphabetic()
+                && trimmed_stem.as_bytes()[1] == b':'
+            {
+                cleaned = format!(r"{trimmed_stem}\");
+            } else if !trimmed_stem.is_empty() {
+                cleaned = trimmed_stem.to_owned();
+            }
+        }
+    }
+    cleaned
+}
 
 /// Parsed startup invocation flags for `inflow-desktop`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,7 +82,7 @@ where
         }
         if current.eq_ignore_ascii_case(CAPTURE_PATH_ARG) {
             if let Some(next) = collected.get(idx + 1) {
-                let value = next.to_string_lossy().trim().to_owned();
+                let value = normalize_captured_cli_path(&next.to_string_lossy());
                 if !value.is_empty() {
                     out.capture_paths.push(value);
                 }
@@ -64,9 +94,9 @@ where
         }
         if let Some((flag, value)) = current.split_once('=') {
             if flag.eq_ignore_ascii_case(CAPTURE_PATH_ARG) {
-                let trimmed = value.trim();
-                if !trimmed.is_empty() {
-                    out.capture_paths.push(trimmed.to_owned());
+                let normalized = normalize_captured_cli_path(value);
+                if !normalized.is_empty() {
+                    out.capture_paths.push(normalized);
                 }
                 idx += 1;
                 continue;
@@ -86,6 +116,92 @@ pub(crate) enum SingleInstanceOutcome {
     Proceed(Option<StartupLock>),
 }
 
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return false;
+    }
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    let _guard = HandleGuard(handle);
+    let mut exit_code = 0u32;
+    unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok() && exit_code == 259
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    ingress::is_unix_pid_alive(pid)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn is_pid_alive(_pid: u32) -> bool {
+    false
+}
+
+fn try_handoff_request_with_retry(data_dir: &Path, request: &IngressRequest) -> bool {
+    const RETRY_DELAYS_MS: [u64; 5] = [50, 100, 200, 400, 800];
+    let mut probe_only_next = false;
+
+    for attempt in 0..=RETRY_DELAYS_MS.len() {
+        let outcome = if probe_only_next {
+            ingress::try_send(data_dir, &IngressRequest::Ping, &[], HANDOFF_TIMEOUT)
+        } else {
+            ingress::try_send(data_dir, request, &[], HANDOFF_TIMEOUT)
+        };
+        match outcome {
+            IngressSendOutcome::Responded(_) if probe_only_next => {
+                probe_only_next = false;
+                if matches!(
+                    ingress::try_send(data_dir, request, &[], HANDOFF_TIMEOUT),
+                    IngressSendOutcome::Responded(_)
+                ) {
+                    return true;
+                }
+            }
+            IngressSendOutcome::Responded(_) => return true,
+            IngressSendOutcome::TransportError(_) => {
+                probe_only_next = true;
+            }
+            IngressSendOutcome::Unavailable => {
+                probe_only_next = false;
+            }
+        }
+        let Some(&delay_ms) = RETRY_DELAYS_MS.get(attempt) else {
+            break;
+        };
+        let peer_alive = ingress::read_endpoint(data_dir)
+            .is_some_and(|ep| ep.pid != std::process::id() && is_pid_alive(ep.pid));
+        if !peer_alive {
+            break;
+        }
+        thread::sleep(Duration::from_millis(delay_ms));
+    }
+    false
+}
+
+/// Retry single-instance forwarding when `JobStateError` signals another active core.
+pub(crate) fn try_handoff_only(args: &LaunchArgs) -> bool {
+    let Ok(data_dir) = ingress::resolve_ingress_data_dir(None) else {
+        return false;
+    };
+    let request = handoff_request(args);
+    try_handoff_request_with_retry(&data_dir, &request)
+}
+
 /// Forward CLI arguments to an already-running desktop instance before Tauri/WebView2
 /// initializes, or acquire the startup coordination lock to become the active instance.
 pub(crate) fn try_handoff_or_lock(args: &LaunchArgs) -> SingleInstanceOutcome {
@@ -101,18 +217,12 @@ pub(crate) fn try_handoff_or_lock(args: &LaunchArgs) -> SingleInstanceOutcome {
     };
 
     let request = handoff_request(args);
-    if matches!(
-        ingress::try_send(&data_dir, &request, &[], HANDOFF_TIMEOUT),
-        Some(Ok(_))
-    ) {
+    if try_handoff_request_with_retry(&data_dir, &request) {
         return SingleInstanceOutcome::HandedOff;
     }
 
     let lock = StartupLock::acquire(&data_dir, STARTUP_LOCK_TIMEOUT);
-    if matches!(
-        ingress::try_send(&data_dir, &request, &[], HANDOFF_TIMEOUT),
-        Some(Ok(_))
-    ) {
+    if try_handoff_request_with_retry(&data_dir, &request) {
         drop(lock);
         return SingleInstanceOutcome::HandedOff;
     }
@@ -557,8 +667,10 @@ fn run_batch_loop<R: Runtime>(
         let shutting_down = guard.shutdown;
         drop(guard);
 
-        if !shutting_down {
-            process_path_batch(app, core, batch);
+        process_path_batch(app, core, batch, !shutting_down);
+
+        if shutting_down {
+            break;
         }
 
         guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -677,7 +789,12 @@ pub(crate) fn summarize_batch_outcome(outcome: &BatchOutcome) -> ExternalCapture
     }
 }
 
-fn process_path_batch<R: Runtime>(app: &AppHandle<R>, core: &IwCore, raw: Vec<(String, String)>) {
+fn process_path_batch<R: Runtime>(
+    app: &AppHandle<R>,
+    core: &IwCore,
+    raw: Vec<(String, String)>,
+    notify: bool,
+) {
     let (items, skipped) = dedup_batch_paths(raw);
     let mut outcome = BatchOutcome {
         skipped,
@@ -710,7 +827,7 @@ fn process_path_batch<R: Runtime>(app: &AppHandle<R>, core: &IwCore, raw: Vec<(S
         }
     }
 
-    if outcome.captured == 0 && outcome.failed == 0 && outcome.skipped == 0 {
+    if !notify || (outcome.captured == 0 && outcome.failed == 0 && outcome.skipped == 0) {
         return;
     }
 
@@ -729,6 +846,12 @@ mod tests {
             "--capture-path",
             r"C:\My Docs\report 2026.pdf",
             r"--capture-path=D:\资料\项目目录",
+            "--capture-path",
+            r"D:\.",
+            "--capture-path",
+            r"E:\.",
+            "--capture-path",
+            r#"C:""#,
             "--unknown-flag",
         ]);
         assert_eq!(
@@ -738,8 +861,20 @@ mod tests {
                 capture_paths: vec![
                     r"C:\My Docs\report 2026.pdf".to_owned(),
                     r"D:\资料\项目目录".to_owned(),
+                    r"D:\".to_owned(),
+                    r"E:\".to_owned(),
+                    r"C:\".to_owned(),
                 ],
             }
+        );
+
+        assert_eq!(normalize_captured_cli_path(r"D:\."), r"D:\");
+        assert_eq!(normalize_captured_cli_path(r"D:\\."), r"D:\");
+        assert_eq!(normalize_captured_cli_path(r#"D:""#), r"D:\");
+        assert_eq!(normalize_captured_cli_path(r"C:\Work\."), r"C:\Work");
+        assert_eq!(
+            normalize_captured_cli_path(r"\\server\share\."),
+            r"\\server\share"
         );
 
         let empty = parse_launch_args::<[&str; 0], &str>([]);

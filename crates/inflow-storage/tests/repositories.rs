@@ -2113,6 +2113,7 @@ fn find_active_managed_image_by_sha256_matches_by_source_and_ignores_deleted_or_
                 conn,
                 &sha,
                 Some("https://example.com/a"),
+                SecurityLevel::Normal,
             )?,
             Some(url_item.id())
         );
@@ -2120,7 +2121,17 @@ fn find_active_managed_image_by_sha256_matches_by_source_and_ignores_deleted_or_
             inflow_storage::repositories::find_active_managed_image_by_sha256(
                 conn,
                 &sha,
+                Some("https://example.com/a"),
+                SecurityLevel::Private,
+            )?,
+            None
+        );
+        assert_eq!(
+            inflow_storage::repositories::find_active_managed_image_by_sha256(
+                conn,
+                &sha,
                 Some("https://example.com/other"),
+                SecurityLevel::Normal,
             )?,
             None
         );
@@ -2129,13 +2140,28 @@ fn find_active_managed_image_by_sha256_matches_by_source_and_ignores_deleted_or_
                 conn,
                 &sha,
                 Some("https://example.com/deleted"),
+                SecurityLevel::Normal,
             )?,
             None
         );
         // None only matches `inline-image:...` items, never disk files or URL items.
         assert_eq!(
-            inflow_storage::repositories::find_active_managed_image_by_sha256(conn, &sha, None)?,
+            inflow_storage::repositories::find_active_managed_image_by_sha256(
+                conn,
+                &sha,
+                None,
+                SecurityLevel::Normal,
+            )?,
             Some(inline_item.id())
+        );
+        assert_eq!(
+            inflow_storage::repositories::find_active_managed_image_by_sha256(
+                conn,
+                &sha,
+                None,
+                SecurityLevel::Private,
+            )?,
+            None
         );
         Ok(())
     })

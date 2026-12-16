@@ -776,17 +776,19 @@ pub fn find_active_item_by_file_path(conn: &Connection, path: &str) -> Result<Op
     Ok(None)
 }
 
-/// The newest active managed image item whose content hash and optional source
-/// URL match exactly.
+/// The newest active managed image item whose content hash, security level,
+/// and optional source URL match exactly.
 ///
 /// Used by `capture_image_bytes` to fold repeated captures of identical image
 /// bytes from the same page (or inline/blob origin) without collapsing distinct
-/// pages or unrelated local file items.
+/// pages, unrelated local file items, or distinct security levels.
 pub fn find_active_managed_image_by_sha256(
     conn: &Connection,
     sha256: &str,
     source_url: Option<&str>,
+    security_level: SecurityLevel,
 ) -> Result<Option<ItemId>> {
+    let security = security_level.as_str();
     let mut statement = match source_url {
         Some(_) => conn.prepare(
             "SELECT i.id AS item_id FROM items i \
@@ -794,6 +796,7 @@ pub fn find_active_managed_image_by_sha256(
              JOIN sources s ON s.item_id = i.id \
              WHERE i.primary_type = 'image' \
                AND i.deleted_at IS NULL \
+               AND i.security_level = ?3 \
                AND a.storage_mode = 'managed' \
                AND a.sha256 = ?1 \
                AND s.kind = 'url' \
@@ -807,6 +810,7 @@ pub fn find_active_managed_image_by_sha256(
              JOIN sources s ON s.item_id = i.id \
              WHERE i.primary_type = 'image' \
                AND i.deleted_at IS NULL \
+               AND i.security_level = ?2 \
                AND a.storage_mode = 'managed' \
                AND a.sha256 = ?1 \
                AND s.kind = 'file' \
@@ -821,8 +825,8 @@ pub fn find_active_managed_image_by_sha256(
     .map_err(|error| storage("failed to prepare managed image lookup", error))?;
 
     let mut rows = match source_url {
-        Some(url) => statement.query(params![sha256, url]),
-        None => statement.query(params![sha256]),
+        Some(url) => statement.query(params![sha256, url, security]),
+        None => statement.query(params![sha256, security]),
     }
     .map_err(|error| storage("failed to look up managed image by sha256", error))?;
 

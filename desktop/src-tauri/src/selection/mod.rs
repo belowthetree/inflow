@@ -14,7 +14,7 @@ use self::macos as platform;
 use self::windows as platform;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use inflow_core::IwError;
@@ -37,6 +37,10 @@ pub(crate) const EVENT_SELECTION_SETTINGS_CHANGED: &str = "selection-capture:set
 
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static OVERLAY_RECT_LEFT: AtomicI32 = AtomicI32::new(0);
+static OVERLAY_RECT_TOP: AtomicI32 = AtomicI32::new(0);
+static OVERLAY_RECT_RIGHT: AtomicI32 = AtomicI32::new(0);
+static OVERLAY_RECT_BOTTOM: AtomicI32 = AtomicI32::new(0);
 
 pub(crate) fn set_selection_overlay_visible(visible: bool) {
     OVERLAY_VISIBLE.store(visible, Ordering::Release);
@@ -44,6 +48,30 @@ pub(crate) fn set_selection_overlay_visible(visible: bool) {
 
 pub(crate) fn is_selection_overlay_visible() -> bool {
     OVERLAY_VISIBLE.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_selection_overlay_rect_pt(left: i32, top: i32, right: i32, bottom: i32) {
+    OVERLAY_RECT_LEFT.store(left, Ordering::Relaxed);
+    OVERLAY_RECT_TOP.store(top, Ordering::Relaxed);
+    OVERLAY_RECT_RIGHT.store(right, Ordering::Relaxed);
+    OVERLAY_RECT_BOTTOM.store(bottom, Ordering::Release);
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn point_in_selection_overlay_pt(x_pt: f64, y_pt: f64) -> bool {
+    if !is_selection_overlay_visible() {
+        return false;
+    }
+    let right = OVERLAY_RECT_RIGHT.load(Ordering::Acquire);
+    let left = OVERLAY_RECT_LEFT.load(Ordering::Relaxed);
+    let top = OVERLAY_RECT_TOP.load(Ordering::Relaxed);
+    let bottom = OVERLAY_RECT_BOTTOM.load(Ordering::Relaxed);
+    right > left
+        && bottom > top
+        && x_pt >= f64::from(left)
+        && x_pt < f64::from(right)
+        && y_pt >= f64::from(top)
+        && y_pt < f64::from(bottom)
 }
 
 pub(crate) fn set_selection_overlay_hwnd(hwnd: isize) {
@@ -93,6 +121,7 @@ pub(crate) struct SelectionDetected {
     pub(crate) char_count: usize,
     pub(crate) detected_kind: &'static str,
     pub(crate) preview_text: String,
+    pub(crate) source_pid: i32,
     pub(crate) source_process: String,
     pub(crate) source_app_name: String,
     pub(crate) cursor_phys: (i32, i32),
@@ -167,6 +196,7 @@ impl SelectionCaptureManager {
                             detected.cursor_phys,
                             detected.auto_hide_ms,
                             token,
+                            detected.source_pid,
                             detected.preview_text,
                             detected.char_count,
                             detected.detected_kind,
@@ -564,6 +594,11 @@ impl SelectionCaptureManager {
         guard.clear();
     }
 
+    pub(crate) fn clear_pending_if(&self, token: u64) {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clear_if_token(token);
+    }
+
     pub(crate) fn trigger_hotkey_capture(&self) {
         let enabled = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -711,8 +746,17 @@ mod tests {
             let mut guard = manager.pending.lock().expect("pending lock");
             guard.store("world".to_owned(), "code.exe".to_owned(), "code".to_owned())
         };
+        manager.clear_pending_if(token2.saturating_sub(1));
         manager.clear_pending();
         assert!(manager.take_pending(token2).is_err());
+
+        set_selection_overlay_visible(true);
+        set_selection_overlay_rect_pt(100, 200, 364, 248);
+        assert!(point_in_selection_overlay_pt(150.0, 220.0));
+        assert!(!point_in_selection_overlay_pt(50.0, 220.0));
+        set_selection_overlay_rect_pt(0, 0, 0, 0);
+        set_selection_overlay_visible(false);
+        assert!(!point_in_selection_overlay_pt(150.0, 220.0));
     }
 
     #[test]
