@@ -1,30 +1,44 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.7",
-  "tag": "v0.1.7",
+  "version": "0.1.12",
+  "tag": "v0.1.12",
   "channel": "stable",
-  "publishedAt": "2026-12-15T03:11:58Z",
-  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.7",
-  "notes": "### 新增\n- 主应用与全局快速搜索浮窗添加信息（文本、网页、密码、文件/文件夹）后弹出结果 Tips 提醒，支持自动消失、手动关闭与一键查看条目。\n\n### 修复\n- 修复统一搜索输入台录入密码描述时按退格键删空内容会退出密码录入态并清空已填密码的问题。",
+  "publishedAt": "2026-12-16T07:06:05Z",
+  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.12",
+  "notes": "### 修复\n- 修复 `release.yml` macOS 打包校验步骤在 `/bin/bash`（Bash 3.2）下因 `$()` 内嵌 `case` 导致的语法错误，并补齐 `capture_ingress` 与 `browser_bridge` 中两处单元测试的跨平台路径断言；本版本包含 `0.1.11` 与 `0.1.10` 的全部构建与快速采集修复（详见下方条目）。",
   "platforms": {
+    "macos-aarch64": {
+      "appTarGz": {
+        "fileName": "inflow_0.1.12_aarch64.app.tar.gz",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_aarch64.app.tar.gz",
+        "size": 36671997,
+        "sha256": "61ce79a0adfa95025a96c865708d59f5a6e74cc6f6a63dfba787e7cd1f27efa7"
+      },
+      "dmg": {
+        "fileName": "inflow_0.1.12_aarch64.dmg",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_aarch64.dmg",
+        "size": 41261273,
+        "sha256": "80587cd31f1624f72e4a0bf6052c36b41be6e538ef80ad1b7a79e4c1d73a6fc2"
+      }
+    },
     "windows-x86_64": {
       "nsis": {
-        "fileName": "inflow_0.1.7_x64-setup.exe",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.7/inflow_0.1.7_x64-setup.exe",
-        "size": 34761702,
-        "sha256": "03c01b4d040013146539d1da0beb611f6d712c2e57086809f126485d85900b28"
+        "fileName": "inflow_0.1.12_x64-setup.exe",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_x64-setup.exe",
+        "size": 34993559,
+        "sha256": "06be22f6ffa9f9d396dcae9f65564fb42d925367efe6d968054c0380b7540c2d"
       },
       "msi": {
-        "fileName": "inflow_0.1.7_x64_en-US.msi",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.7/inflow_0.1.7_x64_en-US.msi",
-        "size": 45481984,
-        "sha256": "d89131cfbd03f39a2deb79ea98adf3ef83722f957ff5d13fb535a0fb0818f8cf"
+        "fileName": "inflow_0.1.12_x64_en-US.msi",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_x64_en-US.msi",
+        "size": 45797376,
+        "sha256": "b10d1fb04644dae008ca02db3aa7cf6ad7fead302235f9fbb2e0407ce712449d"
       },
       "portable": {
-        "fileName": "inflow_0.1.7_x64_portable.zip",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.7/inflow_0.1.7_x64_portable.zip",
-        "size": 46245829,
-        "sha256": "79695708f87c8b5b7b4a8d67bede9c77d4b039c0cc85474336848664114de50f"
+        "fileName": "inflow_0.1.12_x64_portable.zip",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_x64_portable.zip",
+        "size": 46566818,
+        "sha256": "a606fb18d476236825d7cd1be90001eb826384dc7fef624a92dc6efcfe742eba"
       }
     }
   }
