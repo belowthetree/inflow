@@ -114,13 +114,13 @@ body {
 /* ---------- Alt+Space 搜索浮窗 ---------- */
 .hotkey {
   position: absolute;
-  top: 150px;
+  top: 138px;
   right: 144px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   height: 48px;
-  padding: 0 20px 0 10px;
+  padding: 0 18px 0 10px;
   border-radius: 999px;
   background: rgba(8, 12, 22, .74);
   box-shadow:
@@ -144,12 +144,13 @@ body {
 }
 
 .hotkey .plus { opacity: .55; }
+.hotkey .slash { opacity: .45; font-size: 16px; margin: 0 -2px; }
 .hotkey .label { margin-left: 6px; }
 
 .quick {
   position: absolute;
   left: 1088px;
-  top: 216px;
+  top: 204px;
   width: 688px;
   filter: drop-shadow(0 34px 56px rgba(0, 0, 0, .50));
 }
@@ -160,12 +161,13 @@ body {
 .caption {
   position: absolute;
   left: 88px;
-  top: 752px;
+  bottom: 92px;
+  max-width: 1110px;
 }
 
 .title {
-  font-size: 76px;
-  line-height: 1.12;
+  font-size: 72px;
+  line-height: 1.1;
   font-weight: 700;
   letter-spacing: -.01em;
   color: #FFFFFF;
@@ -176,24 +178,165 @@ body {
 .title .light { font-weight: 300; }
 
 .tagline {
-  margin-top: 16px;
-  font-size: 34px;
-  line-height: 1.5;
+  margin-top: 14px;
+  font-size: 32px;
+  line-height: 1.4;
   color: rgba(255, 255, 255, .80);
 }
 
 .tagline b { font-weight: 600; color: #FFFFFF; }
 
-.stack { display: flex; gap: 12px; margin-top: 26px; }
+.stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 22px;
+}
 
 .stack span {
-  padding: 8px 18px;
+  padding: 7px 16px;
   border-radius: 999px;
   background: rgba(255, 255, 255, .10);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22);
-  font-size: 22px;
+  font-size: 20px;
   line-height: 1.2;
   color: rgba(255, 255, 255, .88);
+}
+
+.stack span.platform {
+  background: rgba(66, 133, 244, .24);
+  box-shadow: inset 0 0 0 1px rgba(147, 197, 253, .48);
+  color: #FFFFFF;
+  font-weight: 500;
+}
+
+/* ---------- 右下全局快速采集展示卡 ---------- */
+.capture-showcase {
+  position: absolute;
+  right: 144px;
+  bottom: 92px;
+  width: 540px;
+  padding: 20px 22px 18px;
+  border-radius: 16px;
+  background: rgba(8, 12, 22, .68);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  backdrop-filter: blur(20px) saturate(135%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .16),
+    0 24px 48px -18px rgba(0, 0, 0, .65);
+}
+
+.capture-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  color: #BFDBFE;
+}
+
+.capture-eyebrow .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 0 3px rgba(66, 133, 244, .28);
+  flex: 0 0 auto;
+}
+
+.capture-demo {
+  position: relative;
+  margin-top: 12px;
+  padding: 14px 16px 32px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .06);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .09);
+  font-size: 16px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, .64);
+}
+
+.capture-demo mark {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(66, 133, 244, .44);
+  color: #FFFFFF;
+}
+
+.capture-pill {
+  position: absolute;
+  right: 14px;
+  bottom: -16px;
+  height: 36px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .96);
+  border: 1px solid rgba(15, 23, 42, .12);
+  box-shadow:
+    0 10px 24px -8px rgba(0, 0, 0, .50),
+    0 2px 6px rgba(0, 0, 0, .18);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.capture-pill .btn {
+  padding: 0 12px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.capture-pill .div {
+  width: 1px;
+  height: 16px;
+  background: rgba(15, 23, 42, .12);
+  flex: 0 0 auto;
+}
+
+.capture-pill .btn.more {
+  padding: 0 10px;
+  color: #475569;
+  letter-spacing: 1px;
+}
+
+.capture-modes {
+  display: flex;
+  gap: 10px;
+  margin-top: 26px;
+}
+
+.capture-modes .mode {
+  flex: 1 1 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .07);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .11);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .88);
+  white-space: nowrap;
+}
+
+.capture-modes svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: #93C5FD;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: 0 0 auto;
 }
 
 /* ---------- 桌面任务栏 ---------- */

@@ -29,16 +29,29 @@
     <img src="shot-main.png" alt="inflow desktop main window" />
   </section>
 
-  <div class="hotkey"><kbd>Alt</kbd><span class="plus">+</span><kbd>Space</kbd><span class="label">Global quick search</span></div>
+  <div class="hotkey"><kbd>Alt</kbd><span class="slash">/</span><kbd>⌥</kbd><span class="plus">+</span><kbd>Space</kbd><span class="label">Quick search &amp; capture</span></div>
   <section class="quick">
     <img src="shot-quick-search.png" alt="Alt+Space quick search overlay" />
   </section>
 
   <section class="caption">
     <h1 class="title">inflow<span class="sep">·</span><span class="light">信息流</span></h1>
-    <p class="tagline"><b>A local-first, Windows-first</b> personal information hub and AI workspace.</p>
-    <div class="stack"><span>Rust 2021</span><span>Tauri 2</span><span>React 19</span><span>SQLite WAL + FTS5</span></div>
+    <p class="tagline"><b>Local-first</b> multimodal information hub &amp; AI workspace.</p>
+    <div class="stack"><span class="platform">Windows x64 &amp; macOS arm64</span><span>Rust · Tauri 2</span><span>React 19</span><span>SQLite + FTS5</span><span>MCP</span></div>
   </section>
+
+  <aside class="capture-showcase" aria-label="Quick capture">
+    <div class="capture-eyebrow"><span class="dot"></span>Quick Capture · On by default</div>
+    <div class="capture-demo">
+      Highlight text in any app and <mark>save it straight to your local hub</mark> without switching windows.
+      <div class="capture-pill"><span class="btn">Save to inflow</span><span class="div"></span><span class="btn more">···</span></div>
+    </div>
+    <div class="capture-modes">
+      <span class="mode"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-6.5 1.5L9 20z" /></svg>Selection</span>
+      <span class="mode"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="M20.5 15l-4.5-4.5-6.5 6.5" /></svg>Browser Clipper</span>
+      <span class="mode"><svg viewBox="0 0 24 24"><path d="M4 6.5h6l2 2.5h8v8.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" /><path d="M12 11.5v4M10 13.5h4" /></svg>Context Menu</span>
+    </div>
+  </aside>
 
   <footer class="taskbar">
     <span class="app"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2" /><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2" /><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2" /><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2" /></svg></span>
