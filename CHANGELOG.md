@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-18
+
+### 新增
+- macOS 直接运行入口：新增根目录 `run.sh`、`run.command` 与 `scripts/start-desktop-app.sh` 快速启动器，补齐 macOS 与 Windows 一致的直接运行、构建与自检体验。
+- 多语言门禁与实机验收（Phase 6）：新增 `desktop/e2e/scenarios/09-i18n-locale-switch.mjs` 真实 WebView2 四窗口端到端验收场景（动态响应 `INFOWORLD_LANG` 并在不支持取值时启动前快速失败、严格校验 `main` / `floating` / `quick-search` / `capture-overlay` 四窗口挂载与同步）、`INFOWORLD_LOCALE_CONFIG` 隔离配置覆盖及 `desktop/e2e/run.mjs` `--scenario` 过滤。
+
+### 变更
+- 将 i18n 硬编码中文与 HTML 静态 `lang` 扫描（`scripts/check-i18n.mjs`）、浏览器扩展多语言同步校验（`sync-extension-locales.mjs --check` 与 `protocol.test.mjs`）以及 `desktop/src-tauri` 格式化/Clippy/测试接入 `.github/workflows/ci.yml` 与 `scripts/check.{ps1,sh}`，并同步更新中英文 README、设计文档与模块说明。
+
+### 修复
+- 清理英文词库 `settingsMore.ts` 中残留的中文 `.workflow` 文件名并补充英文词库无 CJK 回归单测。
+
 ## [0.1.13] - 2026-12-16
 
 ### 新增
