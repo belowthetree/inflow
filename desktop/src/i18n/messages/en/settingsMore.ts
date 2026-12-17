@@ -108,7 +108,7 @@ export const enSettingsMore = {
   "settings.quickCapture.contextMenu.enableTitle":
     "Enable system context menu",
   "settings.quickCapture.contextMenu.enableDescMacos":
-    'Writes the "Save to inflow" Quick Action (添加到信息流.workflow) to ~/Library/Services/ to accept all selected files or folders at once',
+    'Writes the "Save to inflow" Quick Action (Save to inflow.workflow) to ~/Library/Services/ to accept all selected files or folders at once',
   "settings.quickCapture.contextMenu.enableDescWindows":
     "Adds a right-click entry for single or multiple files and folders (enabled by default; writes only to the current-user HKCU registry)",
   "settings.quickCapture.contextMenu.enabledNotice":

@@ -2,6 +2,10 @@
 
 支持在浏览器中右键图片、选中文字或页面快速收入本地信息流，自动携带当前浏览器 Cookie 与 Referer 获取图片（支持 `data:`、`blob:`、`http(s):` 以及 AVIF / SVG 自动光栅化为 PNG）。
 
+## 界面语言
+
+扩展内置 `_locales/{en,zh_CN,zh_TW,zh_HK}/messages.json`（`default_locale: "en"`），自动跟随浏览器界面语言切换：任意中文浏览器语言（`zh-*`）展示简体中文，其余语言回退英文；其中 `zh_TW` / `zh_HK` 副本由 `node scripts/sync-extension-locales.mjs` 同步维护。
+
 ## 安装方式
 
 > 前置条件：桌面端「设置 → 采集与集成 → 浏览器右键剪藏」保持开启（默认开启）。

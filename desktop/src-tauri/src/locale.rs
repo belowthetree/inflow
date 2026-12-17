@@ -19,6 +19,8 @@ pub(crate) const CONFIG_VERSION: u32 = 1;
 pub(crate) const CONFIG_FILE_NAME: &str = "locale.json";
 /// Optional environment override for system locale detection (used by CLI/CI/E2E).
 pub(crate) const LANG_ENV: &str = "INFOWORLD_LANG";
+/// Optional environment override for `<app_config_dir>/locale.json` path (used by E2E).
+pub(crate) const LOCALE_CONFIG_ENV: &str = "INFOWORLD_LOCALE_CONFIG";
 /// Tauri event emitted to all webview windows after `update_locale_settings` commits.
 pub(crate) const EVENT_LOCALE_CHANGED: &str = "locale:changed";
 
@@ -416,15 +418,26 @@ pub(crate) struct LocaleManager {
     inner: Arc<Mutex<LocaleState>>,
 }
 
+fn resolve_config_path_from(
+    env_override: Option<&str>,
+    default_dir: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(raw) = env_override {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    default_dir.map(|dir| dir.join(CONFIG_FILE_NAME))
+}
+
 impl LocaleManager {
     /// Load persisted preference from `<app_config_dir>/locale.json` (read-only)
     /// and detect the current system UI locale.
     pub(crate) fn start<R: Runtime>(app: &AppHandle<R>) -> Self {
-        let config_path = app
-            .path()
-            .app_config_dir()
-            .ok()
-            .map(|dir| dir.join(CONFIG_FILE_NAME));
+        let env_override = std::env::var(LOCALE_CONFIG_ENV).ok();
+        let config_path =
+            resolve_config_path_from(env_override.as_deref(), app.path().app_config_dir().ok());
         Self::with_path(config_path, detect_system_locale())
     }
 
@@ -679,6 +692,29 @@ mod tests {
             resolve_system_locale_from(Some("ja-JP"), &["zh-HK"]),
             Locale::ZhCn
         );
+    }
+
+    #[test]
+    fn resolve_config_path_honors_env_override_and_falls_back_to_app_config_dir() {
+        let override_path = PathBuf::from("custom-dir/custom-locale.json");
+        let default_dir = PathBuf::from("app-config");
+
+        assert_eq!(
+            resolve_config_path_from(
+                Some(" custom-dir/custom-locale.json "),
+                Some(default_dir.clone()),
+            ),
+            Some(override_path)
+        );
+        assert_eq!(
+            resolve_config_path_from(Some("   "), Some(default_dir.clone())),
+            Some(default_dir.join(CONFIG_FILE_NAME))
+        );
+        assert_eq!(
+            resolve_config_path_from(None, Some(default_dir.clone())),
+            Some(default_dir.join(CONFIG_FILE_NAME))
+        );
+        assert_eq!(resolve_config_path_from(None, None), None);
     }
 
     #[test]

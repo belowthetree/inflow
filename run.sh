@@ -15,7 +15,7 @@ usage() {
   app      快速启动桌面应用（默认；核心缺失或更新时自动编译）
   dev      完整 Tauri 开发启动（监听 Rust 源码变化）
   browser  启动浏览器 Mock 预览（内存数据，不持久化）
-  check    Rust workspace 门禁 + 前端 Vitest/typecheck
+  check    全仓/桌面 Rust + i18n/扩展门禁 + 前端 Vitest/typecheck
   build    npm run tauri:build，构建 macOS .app / .dmg 安装包
   help     显示本帮助
 EOF
@@ -196,12 +196,12 @@ case "$MODE" in
         ensure_node
         ensure_rust
         ensure_desktop_deps
-        echo "[检查] Rust workspace 门禁：rustfmt + clippy -D warnings + cargo test ..."
+        echo "[检查] Rust / 桌面壳 / i18n / 扩展门禁 ..."
         "${ROOT}/scripts/check.sh"
         echo "[检查] 前端单元测试与 TypeScript 类型检查 ..."
         (cd "${ROOT}/desktop" && npm test && npm run typecheck)
         echo ""
-        echo "[完成] Rust 与前端门禁通过。"
+        echo "[完成] 全量门禁通过。"
         ;;
 
     build)

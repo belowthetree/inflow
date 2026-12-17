@@ -8,8 +8,9 @@
     "node": ">=20.19"
   },
   "scripts": {
-    "check": "node --check run.mjs && node --check fake-provider.mjs && node --check scenarios/01-startup.mjs && node --check scenarios/02-capture.mjs && node --check scenarios/03-categories.mjs",
-    "e2e": "node run.mjs"
+    "check": "node --check run.mjs && node --check fake-provider.mjs && node --check scenarios/01-startup.mjs && node --check scenarios/02-capture.mjs && node --check scenarios/03-categories.mjs && node --check scenarios/04-search-modes-and-tags.mjs && node --check scenarios/05-detail-context-and-correction.mjs && node --check scenarios/06-auto-refresh-after-settle.mjs && node --check scenarios/07-secret-vault.mjs && node --check scenarios/08-memory-settings.mjs && node --check scenarios/09-i18n-locale-switch.mjs",
+    "e2e": "node run.mjs",
+    "e2e:i18n": "node run.mjs --scenario i18n-locale-switch"
   },
   "dependencies": {
     "playwright-core": "^1.52.0"

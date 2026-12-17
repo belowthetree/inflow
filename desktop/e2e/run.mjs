@@ -32,12 +32,14 @@ import * as detailContextScenario from "./scenarios/05-detail-context-and-correc
 import * as autoRefreshScenario from "./scenarios/06-auto-refresh-after-settle.mjs";
 import * as secretVaultScenario from "./scenarios/07-secret-vault.mjs";
 import * as memorySettingsScenario from "./scenarios/08-memory-settings.mjs";
+import * as i18nLocaleSwitchScenario from "./scenarios/09-i18n-locale-switch.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 const OUT_DIR = path.join(REPO_ROOT, "target", "e2e");
 const SCREENSHOT_DIR = path.join(OUT_DIR, "screenshots");
 const REPORT_PATH = path.join(OUT_DIR, "report.json");
+const LOCALE_CONFIG_PATH = path.join(OUT_DIR, "locale.json");
 const FIXTURE_PATH = path.join(HERE, "fixtures", "seed.json");
 const APPLY_SCENARIOS = [
   startupScenario,
@@ -48,6 +50,7 @@ const APPLY_SCENARIOS = [
   autoRefreshScenario,
   secretVaultScenario,
   memorySettingsScenario,
+  i18nLocaleSwitchScenario,
 ];
 
 const CDP_PORT = Number(process.env.INFOWORLD_E2E_CDP_PORT ?? "9333");
@@ -56,15 +59,63 @@ const APP_PATH =
   path.join(REPO_ROOT, "desktop", "src-tauri", "target", "debug", "inflow-desktop.exe");
 const DATA_DIR_ENV = process.env.INFOWORLD_DATA_DIR;
 const DATA_DIR = DATA_DIR_ENV ? path.resolve(DATA_DIR_ENV) : path.join(OUT_DIR, "data");
+const E2E_LANG = process.env.INFOWORLD_LANG?.trim() || "zh-CN";
 const KEEP_DATA = process.env.INFOWORLD_E2E_KEEP_DATA === "1";
 const SKIP_VITE = process.env.INFOWORLD_E2E_SKIP_VITE === "1";
 const SEED_BIN = process.env.INFOWORLD_E2E_SEED_BIN;
 const STARTUP_TIMEOUT_MS = Number(process.env.INFOWORLD_E2E_TIMEOUT_MS ?? "120000");
 
+function parseScenarioFilter(argv, envValue) {
+  let raw = envValue ?? "";
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--scenario") {
+      const next = argv[index + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("--scenario 需要提供场景名称或前缀（如 i18n-locale-switch）");
+      }
+      raw = next;
+      index += 1;
+    } else if (arg.startsWith("--scenario=")) {
+      raw = arg.slice("--scenario=".length);
+    }
+  }
+  return raw
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function selectScenarios(allScenarios, filterTokens) {
+  if (filterTokens.length === 0) {
+    return allScenarios;
+  }
+  const selected = allScenarios.filter((scenario, index) => {
+    const prefix = String(index + 1).padStart(2, "0");
+    const nameLower = scenario.name.toLowerCase();
+    return filterTokens.some(
+      (token) =>
+        nameLower === token ||
+        nameLower.includes(token) ||
+        prefix === token ||
+        `${prefix}-${nameLower}`.startsWith(token),
+    );
+  });
+  if (selected.length === 0) {
+    const available = allScenarios
+      .map((scenario, index) => `${String(index + 1).padStart(2, "0")}:${scenario.name}`)
+      .join(", ");
+    throw new Error(`未找到匹配 --scenario (${filterTokens.join(",")}) 的场景；可选：${available}`);
+  }
+  return selected;
+}
+
 const report = {
   startedAt: new Date().toISOString(),
   finishedAt: null,
   ok: false,
+  lang: E2E_LANG,
+  localeConfigPath: LOCALE_CONFIG_PATH,
   cdpPort: CDP_PORT,
   cdpEndpoint: `http://127.0.0.1:${CDP_PORT}`,
   appPath: APP_PATH,
@@ -271,6 +322,9 @@ async function prepareDirectories() {
       // WebView2 profile 与数据目录同寿命：上一次被强杀后残留的 profile 会让
       // 下一次启动恢复旧会话，等于把不确定状态带进 E2E。
       await fsp.rm(path.join(OUT_DIR, "webview2"), { recursive: true, force: true });
+      await fsp.rm(LOCALE_CONFIG_PATH, { force: true });
+      await fsp.rm(`${LOCALE_CONFIG_PATH}.tmp`, { force: true });
+      await fsp.rm(`${LOCALE_CONFIG_PATH}.bak`, { force: true });
     }
   }
   await fsp.mkdir(DATA_DIR, { recursive: true });
@@ -290,7 +344,7 @@ async function readFixture() {
 }
 
 /// Run the Rust seeder; returns the parsed one-line summary.
-async function runSeed(providerBaseUrl) {
+async function runSeed(providerBaseUrl, childEnv) {
   const args = [
     "--data-dir",
     DATA_DIR,
@@ -301,8 +355,12 @@ async function runSeed(providerBaseUrl) {
   ];
   log(`运行 seed：${SEED_BIN ? SEED_BIN : "cargo run -p inflow-core --example e2e_seed"} ${args.join(" ")}`);
   const result = SEED_BIN
-    ? await run(SEED_BIN, args)
-    : await run("cargo", ["run", "--quiet", "-p", "inflow-core", "--example", "e2e_seed", "--", ...args]);
+    ? await run(SEED_BIN, args, { env: childEnv })
+    : await run(
+        "cargo",
+        ["run", "--quiet", "-p", "inflow-core", "--example", "e2e_seed", "--", ...args],
+        { env: childEnv },
+      );
 
   if (result.code !== 0) {
     throw new Error(
@@ -477,11 +535,14 @@ async function connectPage(chromium) {
     const pages = browser
       .contexts()
       .flatMap((context) => context.pages())
-      .filter((page) => !/floating\.html/i.test(page.url()));
+      .filter(
+        (page) =>
+          !/\/(?:floating|quick-search|capture-overlay)\.html(?:[?#]|$)/i.test(page.url()),
+      );
     for (const page of pages) {
       attachDiagnostics(page);
       try {
-        await page.waitForSelector(".app-shell", { timeout: 4000 });
+        await page.waitForSelector(".search-app-shell, .app-shell", { timeout: 4000 });
         return { browser, page };
       } catch {
         const diagnosis = await page
@@ -627,6 +688,9 @@ function makeHarness(page, state) {
 
   return {
     page,
+    allPages: state.allPages,
+    lang: state.lang,
+    localeConfigPath: state.localeConfigPath,
     fixture: state.fixture,
     expectedCategories: state.expectedCategories,
     expectedCategoriesAfterCapture: state.expectedCategoriesAfterCapture,
@@ -743,6 +807,16 @@ function verifySeed(seed, fixture, expectations) {
 // ---------------------------------------------------------------------------
 
 async function main() {
+  const scenarioFilter = parseScenarioFilter(
+    process.argv.slice(2),
+    process.env.INFOWORLD_E2E_SCENARIO,
+  );
+  const scenariosToRun = selectScenarios(APPLY_SCENARIOS, scenarioFilter);
+  for (const scenario of scenariosToRun) {
+    if (typeof scenario.validateConfig === "function") {
+      scenario.validateConfig({ lang: E2E_LANG });
+    }
+  }
   await prepareDirectories();
   const fixture = await readFixture();
   const expectations = buildExpectations(fixture, {
@@ -755,6 +829,7 @@ async function main() {
 
   const baseEnv = {
     ...process.env,
+    INFOWORLD_LANG: E2E_LANG,
     NO_PROXY: "127.0.0.1,localhost,::1",
     no_proxy: "127.0.0.1,localhost,::1",
   };
@@ -764,7 +839,7 @@ async function main() {
   let browser = null;
 
   try {
-    report.seed = await runSeed(provider.baseUrl);
+    report.seed = await runSeed(provider.baseUrl, baseEnv);
     verifySeed(report.seed, fixture, expectations);
     log(
       `seed 完成：${report.seed.items} 条 / ${report.seed.categories} 个分类 / ` +
@@ -776,6 +851,13 @@ async function main() {
     const appEnv = {
       ...baseEnv,
       INFOWORLD_DATA_DIR: DATA_DIR,
+      INFOWORLD_LANG: E2E_LANG,
+      INFOWORLD_LOCALE_CONFIG: LOCALE_CONFIG_PATH,
+      INFOWORLD_DISABLE_SINGLE_INSTANCE: "1",
+      INFOWORLD_DISABLE_CONTEXT_MENU: "1",
+      INFOWORLD_DISABLE_AUTOSTART: "1",
+      INFOWORLD_DISABLE_BROWSER_BRIDGE: "1",
+      INFOWORLD_DISABLE_SELECTION_CAPTURE: "1",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --remote-allow-origins=*`,
       WEBVIEW2_USER_DATA_FOLDER: path.join(OUT_DIR, "webview2"),
     };
@@ -787,16 +869,19 @@ async function main() {
     const page = connected.page;
     log(`已连接页面：${page.url()}`);
 
-    // 所有 WebView2 页面（主窗口 + 悬浮球）的 error 都算失败；
+    // 所有 WebView2 页面（主窗口 + 悬浮球 + 快搜 + 采集提示）的 error 都算失败；
     // favicon 404 这类 dev server 噪点记 warning，由 attachDiagnostics 过滤。
     for (const otherPage of browser.contexts().flatMap((context) => context.pages())) {
       attachDiagnostics(otherPage);
     }
 
-    for (const scenario of APPLY_SCENARIOS) {
+    for (const scenario of scenariosToRun) {
       const state = {
         scenarioIndex: report.scenarios.length,
         scenarioName: scenario.name,
+        allPages: () => browser.contexts().flatMap((context) => context.pages()),
+        lang: E2E_LANG,
+        localeConfigPath: LOCALE_CONFIG_PATH,
         fixture,
         expectedByTitle: expectations.expectedByTitle,
         expectedCategories: expectations.seedCategories,
@@ -812,7 +897,7 @@ async function main() {
         screenshots: [],
         error: null,
       };
-      log(`— 场景 ${state.scenarioIndex + 1}/${APPLY_SCENARIOS.length}：${scenario.name}`);
+      log(`— 场景 ${state.scenarioIndex + 1}/${scenariosToRun.length}：${scenario.name}`);
       try {
         await scenario.run(harness);
         entry.ok = true;

@@ -1,6 +1,6 @@
 # 信息流 · inflow 多语言支持（i18n）设计方案
 
-> 状态：Phase 1–5 已实施（2026-12-16，Windows 自动化门禁全绿；含 Phase 1–4 共享底座、四窗口 UI、核心文案/错误码/目录/AI 生成语言、原生壳与更新器、`inflow` CLI，以及 Phase 5 零构建 MV3 浏览器扩展 `_locales/{en,zh_CN,zh_TW,zh_HK}` + `lib/i18n.js` + `scripts/sync-extension-locales.mjs`、`native_host.rs` `messageKey`/`messageParams`、Windows NSIS `["English", "SimpChinese"]` / WiX `"en-US"` / 便携版双语 `README.txt`、macOS `Info.plist` + `resources/{en,zh-Hans}.lproj` + `build.rs` 与 `release.yml` 产物校验；macOS 编译/运行、`plutil`/`codesign`/TCC/`ServicesMenu`、真实 NSIS/WiX 安装包语言匹配、真实 Chrome/Edge/Firefox 扩展加载及 GitHub Actions `release.yml` 待实机验收）；Phase 6 待实施
+> 状态：Phase 1–6 已实施（2026-12-18，Windows 全量自动化门禁全绿 + Windows 实机 WebView2 四窗口热切换 E2E / `inflow` CLI 双语 / `browser-clipper` 扩展 `_locales` 暂存验收通过；macOS 实机与部分平台 GUI 交互项见 §10.3 如实标注「未验证」；含 Phase 1–5 共享底座、四窗口 UI、核心文案/错误码/目录/AI 生成语言、原生壳与更新器、`inflow` CLI、零构建 MV3 浏览器扩展 `_locales/{en,zh_CN,zh_TW,zh_HK}` + `lib/i18n.js` + `scripts/sync-extension-locales.mjs`、`native_host.rs` `messageKey`/`messageParams`、Windows NSIS `["English", "SimpChinese"]` / WiX `"en-US"` / 便携版双语 `README.txt`、macOS `Info.plist` + `resources/{en,zh-Hans}.lproj` + `build.rs` 与 Phase 6 `check-i18n` 4 HTML 扫描、`en` 词典无中文断言、`ci.yml`/`check.*`/`run.*` 门禁收口及 `INFOWORLD_LOCALE_CONFIG` 隔离 E2E 冒烟）
 > 覆盖范围：桌面四窗口 UI、核心展示文案与错误码、Tauri 原生壳、AI/LLM 输出语言与默认模型引导、浏览器扩展（`browser-clipper`）、双平台安装包与 macOS `Info.plist`、`inflow` CLI 终端输出
 > 首批语种：简体中文（`zh-CN`）+ 英文（`en`），提供「跟随系统（`system`，默认）/ 简体中文 / English」；`system` 模式下 `zh-*` 归入 `zh-CN`，其余回退 `en`
 > 约束前提：零数据库 schema 迁移（保持 `SCHEMA_VERSION = 14`）、零新增第三方 Rust/npm 运行时依赖、遵守 [`no_legacy_core.rs`](../desktop/src-tauri/tests/no_legacy_core.rs) 与 [`commandContract.test.ts`](../desktop/src/bridge/commandContract.test.ts) 门禁
@@ -624,6 +624,20 @@ pub(super) lang: Option<String>,
    - 桌面 Rust：`cargo fmt --check`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo test --locked`（含 `no_legacy_core.rs`）；
    - 前端：`npm --prefix desktop run typecheck`、`npm --prefix desktop test`、`npm --prefix desktop run build`；
    - 浏览器扩展：`node --test extensions/browser-clipper/*.test.mjs`。
+
+### 10.3 双平台实机验收矩阵（2026-12-18）
+
+| 类别 | 检查项 | 结果 | 实测依据 / 说明 |
+| --- | --- | --- | --- |
+| **自动化门禁（Windows 主机）** | 全仓 + 桌面 Rust + i18n/扩展统一门禁（`cmd /c scripts\check.cmd`） | ✅ 通过 | `rustfmt`、`clippy -D warnings`、`desktop/src-tauri`（`fmt`/`clippy`/4 suites **117 passed**，含 `locale::tests` 7/7 与 `no_legacy_core` 11/11）、workspace `cargo test`（**132 suites / 2249 passed / 0 failed / 5 ignored**）、`check-i18n.mjs`（**139 文件 / 0 违规**，含 4 份 HTML）、`sync-extension-locales.mjs --check` 通过、`protocol.test.mjs`（**11 passed / 0 failed**） |
+| **自动化门禁（Windows 主机）** | 前端类型、词典与生产构建 | ✅ 通过 | `cargo test -p inflow-core --lib export --locked`（**2 passed**，161 生成文件）、`npm --prefix desktop run typecheck`、`check:i18n`（139 文件 / 0 违规）、`npm test`（**65 文件 / 672 passed / 0 failed**，含 `i18n.test.ts` 13 项与 `en` 无 CJK 校验）、`npm run build` exit 0、`desktop/e2e` `npm run check` exit 0 |
+| **自动化门禁（脚本静态）** | 双平台检查脚本编码、语法与 CI 配置 | ✅ 通过 | `scripts/check.ps1` 保持 UTF-8 BOM（`EF BB BF`）且在 PowerShell 5.1 与 pwsh 7 AST 解析 0 错误；`scripts/check.sh` 与 `run.sh` 保持 LF 无 CR；`.github/workflows/ci.yml` PyYAML 校验通过；`scripts/package-portable.ps1` 双宿主 AST 0 错误 |
+| **Windows 实机** | WebView2 四窗口热切换 E2E（`scripts\e2e-webview.cmd --scenario i18n-locale-switch`） | ✅ 通过 | 真实 debug `inflow-desktop.exe` + `INFOWORLD_LOCALE_CONFIG` 隔离：`target/e2e/report.json` `ok: true`、0 `consoleErrors`、0 `http404`；冷启动 `system`（`zh-CN`）只读不写 `inflow.locale` 与 `locale.json`；引导第 1 页与设置常规切换 `en` ↔ `system` 实时更新 4 窗口（`main`/`floating`/`capture-overlay`/`quick-search`）`<html lang>` 与 `document.title`；`locale.json` 原子落盘并可「恢复默认」；截图人工核对无溢出/无英文态中文 UI 残留 |
+| **Windows 实机** | `inflow.exe` CLI 双语与 `--json` 契约 | ✅ 通过 | `target\debug\inflow.exe` 隔离目录实测：`--lang en/zh-CN --help`、`add-text`/`list`、`INFOWORLD_LANG=en/zh-CN --json`（信封键名与数值不变、`data.hint` 按语言输出）、非法 `--lang fr-FR` 退出码 `2` |
+| **Windows 实机** | 扩展 `_locales` 与打包暂存（`prepare-tauri-bundle.ps1`） | ✅ 通过 | `desktop/src-tauri/binaries/browser-clipper/` 已刷新含 `_locales/{en,zh_CN,zh_TW,zh_HK}/messages.json` 与 `lib/i18n.js` 且不含 `*.test.*`；`package-portable.ps1` 双语 `README.txt` 源码与 AST 校验通过 |
+| **Windows 实机（人工/外置条件）** | NSIS/WiX 安装向导语言匹配、便携包 zip 重打、真实 Chrome/Edge/Firefox 扩展、托盘/选择器/右键/划词手工交互 | ⏸️ **未验证** | 便携包 zip 重打因本机已有运行中的便携实例占用输出目录跳过；NSIS 安装器多语自动匹配、浏览器加载扩展剪藏、桌面托盘与 Explorer/文件选择器/划词胶囊人工视觉交互待在目标干净环境或手工验收 |
+| **macOS 14+（无本机硬件）** | macOS 编译、`./scripts/check.sh`、`plutil`/`codesign`/TCC/`ServicesMenu`/Finder `.workflow`/WKWebView | ⏸️ **未验证** | 当前执行环境为 Windows x64，无法本机编译或运行 macOS 目标及 Xcode/Apple 框架相关实机项目 |
+| **GitHub Actions 云端** | `ci.yml`（`windows-latest` + `macos-15`）与 `release.yml` 完整运行 | ⏸️ **未验证** | 工作流配置已校验 YAML 语法并在本地复现对应检查命令，实际远端 Runner 执行待推送触发验证 |
 
 ---
 

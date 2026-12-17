@@ -38,11 +38,13 @@ echo [环境] 使用独立 Rust 工具链: %TOOLCHAIN_DIR%
 :toolchain_ready
 if not defined INFOWORLD_E2E_CDP_PORT set "INFOWORLD_E2E_CDP_PORT=9333"
 if not defined INFOWORLD_DATA_DIR set "INFOWORLD_DATA_DIR=%ROOT%\target\e2e\data"
+if not defined INFOWORLD_LANG set "INFOWORLD_LANG=zh-CN"
 
 rem WebView2 远程调试：端口必须与 run.mjs 一致，remote-allow-origins 允许 Playwright 的 CDP 连接。
 set "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=%INFOWORLD_E2E_CDP_PORT% --remote-allow-origins=*"
 
 echo [E2E] 数据目录 : %INFOWORLD_DATA_DIR%
+echo [E2E] 语言     : %INFOWORLD_LANG%
 echo [E2E] CDP 端口 : %INFOWORLD_E2E_CDP_PORT%
 echo [E2E] 报告     : %ROOT%\target\e2e\report.json
 echo.
@@ -51,7 +53,7 @@ if not exist "%ROOT%\desktop\e2e\node_modules\playwright-core" (
   echo [提示] 尚未安装 desktop\e2e 依赖：先执行 "cd desktop\e2e && npm install"。
 )
 
-node "%ROOT%\desktop\e2e\run.mjs"
+node "%ROOT%\desktop\e2e\run.mjs" %*
 set "RESULT=%ERRORLEVEL%"
 if not "%RESULT%"=="0" (
   echo.

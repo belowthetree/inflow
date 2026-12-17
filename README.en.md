@@ -72,6 +72,9 @@ CLI, and MCP server over local SQLite — no external runtime or sidecar daemon.
 - **Local-First Privacy & Security**
   Stores data in SQLite WAL and a SHA-256 content-addressed object store inside a locked-down directory (Windows ACLs for current user + `SYSTEM` / macOS POSIX `0700` dirs and `0600` files). Provider API keys and password-vault entries are sealed via Windows DPAPI (`CurrentUser`) or macOS login Keychain KEK + `ring` AES-256-GCM envelope encryption; `private` items and raw secret values never leave the device.
 
+- **Full-Stack Localization (`English` / `简体中文`)**
+  Ships with English (`en`) and Simplified Chinese (`zh-CN`), defaulting to `Follow system` (any `zh-*` tag resolves to `zh-CN`; everything else falls back to `en`). Includes live switching in **Settings → General** (and the onboarding welcome screen) across all four desktop windows, system tray, macOS menu bar, file pickers, OS context menus, MV3 browser clipper (`_locales`), Windows NSIS / macOS `.lproj` installers, and the `inflow` CLI (`--lang` / `INFOWORLD_LANG`), plus per-library AI output language settings (`Follow content` / `Follow interface` / `zh-CN` / `en`).
+
 ---
 
 ## Architecture
@@ -125,7 +128,7 @@ Use `run.bat` and `build.bat` at the repository root for everyday development, v
 | `run.bat` / `run.bat app` | Fast-launch the Tauri desktop app (reuses a fresh debug binary; rebuilds automatically when sources change) |
 | `run.bat dev` | Full Tauri dev mode via `npm run tauri:dev` with Rust source watching |
 | `run.bat browser` | Browser mock preview at `http://127.0.0.1:1420` (floating tile at `/floating.html`, quick search at `/quick-search.html`, in-memory non-persistent store) |
-| `run.bat check` | Full verification gate: Rust workspace (`fmt` / `clippy` / `test`) + `desktop/src-tauri` + frontend `npm test` and `typecheck` |
+| `run.bat check` | Full verification gate: Rust workspace (`fmt` / `clippy` / `test`) + `desktop/src-tauri` (`fmt` / `clippy` / `test`) + i18n static guard & extension tests + frontend `npm test` and `typecheck` |
 | `run.bat build` | Stages native resources and builds NSIS / MSI installers via `npm run tauri:build` |
 | `build.bat` / `build.bat full` | Builds NSIS + MSI installers and packages a portable zip (set `NO_OPEN=1` to skip opening the output folder) |
 | `build.bat installer` | Builds NSIS and MSI installers only |
@@ -140,7 +143,7 @@ Use `run.sh` (Terminal) and `run.command` (double-click in Finder) at the reposi
 | `./run.sh` / `./run.sh app` or double-click `run.command` | Fast-launch the Tauri desktop app (reuses a fresh debug binary; rebuilds automatically when sources change) |
 | `./run.sh dev` | Full Tauri dev mode via `npm run tauri:dev` with Rust source watching |
 | `./run.sh browser` | Browser mock preview at `http://127.0.0.1:1420` (floating tile at `/floating.html`, quick search at `/quick-search.html`, in-memory non-persistent store) |
-| `./run.sh check` | Full verification gate: `scripts/check.sh` (provisions an isolated temporary keychain) + frontend `npm test` and `typecheck` |
+| `./run.sh check` | Full verification gate: `scripts/check.sh` (provisions an isolated temporary keychain; runs Rust workspace + `desktop/src-tauri` + i18n static guard & extension tests) + frontend `npm test` and `typecheck` |
 | `./run.sh build` | Stages native resources and builds macOS `.app` / `.dmg` via `npm run tauri:build` (requires `libpdfium.dylib` & static `whisper-cli`) |
 
 ```bash
@@ -162,21 +165,16 @@ $env:CARGO_HOME = "$toolchain\cargo"
 $env:RUSTUP_HOME = "$toolchain\rustup"
 $env:PATH = "$toolchain\cargo\bin;$env:PATH"
 
-# 1. Rust workspace gate (rustfmt + clippy -D warnings + cargo test)
+# 1. Full repository gate (workspace + desktop/src-tauri fmt/clippy/test + check-i18n + extension tests)
 cmd /c scripts\check.cmd
 
-# 2. Desktop Rust crate tests (separate Cargo workspace)
-cd desktop\src-tauri
-cargo test
-
-# 3. Frontend & browser extension tests
+# 2. Frontend checks & production bundle
 cd desktop
 npm install
 npm test
 npm run typecheck
+npm run check:i18n
 npm run build
-cd ..\extensions\browser-clipper
-node --test protocol.test.mjs
 ```
 
 #### Regenerating TypeScript DTOs
@@ -221,9 +219,9 @@ cargo run -p inflow-cli -- search "budget approval" --mode hybrid --limit 5
 cargo run -p inflow-cli -- ask "Who approved the Q4 budget?" --json
 cargo run -p inflow-cli -- entities search --query "project review" --kind narrative
 
-# Inspect and run background jobs or memory status
+# Inspect and run background jobs or memory status (supports global `--lang system|zh-CN|en`)
 cargo run -p inflow-cli -- jobs
-cargo run -p inflow-cli -- process
+cargo run -p inflow-cli -- process --lang en
 cargo run -p inflow-cli -- memory status
 ```
 
@@ -279,6 +277,7 @@ inflow mcp serve --stdio --allow-write --allow-ask --allow-llm --allow-memory-re
 | `INFOWORLD_WHISPER_CLI` | Explicit path to the `whisper-cli` executable |
 | `INFOWORLD_FFMPEG` | Explicit path to `ffmpeg` for audio/video resampling before ASR |
 | `INFOWORLD_KEYCHAIN_PATH` | Isolated temporary Keychain path used on macOS during tests/CI (`scripts/check.sh`) |
+| `INFOWORLD_LANG` | Overrides system UI locale detection for CLI and Desktop (`system` / `zh-CN` / `en`) |
 
 ---
 
@@ -330,6 +329,7 @@ build.bat            # Windows unified packaging entrypoint (full / installer / 
 | [`docs/desktop-contract.md`](docs/desktop-contract.md) | Desktop Tauri IPC contract, `inflow-asset://` protocol, and DTO boundaries |
 | [`docs/ui-design-spec.md`](docs/ui-design-spec.md) | Visual design specification ("Morning Mist" light / "Graphite" dark themes) |
 | [`docs/quick-capture-design.md`](docs/quick-capture-design.md) | Global quick capture design (selection capsule, browser clipper & OS context menu) |
+| [`docs/i18n-design.md`](docs/i18n-design.md) | Full-stack localization (i18n) design and verification matrix |
 | [`docs/updater-design.md`](docs/updater-design.md) | In-app updater design (Ed25519 signing, dual channels & rollback) |
 | [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md) | `inflow` CLI commands and MCP capability / tool matrix |
 | [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md) | Desktop workbench layout, interaction states, and frontend architecture |

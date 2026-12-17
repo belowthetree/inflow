@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# inflow Rust workspace + desktop gate: rustfmt, clippy (-D warnings), cargo test,
-# and desktop/src-tauri tests (including structural guards in tests/no_legacy_core.rs).
+# inflow repository gate: workspace + desktop/src-tauri rustfmt, clippy (-D warnings),
+# cargo test, i18n static guard, and browser extension checks.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -95,6 +95,20 @@ run_step() {
     fi
 }
 
+run_desktop_cargo() {
+    local label="$1"
+    shift
+    echo ""
+    echo "==> $label"
+    echo "    (desktop/src-tauri) $*"
+    if (cd "$REPO_ROOT/desktop/src-tauri" && "$@"); then
+        echo "    [通过] $label"
+    else
+        echo "    [失败] $label" >&2
+        failures+=("$label")
+    fi
+}
+
 if [[ $FIX -eq 1 ]]; then
     run_step "rustfmt" cargo fmt --all
 else
@@ -103,14 +117,38 @@ fi
 
 run_step "clippy" cargo clippy "${SCOPE[@]}" --all-targets -- -D warnings
 
+if [[ ${#PACKAGES[@]} -eq 0 ]]; then
+    if [[ $FIX -eq 1 ]]; then
+        run_desktop_cargo "desktop/src-tauri rustfmt" cargo fmt
+    else
+        run_desktop_cargo "desktop/src-tauri rustfmt" cargo fmt --check
+    fi
+    run_desktop_cargo "desktop/src-tauri clippy" cargo clippy --all-targets -- -D warnings
+fi
+
 if [[ $SKIP_TESTS -eq 0 ]]; then
     run_step "cargo test" cargo test "${SCOPE[@]}"
     if [[ ${#PACKAGES[@]} -eq 0 ]]; then
-        run_step "desktop/src-tauri test" bash -c "cd '$REPO_ROOT/desktop/src-tauri' && cargo test"
+        run_desktop_cargo "desktop/src-tauri test" cargo test
     fi
 else
     echo ""
     echo "==> cargo test （已跳过）"
+fi
+
+if [[ ${#PACKAGES[@]} -eq 0 ]]; then
+    if ! command -v node >/dev/null 2>&1; then
+        echo ""
+        echo "==> i18n & extension checks"
+        echo "    [失败] 未找到 Node.js，无法执行 i18n 与扩展门禁。" >&2
+        failures+=("node")
+    else
+        run_step "i18n static guard" node "$REPO_ROOT/scripts/check-i18n.mjs"
+        run_step "extension locale sync" node "$REPO_ROOT/scripts/sync-extension-locales.mjs" --check
+        if [[ $SKIP_TESTS -eq 0 ]]; then
+            run_step "extension tests" node --test "$REPO_ROOT/extensions/browser-clipper/protocol.test.mjs"
+        fi
+    fi
 fi
 
 echo ""

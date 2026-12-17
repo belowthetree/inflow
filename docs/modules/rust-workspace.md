@@ -22,7 +22,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 | `rust-toolchain.toml` | `channel = "stable"`；必需组件 rustfmt、clippy |
 | `rustfmt.toml` | `edition = "2021"`、`max_width = 100`、字段初始化简写、`try` 简写 |
 | `clippy.toml` | 参数/函数长度阈值 |
-| `run.bat` | Windows Rust/Node 开发入口：`app` 快速复用新鲜 debug 核心或回退完整编译，`dev` 始终启动带 Rust 监听的 Tauri 开发链路；`browser` 启动 Vite Mock、`check` 跑 Rust 门禁 + 前端测试/typecheck、`build` 打包；不再创建 Python venv |
+| `run.bat` | Windows Rust/Node 开发入口：`app` 快速复用新鲜 debug 核心或回退完整编译，`dev` 始终启动带 Rust 监听的 Tauri 开发链路；`browser` 启动 Vite Mock、`check` 跑全仓/桌面 Rust + i18n/扩展门禁 + 前端测试/typecheck、`build` 打包；不再创建 Python venv |
 | `run.sh`、`run.command` | macOS / Unix 开发入口（LF，Executable）：与 `run.bat` 同款 `app`/`dev`/`browser`/`check`/`build`/`help` 子命令；自动补齐 Homebrew/Cargo/Node 版本管理器及 `/usr/sbin` 路径，`run.command` 支持在 Finder 中直接双击启动并在失败时保留窗口 |
 | `build.bat` | 打包快捷入口（仓库根）：**纯 ASCII 启动器**，只负责选 PowerShell 并转发到 `scripts/package.ps1`，避免 cmd 解析长 UTF-8 批处理时的代码页错位 |
 | `scripts/prepare-tauri-bundle.mjs`、`scripts/prepare-tauri-bundle.ps1` | 跨平台 Tauri 前置打包脚本：`prepare-tauri-bundle.mjs` 在 Windows 转发 `.ps1`，在 macOS 编译 release `inflow` CLI（`MACOSX_DEPLOYMENT_TARGET=14.0`）、校验并暂存 `libpdfium.dylib` 与静态 Metal `whisper-cli`，并用 `file`/`lipo -archs`/`otool -D`/`otool -L` 拦截非系统路径 dylib 泄漏 |
@@ -30,10 +30,10 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 | `scripts/package-portable.ps1` | 便携包组装：从 `desktop/src-tauri/target/release` 复制主程序/`inflow.exe`/`whisper-cli.exe`/`pdfium.dll`/`DirectML.dll`，写 `README.txt` 并压成 `bundle/portable/inflow_<version>_x64_portable.zip`；文件被占用时明确失败 |
 | `scripts/start-desktop-app.ps1` | Windows `app` 快速启动器：校验 debug exe 新鲜度与构建环境，检查/管理 Vite 后直接运行 exe；缺 exe、输入更新或配置无法证明等价时返回码 10，由 `run.bat` 回退完整开发启动 |
 | `scripts/start-desktop-app.sh` | macOS / Unix `app` 快速启动器：校验 `inflow-desktop` debug 二进制新鲜度与构建环境覆盖，基于 `netstat`/`lsof` + HTTP 页面指纹（兼容 `<title>inflow</title>` 与 `<title>信息流</title>`）检查或自管 Vite 并在退出时清理自有进程树，过期/缺失返回码 10 回退完整开发启动 |
-| `scripts/check.ps1` | Windows 门禁核心脚本：解析工具链后依次跑 fmt/clippy/test（仅 Rust，不调用 pytest） |
+| `scripts/check.ps1` | Windows 统一门禁核心脚本（UTF-8 BOM）：解析工具链后依次跑 workspace `fmt`/`clippy`、`desktop/src-tauri` `fmt`/`clippy`、workspace 与桌面测试、`check-i18n.mjs`、`sync-extension-locales.mjs --check` 及 `protocol.test.mjs`（`-Package` 时走指定 crate 快速路径） |
 | `scripts/check.cmd` | Windows 入口（绕过默认执行策略，不改系统设置） |
-| `scripts/check.sh` | macOS / Unix 门禁脚本（LF）：`rustfmt` + `clippy -D warnings` + `cargo test --workspace` + `desktop/src-tauri cargo test`，Darwin 测试前自动创建并在退出清理 `INFOWORLD_KEYCHAIN_PATH` 临时隔离钥匙串 |
-| `.github/workflows/ci.yml` | 双平台持续集成门禁（`windows-latest` + `macos-15`）：固定校验 PyPI `pypdfium2 5.15.2` 二进制 SHA-256、前端 typecheck/test/build、工作区门禁与 `desktop/src-tauri cargo test` |
+| `scripts/check.sh` | macOS / Unix 统一门禁脚本（LF）：workspace + `desktop/src-tauri` `rustfmt`/`clippy -D warnings`/`cargo test`、i18n 静态守卫与浏览器扩展测试（`-p`/`--package` 走快速路径），Darwin 测试前自动创建并在退出清理 `INFOWORLD_KEYCHAIN_PATH` 临时隔离钥匙串 |
+| `.github/workflows/ci.yml` | 双平台持续集成门禁（`windows-latest` + `macos-15`）：固定校验 PyPI `pypdfium2 5.15.2` 二进制 SHA-256、前端 typecheck/test/build、i18n 与浏览器扩展门禁、工作区门禁与 `desktop/src-tauri` `fmt`/`clippy`/`cargo test` |
 | `crates/inflow-domain/src/error.rs` | `ErrorCode`（稳定码集合）+ `IwError`（结构体错误）+ `Result` |
 | `crates/inflow-domain/src/enums.rs` | 领域枚举与 `parse` 语义 |
 | `crates/inflow-domain/src/ids.rs` | ID 新类型（裸 UUID 与 `ses_`/`run-` 前缀两种形态） |
@@ -53,7 +53,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 - 构建注意：`[profile.dev.package.libsqlite3-sys] debug = false`。MSVC 14.44 在 `target/debug/build/libsqlite3-sys/...` 下编译 SQLite amalgamation 时，`cl -Z7` 会报 `D8050: failed to get command line into debug records`；关掉这一个 C 包的调试信息即可，Rust 侧不受影响（M1 落地时实测）。M4 的 ring C 文件有同样限制，`[profile.dev.package.ring] debug = false`；Rustls 使用 `rustls-no-provider` + ring，避免 AWS-LC 的同类问题，provider 由 HTTP 模块安装。
 - release profile：`codegen-units = 1`、`lto = "thin"`、`opt-level = "s"`、`strip = true`，**不设** `panic = "abort"`（解析链路要用 `catch_unwind` 隔离畸形文档）。
 - `rust-toolchain.toml` 只锁 `stable` 通道，不锁具体版本：仓库外的私有工具链（`..\InfoWorld-toolchain`）只装了 stable，锁版本号会让 rustup 尝试再下载一套。
-- `scripts/check.ps1` 按 `run.bat` 同款顺序解析工具链：PATH 里的 `cargo` → `INFOWORLD_TOOLCHAIN` → 仓库旁的 `..\InfoWorld-toolchain`，只在本进程内设置 `CARGO_HOME`/`RUSTUP_HOME`/`PATH`，不改系统环境。随后依次执行 `cargo fmt --all --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`；支持 `-Fix`（改写格式）、`-SkipTests`、`-Package <name>`（只查指定 crate）。`scripts/check.cmd` 是同功能的 `.cmd` 包装：本机默认执行策略会拒绝运行未签名 `.ps1`，包装用 `-ExecutionPolicy Bypass` 只对本次进程放行。
+- `scripts/check.ps1` 按 `run.bat` 同款顺序解析工具链：PATH 里的 `cargo` → `INFOWORLD_TOOLCHAIN` → 仓库旁的 `..\InfoWorld-toolchain`，只在本进程内设置 `CARGO_HOME`/`RUSTUP_HOME`/`PATH`，不改系统环境。全量执行时依次跑 workspace `rustfmt` / `clippy`、`desktop/src-tauri` `rustfmt` / `clippy`、workspace 与桌面 `cargo test`、`node scripts/check-i18n.mjs`、`node scripts/sync-extension-locales.mjs --check` 及 `node --test extensions/browser-clipper/protocol.test.mjs`；支持 `-Fix`（改写格式）、`-SkipTests`、`-Package <name>`（只查指定 crate）。`scripts/check.cmd` 是同功能的 `.cmd` 包装：本机默认执行策略会拒绝运行未签名 `.ps1`，包装用 `-ExecutionPolicy Bypass` 只对本次进程放行。
 
 ### 桌面启动入口
 
@@ -103,8 +103,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 - `ErrorCode` 覆盖 M8 前 Python 现状全部稳定码（除被删除的 IPC/运行时层）；`ERROR_CODES.md` 是从旧基线生成的冻结对照表，生成脚本保留在 `crates/inflow-domain/tools/` 作历史资料，不再可重新扫描。
 - `normalize_http_url` 是**刻意**复刻 CPython `urlsplit` 的怪癖（例如接受 `http://[::1]x/`、把越界端口判成 `url is malformed` 而不是 `invalid port`）：目标是「拒绝理由与现状一致」，不是「更严格」。
 - `inflow-testkit` 的临时目录会按候选链回退：`INFOWORLD_TEST_TEMP` → `CARGO_TARGET_TMPDIR` → 系统 temp → `<repo>/target/testkit-tmp`。原因是受限沙箱里测试进程连 `%TEMP%` 都写不进去（实测 EACCES）；正常环境仍落在系统 temp，但回退路径意味着极端情况下会在仓库 `target/` 里留临时目录。
-- `scripts/check.ps1`/`check.cmd` 覆盖 Windows workspace 成员；Unix/macOS 入口 `scripts/check.sh` 同时串跑工作区门禁、`desktop/src-tauri cargo test` 与隔离钥匙串管理；前端门禁在 `desktop/` 跑 `npm test` / `npm run typecheck`。
-- `.github/workflows/ci.yml` 已接入 `windows-latest` + `macos-15` 双平台 PR/push 门禁；Windows 本地另有 `scripts/check.cmd` 与 `desktop/src-tauri` `cargo test` 复核。
+- `scripts/check.ps1`/`check.cmd` 与 `scripts/check.sh` 现均已统一串跑 workspace、`desktop/src-tauri`（`fmt`/`clippy`/`test`）、`check-i18n.mjs` 与浏览器扩展校验（指定 `-Package` / `-p` 时仍保持单 crate 快速路径）；前端门禁在 `desktop/` 跑 `npm test` / `npm run typecheck` / `npm run check:i18n`。
+- `.github/workflows/ci.yml` 已接入 `windows-latest` + `macos-15` 双平台 PR/push 门禁；Windows 本地通过 `cmd /c scripts\check.cmd` 与前端检查复核，macOS `./scripts/check.sh` 与远端 CI 运行待目标主机验证。
 - 未做 `cargo doc` 与文档测试；公共 API 的 rustdoc 覆盖度中等。
 - `.ps1` 直接双击/`&` 调用会被执行策略拦，必须走 `check.cmd`（或显式 `-ExecutionPolicy Bypass`）。含中文的 `.ps1` 必须存成 **UTF-8 with BOM**：Windows PowerShell 5.1 对无 BOM 文件按 ANSI（936）解码，中文会破坏引号配对并直接解析失败；`scripts/check.ps1`、`scripts/prepare-tauri-bundle.ps1`、`scripts/start-desktop-app.ps1` 已统一带 BOM。
 - `app` 的新鲜度检查依赖文件 mtime，不能抵抗保留时间戳的外部改写；需要绝对可复现构建证据时仍用 `dev`/`build`。快速模式只省去看得见的 Cargo 暖检查，首次/更新后的编译、依赖安装以及大库启动时同步全文/向量代际重建仍可能耗时；本轮未做核心后台化。自建 Vite 的正常退出清理由 `finally` + 进程树终止实现；强制杀掉启动器进程时的进程树回收不作保证。
@@ -131,6 +131,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 ```
 
 ## 变更记录
+
+- 2026-12-18（多语言支持 Phase 6 — 全仓门禁收口与 CI 对齐）：将 `desktop/src-tauri`（`fmt` / `clippy --all-targets -- -D warnings` / `test`）、`scripts/check-i18n.mjs`、`scripts/sync-extension-locales.mjs --check` 与 `extensions/browser-clipper/protocol.test.mjs` 统一接入 `scripts/check.ps1`、`scripts/check.sh`（保持 LF）及 `.github/workflows/ci.yml`（Windows + macOS 作业），保留 `-Package` / `-p` 单 crate 快速路径，并同步更新 `run.bat` / `run.sh` check 提示与 `scripts/prepare-tauri-bundle.ps1` 暂存验证。涉及 `scripts/{check.ps1,check.sh}`、`run.{bat,sh}`、`.github/workflows/ci.yml`、`docs/modules/rust-workspace.md`；验证：`check.ps1` 保留 UTF-8 BOM（`EF BB BF`）且在 PowerShell 5.1 与 pwsh 7 解析 0 错误、`check.sh` / `run.sh` 无 CR、`ci.yml` PyYAML 校验通过、`cmd /c scripts\check.cmd` 全绿（workspace **132 suites / 2249 passed / 0 failed / 5 ignored**、`desktop/src-tauri` **4 suites / 117 passed / 0 failed**、`check-i18n` **139 文件 / 0 违规**、`sync-extension-locales --check` 通过、`protocol.test.mjs` **11 passed / 0 failed**）、`scripts/prepare-tauri-bundle.ps1` 暂存通过、`package-portable.ps1` 双宿主 AST 0 错误（macOS `./scripts/check.sh`、便携包重打 zip 与 GitHub Actions 云端流水线未在本机执行）。
 
 - 2026-12-16（审查修复 — `inflow-updater` 日志并发写竞争）：将 `crates/inflow-updater/src/launcher.rs` 中 PowerShell `Write-UpdateLog` 从 `Add-Content`（Windows PowerShell 5.1 默认 `FileShare.None`，与并发读句柄冲突抛出 `GetContentWriterIOError` 并被空 `catch {}` 吞掉，15×8 并发复现 `launcher.rs:658` 超时 **19/120**）改为 `FileStream(Append, Write, FileShare.ReadWrite | Delete)` + UTF-8 无 BOM `StreamWriter` + 20×25ms 重试；抽出 `spawn_windows_apply_update_child`，让启动回归测试等待 `child.try_wait()` 并校验退出码与完整日志，新增 `write_update_log_succeeds_while_log_file_is_open_for_shared_read` 确定性回归测试。涉及 `crates/inflow-updater/src/launcher.rs`、`docs/{updater-design.md,modules/{desktop-tauri,rust-workspace}.md}`；验证：`cargo fmt --all --check` 通过、`cargo clippy -p inflow-updater --all-targets --locked -- -D warnings` 0 警告、`cargo test -p inflow-updater --locked` **3 suites / 20 passed / 0 failed**、`cargo check --manifest-path desktop/src-tauri/Cargo.toml --locked` exit 0、两项 `launcher` 测试各 15×8 并发 **120/120**、`DETACHED_PROCESS` 父进程 **30/30**、全量 `cargo test` **5/5**、20 用例二进制 **10/10** 通过，`target/test-tmp` 残留 **0**（真实打包 GUI `inflow-desktop.exe` 重启更新与长时外部独占锁风险仍待实机验收）。
 

@@ -101,7 +101,7 @@ if not "%RESULT%"=="0" (
 )
 goto :done
 
-rem ---- 门禁：Rust workspace（fmt/clippy/test）+ 前端 Vitest/typecheck ----
+rem ---- 门禁：Rust + 桌面壳 + i18n/扩展 + 前端 Vitest/typecheck ----
 :check
 call :ensure_node
 if errorlevel 1 goto :fail
@@ -109,7 +109,7 @@ call :ensure_rust
 if errorlevel 1 goto :fail
 call :ensure_desktop_deps
 if errorlevel 1 goto :fail
-echo [检查] Rust workspace 门禁：rustfmt + clippy -D warnings + cargo test ...
+echo [检查] Rust / 桌面壳 / i18n / 扩展门禁 ...
 call "%ROOT%\scripts\check.cmd"
 if errorlevel 1 goto :fail
 echo [检查] 前端单元测试与 TypeScript 类型检查 ...
@@ -126,7 +126,7 @@ if errorlevel 1 (
 )
 popd
 echo.
-echo [完成] Rust 与前端门禁通过。
+echo [完成] 全量门禁通过。
 goto :done
 
 rem ---- 打包：Tauri 安装包（NSIS/MSI，见方案 §16）----
@@ -215,7 +215,7 @@ echo 用法: run.bat [app / dev / browser / check / build / help]
 echo   app      快速启动桌面应用（默认；核心缺失或更新时自动编译）
 echo   dev      完整 Tauri 开发启动（监听 Rust 源码变化）
 echo   browser  启动浏览器 Mock 预览（内存数据，不持久化）
-echo   check    Rust workspace 门禁 + 前端 Vitest/typecheck
+echo   check    全仓/桌面 Rust + i18n/扩展门禁 + 前端 Vitest/typecheck
 echo   build    npm run tauri:build，构建 NSIS/MSI 安装包
 echo   help     显示本帮助
 goto :done

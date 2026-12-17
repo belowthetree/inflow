@@ -65,6 +65,19 @@ describe("i18n message catalogs", () => {
     }
   });
 
+  it("keeps en catalog free of CJK characters except native zh-CN endonyms", () => {
+    const cjkRe = /[\u4e00-\u9fff]/;
+    const allowedZhEndonymKeys = new Set([
+      "locale.native.zh-CN",
+      "settings.locale.ai.zh-CN",
+    ]);
+    const unexpectedCjkKeys = Object.entries(en)
+      .filter(([key, value]) => !allowedZhEndonymKeys.has(key) && cjkRe.test(value))
+      .map(([key]) => key);
+
+    expect(unexpectedCjkKeys).toEqual([]);
+  });
+
   it("evaluates dynamicLabelMap, exported label maps, and date formatting per active locale", () => {
     const custom = dynamicLabelMap({ done: "common.done", saved: "common.saved" });
     expect(Object.keys(custom)).toEqual(["done", "saved"]);

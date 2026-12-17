@@ -26,10 +26,11 @@
 scripts\e2e-webview.cmd
 ```
 
-它会设置 `INFOWORLD_DATA_DIR=<repo>\target\e2e\data`、
+它会设置 `INFOWORLD_DATA_DIR=<repo>\target\e2e\data`、默认 `INFOWORLD_LANG=zh-CN`、
 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 --remote-allow-origins=*`，
-然后执行 `node desktop/e2e/run.mjs`。也可以直接跑 `node desktop/e2e/run.mjs`
-（需要 `cargo` 在 PATH 上）。
+然后执行 `node desktop/e2e/run.mjs`（支持透传 `--scenario <name>` 只跑指定场景，如
+`scripts\e2e-webview.cmd --scenario i18n-locale-switch` 或 `npm --prefix desktop/e2e run e2e:i18n`）。
+也可以直接跑 `node desktop/e2e/run.mjs`（需要 `cargo` 在 PATH 上）。
 
 产物：`target/e2e/report.json` + `target/e2e/screenshots/*.png`。
 任一断言失败、`console.error`、`pageerror`、或出现非 favicon 的 404 时退出码非 0；
@@ -40,6 +41,9 @@ scripts\e2e-webview.cmd
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `INFOWORLD_DATA_DIR` | `target/e2e/data` | 数据目录；在 `target/e2e` 下时每次运行前重建 |
+| `INFOWORLD_LANG` | `zh-CN` | 锁定 `e2e_seed` 与桌面端系统语言探测基准（`scripts\e2e-webview.cmd` 默认注入 `zh-CN`）；场景 `09` (`i18n-locale-switch`) 会据此动态计算初始/目标语言预期，对无法明确解析为 `zh-CN` 或 `en` 的取值（如 `system` 或不支持的标签）会在启动应用前快速失败 |
+| `INFOWORLD_LOCALE_CONFIG` | `target/e2e/locale.json` | 由 `run.mjs` 自动设置，将 `<app_config_dir>/locale.json` 隔离到 `target/e2e/`，避免读写本机用户配置 |
+| `INFOWORLD_E2E_SCENARIO` | 无 | 逗号分隔的场景名或编号前缀过滤（等价于 `--scenario`） |
 | `INFOWORLD_E2E_CDP_PORT` | `9333` | CDP 端口，必须与 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 一致 |
 | `INFOWORLD_E2E_APP` | `desktop/src-tauri/target/debug/inflow-desktop.exe` | debug 应用路径 |
 | `INFOWORLD_E2E_SEED_BIN` | 无 | 已编译的 `e2e_seed`，给了就跳过 `cargo run` |
@@ -60,7 +64,7 @@ scripts\e2e-webview.cmd
   只有查看 / 反馈入口，所以它还经 `memory_upsert` 写一条候选偏好（列表显示「检索偏好」）
   并排空它触发的重建任务，供场景 08 断言条目列表与「清除行为历史」的保留计数。
 - `run.mjs` — 编排：fake provider → seed → Vite → 应用 → CDP → 场景 → 报告 → 清理。
-- `scenarios/*.mjs` — 八个场景，断言文本、角色与计数，每步记录耗时。
+- `scenarios/*.mjs` — 九个场景，断言文本、角色与计数，每步记录耗时。
 
 ## 场景与覆盖范围
 
@@ -74,6 +78,7 @@ scripts\e2e-webview.cmd
 | 06 | `auto-refresh-after-settle` | 收入笔记后不切换视图：卡片分类/标签从规则结果自动变成模型结果（T6.0），分类侧栏模型分类计数 +1、规则分类消失 |
 | 07 | `secret-vault` | 密码模式收入（不渲染 `#capture-cloud`）→ 列表锁标且卡片无明文 → 描述关键词可检索 → 详情点击「显示密码」后 DOM 才出现明文、复制给出可见状态、切条目后明文消失、云策略「本地处理」+ 开关禁用 → 分类工序 `skipped` + `cloud_policy_denied` 且 `stats.classifications` 不增加；默认本地（普通收入不勾云端）同样 skipped，勾选云端后 `succeeded` 且分类调用数 +1 |
 | 08 | `memory-settings` | 设置 →「记忆」分区：三个开关存在、全新数据目录下 `memory-demand-collection` 勾选（T5.1b）而 `memory-store-query-text` / `memory-session-preferences` 不勾、「默认设置」徽标在；关掉采集 → `memory-settings-save` 可用 → 保存 → `memory-settings-saved` + 版本 +1 → 关掉再打开仍是保存值；`memory-clear-history` → 两步确认 → `memory-clear-result` 三个计数 + 条目列表重读（已点开的正文被重置、正文只在 `memory-entry-content` 里）；Agent `agent-allow-writes` 默认不勾、勾选后发送即复位、本轮正常结束；页面文本 / DOM 属性 / `localStorage` 键数 / console error 里没有一次性令牌 |
+| 09 | `i18n-locale-switch` | 面向当前 Search-First 四窗口桌面 UI：按 `INFOWORLD_LANG`（`zh-CN` 或 `en`，不支持的值启动前快速失败）动态设定冷启动 `system` 基线并严格断言全部 4 个窗口（`main` / `floating` / `quick-search` / `capture-overlay`）均已挂载且同步 → 冷启动只读不写 `localStorage["inflow.locale"]` 与隔离 `locale.json` → 首次引导第 1 页与目标语言双向切换并校验 4 窗口同步 → 初始主界面与本地信息库浏览基线 → 设置「常规」切换界面与 AI 语言为目标语言、核验 `locale.json` 落盘与 4 窗口同步 → 切换后主界面与浏览视图校验（英文下额外断言无中文残留） → 重开设置核验持久化并「恢复默认」回到 `system` |
 
 顺序有依赖：02 收入一条、04/05/06 都建立在前面场景的库状态上；场景 07
 只依赖 seed 与已写入的条目，不假设任何计数（每次运行自己收入密码 / 默认本地 /
@@ -139,5 +144,7 @@ pageerror 文本（场景 7 用它断言密钥没有进日志）。
 - 场景 8 的 Agent 轮次用 fake provider 的固定回答（非流式 `llm` 路径即可完成），
   不校验回答内容，只要求本轮结束、无错误块、复选框已复位；写授权的真实写入路径
   （模型发起 `memory_upsert` / `info_capture` 工具调用）仍不在 E2E 覆盖内。
+- `run.mjs` 还设置了 `INFOWORLD_DISABLE_SINGLE_INSTANCE=1`、`INFOWORLD_DISABLE_CONTEXT_MENU=1`、`INFOWORLD_DISABLE_AUTOSTART=1`、`INFOWORLD_DISABLE_BROWSER_BRIDGE=1`、`INFOWORLD_DISABLE_SELECTION_CAPTURE=1` 与 `INFOWORLD_LOCALE_CONFIG=target/e2e/locale.json`，保证 E2E 不会干扰本机已运行桌面实例或覆盖用户系统集成配置。
+- 既有场景 `01–08` 编写于 Search-First 主工作台重构之前，选择器仍引用早期 `.app-shell` / `#workspace-tab-*`（`connectPage` 已兼容 `.search-app-shell, .app-shell` 并过滤全部三个辅助浮窗，场景 `09` 已基于当前 Search-First 架构实机验收通过，`01–08` 待后续按需同步迁移）。
 - 未覆盖：原生文件对话框、安装包/签名、Agent 真实模型与工具调用、设置页其余分区、
   布局与主题。

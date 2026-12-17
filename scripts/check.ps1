@@ -1,12 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    inflow Rust workspace gate: rustfmt, clippy (-D warnings) and cargo test.
+    inflow repository gate: workspace & desktop rustfmt/clippy/test, i18n static guard, and browser extension checks.
 
 .DESCRIPTION
     Resolves the Rust toolchain exactly like run.bat does (PATH first, then
     INFOWORLD_TOOLCHAIN, then ..\InfoWorld-toolchain next to the repository),
-    then runs the three checks every milestone must pass
-    (docs/README.md, documentation update rules).
+    then runs workspace & desktop/src-tauri rustfmt/clippy/cargo test plus
+    Node-based i18n static checks and browser-clipper locale/protocol tests
+    (skipped when -Package restricts the run to specific workspace crates).
 
 .PARAMETER Fix
     Apply rustfmt instead of only checking formatting.
@@ -93,6 +94,55 @@ function Invoke-CargoStep {
     }
 }
 
+function Invoke-DesktopCargoStep {
+    param(
+        [string]$Label,
+        [string[]]$Arguments
+    )
+    Write-Host ""
+    Write-Host "==> $Label" -ForegroundColor Cyan
+    Write-Host ("    (desktop/src-tauri) cargo " + ($Arguments -join " ")) -ForegroundColor DarkGray
+    Push-Location (Join-Path $repoRoot "desktop\src-tauri")
+    try {
+        & cargo @Arguments
+        if ($LASTEXITCODE -ne 0) {
+            $script:failures.Add($Label)
+            Write-Host "    [失败] $Label (exit $LASTEXITCODE)" -ForegroundColor Red
+        }
+        else {
+            Write-Host "    [通过] $Label" -ForegroundColor Green
+        }
+    }
+    finally {
+        Pop-Location
+    }
+}
+
+function Invoke-NodeStep {
+    param(
+        [string]$Label,
+        [string[]]$Arguments
+    )
+    Write-Host ""
+    Write-Host "==> $Label" -ForegroundColor Cyan
+    $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $nodeCmd) {
+        $script:failures.Add($Label)
+        Write-Host "    [失败] 未找到 Node.js，无法执行 $Label" -ForegroundColor Red
+        return
+    }
+    Write-Host ("    node " + ($Arguments -join " ")) -ForegroundColor DarkGray
+    & $nodeCmd.Source @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        $script:failures.Add($Label)
+        Write-Host "    [失败] $Label (exit $LASTEXITCODE)" -ForegroundColor Red
+    }
+    else {
+        Write-Host "    [通过] $Label" -ForegroundColor Green
+    }
+}
+
 try {
     $scope = if ($Package.Count -gt 0) {
         foreach ($name in $Package) { "-p"; $name }
@@ -107,12 +157,30 @@ try {
 
     Invoke-CargoStep -Label "clippy" -Arguments (@("clippy") + $scope + @("--all-targets", "--", "-D", "warnings"))
 
+    if ($Package.Count -eq 0) {
+        $desktopFmtArguments = @("fmt")
+        if (-not $Fix) { $desktopFmtArguments += "--check" }
+        Invoke-DesktopCargoStep -Label "desktop/src-tauri rustfmt" -Arguments $desktopFmtArguments
+        Invoke-DesktopCargoStep -Label "desktop/src-tauri clippy" -Arguments @("clippy", "--all-targets", "--", "-D", "warnings")
+    }
+
     if (-not $SkipTests) {
         Invoke-CargoStep -Label "cargo test" -Arguments (@("test") + $scope)
+        if ($Package.Count -eq 0) {
+            Invoke-DesktopCargoStep -Label "desktop/src-tauri test" -Arguments @("test")
+        }
     }
     else {
         Write-Host ""
         Write-Host "==> cargo test （已跳过）" -ForegroundColor Yellow
+    }
+
+    if ($Package.Count -eq 0) {
+        Invoke-NodeStep -Label "i18n static guard" -Arguments @((Join-Path $repoRoot "scripts\check-i18n.mjs"))
+        Invoke-NodeStep -Label "extension locale sync" -Arguments @((Join-Path $repoRoot "scripts\sync-extension-locales.mjs"), "--check")
+        if (-not $SkipTests) {
+            Invoke-NodeStep -Label "extension tests" -Arguments @("--test", (Join-Path $repoRoot "extensions\browser-clipper\protocol.test.mjs"))
+        }
     }
 }
 finally {

@@ -72,6 +72,9 @@
 - **本地优先的隐私与安全边界**
   SQLite WAL 与 SHA-256 内容寻址对象库落盘于受严格权限保护的数据目录（Windows 当前用户 + `SYSTEM` ACL / macOS POSIX `0700` 目录与 `0600` 文件）；模型密钥与密码保险箱条目通过 Windows DPAPI（`CurrentUser`）或 macOS 登录钥匙串 KEK + `ring` AES-256-GCM 信封加密封存，`private` 条目与原始密码明文永不离开本机。
 
+- **全端多语言支持（简体中文 / English）**
+  首批支持简体中文（`zh-CN`）与英文（`en`），默认「跟随系统」（任意中文 `zh-*` 归入简体中文，其余回退英文）。在「设置 → 常规」（及首次引导欢迎页）提供本机界面语言热切换，四窗口桌面 UI、托盘/菜单/选择器/右键、MV3 浏览器扩展（`_locales`）、Windows NSIS 安装包 / macOS `.lproj`、以及 `inflow` CLI（`--lang` / `INFOWORLD_LANG`）全面本地化；AI 生成语言可按信息库独立配置为「跟随内容语言 / 跟随界面语言 / 简体中文 / English」。
+
 ---
 
 ## 架构概览
@@ -125,7 +128,7 @@ flowchart LR
 | `run.bat` / `run.bat app` | 快速启动 Tauri 桌面（复用最新 debug 核心；源码变更或缺失时自动执行开发构建） |
 | `run.bat dev` | 完整 Tauri 开发模式（`npm run tauri:dev`，实时监听 Rust 源码变化） |
 | `run.bat browser` | 浏览器内存 Mock 预览（`http://127.0.0.1:1420`，浮窗 `/floating.html`，快搜 `/quick-search.html`，数据不持久化） |
-| `run.bat check` | 运行完整门禁：Rust workspace（fmt / clippy / test）+ 桌面 `desktop/src-tauri` + 前端 `npm test` 与 `typecheck` |
+| `run.bat check` | 运行全量门禁：Rust workspace（fmt / clippy / test）+ 桌面 `desktop/src-tauri`（fmt / clippy / test）+ i18n 静态守卫与浏览器扩展测试 + 前端 `npm test` 与 `typecheck` |
 | `run.bat build` | 暂存原生资源并执行 `npm run tauri:build`，构建 NSIS / MSI 安装包 |
 | `build.bat` / `build.bat full` | 构建 NSIS + MSI 安装包并生成便携 zip（设置 `NO_OPEN=1` 可禁止完成后打开目录） |
 | `build.bat installer` | 仅构建 NSIS 与 MSI 安装包 |
@@ -140,7 +143,7 @@ flowchart LR
 | `./run.sh` / `./run.sh app` 或双击 `run.command` | 快速启动 Tauri 桌面（复用最新 debug 核心；源码变更或缺失时自动执行开发构建） |
 | `./run.sh dev` | 完整 Tauri 开发模式（`npm run tauri:dev`，实时监听 Rust 源码变化） |
 | `./run.sh browser` | 浏览器内存 Mock 预览（`http://127.0.0.1:1420`，浮窗 `/floating.html`，快搜 `/quick-search.html`，数据不持久化） |
-| `./run.sh check` | 运行完整门禁：`scripts/check.sh`（自动创建隔离临时钥匙串）+ 前端 `npm test` 与 `typecheck` |
+| `./run.sh check` | 运行全量门禁：`scripts/check.sh`（自动创建隔离临时钥匙串，含 Rust workspace + `desktop/src-tauri` + i18n 静态守卫与扩展测试）+ 前端 `npm test` 与 `typecheck` |
 | `./run.sh build` | 暂存原生资源并执行 `npm run tauri:build`，构建 macOS `.app` 与 `.dmg`（需先准备 `libpdfium.dylib` 与静态 `whisper-cli`） |
 
 ```bash
@@ -162,21 +165,16 @@ $env:CARGO_HOME = "$toolchain\cargo"
 $env:RUSTUP_HOME = "$toolchain\rustup"
 $env:PATH = "$toolchain\cargo\bin;$env:PATH"
 
-# 1. Rust workspace 门禁（rustfmt + clippy -D warnings + cargo test）
+# 1. 全仓、桌面 Rust、i18n 与扩展门禁（rustfmt + clippy -D warnings + cargo test + check-i18n + extension tests）
 cmd /c scripts\check.cmd
 
-# 2. 桌面 Rust 独立 workspace 测试
-cd desktop\src-tauri
-cargo test
-
-# 3. 前端与浏览器扩展检查
+# 2. 前端检查（类型、测试、i18n 静态守卫与生产构建）
 cd desktop
 npm install
 npm test
 npm run typecheck
+npm run check:i18n
 npm run build
-cd ..\extensions\browser-clipper
-node --test protocol.test.mjs
 ```
 
 #### 重新生成前端 TypeScript 类型
@@ -221,9 +219,9 @@ cargo run -p inflow-cli -- search "预算 确认" --mode hybrid --limit 5
 cargo run -p inflow-cli -- ask "预算由谁确认？" --json
 cargo run -p inflow-cli -- entities search --query "项目复盘" --kind narrative
 
-# 任务队列与持久记忆状态
+# 任务队列与持久记忆状态（支持全局 `--lang system|zh-CN|en`）
 cargo run -p inflow-cli -- jobs
-cargo run -p inflow-cli -- process
+cargo run -p inflow-cli -- process --lang en
 cargo run -p inflow-cli -- memory status
 ```
 
@@ -279,6 +277,7 @@ inflow mcp serve --stdio --allow-write --allow-ask --allow-llm --allow-memory-re
 | `INFOWORLD_WHISPER_CLI` | 指定本机 `whisper-cli` 可执行文件或侧加载二进制路径 |
 | `INFOWORLD_FFMPEG` | 指定 `ffmpeg` 可执行文件路径，供非 16 kHz 音视频重采样 |
 | `INFOWORLD_KEYCHAIN_PATH` | macOS 测试/CI 模式下指定隔离钥匙串文件路径（`scripts/check.sh` 会自动配置） |
+| `INFOWORLD_LANG` | 覆盖 CLI 与桌面端系统语言探测（`system` / `zh-CN` / `en`） |
 
 ---
 
@@ -330,6 +329,7 @@ build.bat            # Windows 统一打包入口（full / installer / portable�
 | [`docs/desktop-contract.md`](docs/desktop-contract.md) | Tauri 桌面跨层契约、`inflow-asset://` 协议与 DTO 边界 |
 | [`docs/ui-design-spec.md`](docs/ui-design-spec.md) | 桌面界面视觉规范（「晨雾」浅色 / 「石墨」深色） |
 | [`docs/quick-capture-design.md`](docs/quick-capture-design.md) | 全局快速采集方案（划词、浏览器剪藏扩展与系统右键上下文） |
+| [`docs/i18n-design.md`](docs/i18n-design.md) | 全端多语言支持（i18n）设计方案与双平台验收矩阵 |
 | [`docs/updater-design.md`](docs/updater-design.md) | 应用内自动更新设计（Ed25519 离线签名、双渠道清单与回滚） |
 | [`docs/modules/rust-cli.md`](docs/modules/rust-cli.md) | `inflow` CLI 命令集与 MCP 权限 / 工具矩阵 |
 | [`docs/modules/desktop-ui.md`](docs/modules/desktop-ui.md) | 桌面工作台页面、交互状态与前端架构说明 |
