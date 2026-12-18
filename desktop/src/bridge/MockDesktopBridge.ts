@@ -3986,9 +3986,39 @@ export class MockDesktopBridge implements DesktopBridge {
     input: TestSubscriptionInput,
   ): Promise<TestSubscriptionResult> {
     await this.wait();
+    if (input.kind === "email_imap") {
+      const emailCfg = input.emailConfig;
+      const host = emailCfg?.host.trim() ?? "";
+      if (!host) {
+        throw new DesktopBridgeError("请填写 IMAP 服务器主机。", "validation_error", {
+          field: "host",
+        });
+      }
+      const cred = input.credential;
+      if (
+        !cred ||
+        cred.kind !== "imap_password" ||
+        !cred.username.trim() ||
+        !cred.password
+      ) {
+        throw new DesktopBridgeError(
+          "请填写邮箱账号与授权码后再测试连接。",
+          "validation_error",
+          { field: "credential" },
+        );
+      }
+      return {
+        ok: true,
+        resolvedTitle: `${host}:${emailCfg?.port ?? 993}`,
+        resolvedKind: "email_imap",
+        sampleCount: 3,
+        mailboxes: ["INBOX", "Newsletters", "Tech Digest"],
+        latencyMs: 18,
+      };
+    }
     let parsed: URL;
     try {
-      parsed = new URL(input.config.url.trim());
+      parsed = new URL((input.config?.url ?? "").trim());
     } catch {
       throw new DesktopBridgeError("订阅源地址无效。", "invalid_url", {
         field: "url",
@@ -4035,16 +4065,36 @@ export class MockDesktopBridge implements DesktopBridge {
     if (hasCred) {
       this.subscriptionCredentials.add(id);
     }
+    if (input.kind === "email_imap") {
+      if (!input.emailConfig?.host.trim()) {
+        throw new DesktopBridgeError("请填写 IMAP 服务器主机。", "validation_error", {
+          field: "host",
+        });
+      }
+    } else if (!input.config?.url.trim()) {
+      throw new DesktopBridgeError("订阅源地址无效。", "invalid_url", {
+        field: "url",
+      });
+    }
     const created: SubscriptionDto = {
       id,
       kind: input.kind,
       name,
       enabled,
       status: enabled ? "active" : "paused",
-      config: { ...input.config },
+      config: input.config ? { ...input.config } : undefined,
+      emailConfig: input.emailConfig
+        ? {
+            ...input.emailConfig,
+            mailboxes: [...input.emailConfig.mailboxes],
+          }
+        : undefined,
       credentialConfigured: hasCred,
       pollIntervalSec:
-        input.pollIntervalSec ?? this.subscriptionSettings.defaultPollIntervalSec,
+        input.pollIntervalSec ??
+        (input.kind === "email_imap"
+          ? 600
+          : this.subscriptionSettings.defaultPollIntervalSec),
       securityLevel,
       cloudPolicy,
       defaultCategory: input.defaultCategory,
@@ -4100,7 +4150,13 @@ export class MockDesktopBridge implements DesktopBridge {
       name: input.name !== undefined ? input.name.trim() : current.name,
       enabled,
       status: enabled ? "active" : "paused",
-      config: input.config ?? current.config,
+      config: input.config ? { ...input.config } : current.config,
+      emailConfig: input.emailConfig
+        ? {
+            ...input.emailConfig,
+            mailboxes: [...input.emailConfig.mailboxes],
+          }
+        : current.emailConfig,
       credentialConfigured: this.subscriptionCredentials.has(current.id),
       pollIntervalSec: input.pollIntervalSec ?? current.pollIntervalSec,
       securityLevel: nextSec,
@@ -4155,9 +4211,13 @@ export class MockDesktopBridge implements DesktopBridge {
     const sub = this.subscriptions[idx];
     const now = new Date().toISOString();
     const itemId = this.nextId();
-    const articleUrl = `${sub.config.url.replace(/\/+$/, "")}#${itemId}`;
+    const isEmail = sub.kind === "email_imap";
+    const feedUrl = sub.config?.url ?? "https://example.invalid/feed";
+    const itemLocator = isEmail
+      ? `email:${sub.id}:INBOX:1:<${itemId}@mock.inflow.local>`
+      : `${feedUrl.replace(/\/+$/, "")}#${itemId}`;
     const existingShared = this.items.some(
-      (it) => it.source.location === articleUrl && !it.deletedAt,
+      (it) => it.source.location === itemLocator && !it.deletedAt,
     );
     let ingestedCount = 0;
     let dedupedCount = 0;
@@ -4165,29 +4225,72 @@ export class MockDesktopBridge implements DesktopBridge {
       dedupedCount = 1;
     } else {
       ingestedCount = 1;
-      const newItem: LibraryItem = {
-        id: itemId,
-        primaryType: "webpage",
-        title: `${sub.name} — 新文章摘要`,
-        content: `来自 ${sub.name} (${sub.config.url}) 的示例订阅文章摘要。`,
-        summary: `来自 ${sub.name} 的自动收入摘要。`,
-        securityLevel: sub.securityLevel,
-        cloudPolicy: sub.cloudPolicy,
-        category: sub.defaultCategory ?? "资讯",
-        format: "markdown",
-        tags: [...sub.defaultTags],
-        source: {
-          kind: "url",
-          label: sub.name,
-          labelKind: "subscription_feed",
-          location: articleUrl,
-        },
-        hasSecret: false,
-        saveMode: "inline",
-        createdAt: now,
-        updatedAt: now,
-        revision: 1,
-      };
+      const newItem: LibraryItem = isEmail
+        ? {
+            id: itemId,
+            primaryType: "email",
+            title: `${sub.name} — 周报精选邮件`,
+            content: `# ${sub.name} 本周来信\n\n已拦截远程追踪像素；以下为纯文本摘要正文。`,
+            summary: `来自邮件订阅 ${sub.name} 的最新邮件摘要。`,
+            securityLevel: sub.securityLevel,
+            cloudPolicy: sub.cloudPolicy,
+            category: sub.defaultCategory ?? "邮件",
+            format: "markdown",
+            tags: [...sub.defaultTags],
+            source: {
+              kind: "text",
+              label: sub.name,
+              labelKind: "subscription_email",
+            },
+            emailMeta: {
+              from: "digest@newsletter.example",
+              to: ["reader@example.com"],
+              cc: [],
+              date: now,
+              mailbox: sub.emailConfig?.mailboxes[0] ?? "INBOX",
+              messageId: `<${itemId}@mock.inflow.local>`,
+              subscriptionName: sub.name,
+              attachments: [
+                {
+                  filename: "digest-notes.pdf",
+                  mimeType: "application/pdf",
+                  sizeBytes: 128_000,
+                  skippedReason:
+                    sub.emailConfig?.attachmentPolicy === "save_documents"
+                      ? undefined
+                      : "policy_ignore",
+                },
+              ],
+            },
+            hasSecret: false,
+            saveMode: "inline",
+            createdAt: now,
+            updatedAt: now,
+            revision: 1,
+          }
+        : {
+            id: itemId,
+            primaryType: "webpage",
+            title: `${sub.name} — 新文章摘要`,
+            content: `来自 ${sub.name} (${feedUrl}) 的示例订阅文章摘要。`,
+            summary: `来自 ${sub.name} 的自动收入摘要。`,
+            securityLevel: sub.securityLevel,
+            cloudPolicy: sub.cloudPolicy,
+            category: sub.defaultCategory ?? "资讯",
+            format: "markdown",
+            tags: [...sub.defaultTags],
+            source: {
+              kind: "url",
+              label: sub.name,
+              labelKind: "subscription_feed",
+              location: itemLocator,
+            },
+            hasSecret: false,
+            saveMode: "inline",
+            createdAt: now,
+            updatedAt: now,
+            revision: 1,
+          };
       this.items.unshift(newItem);
       const set = this.subscriptionExclusiveItems.get(id) ?? new Set<string>();
       set.add(itemId);
@@ -4266,7 +4369,9 @@ export class MockDesktopBridge implements DesktopBridge {
       ...input.opmlXml.matchAll(/<outline\b([^>]*?)\/?>/gi),
     ];
     const existingUrls = new Set(
-      this.subscriptions.map((s) => s.config.url.toLowerCase()),
+      this.subscriptions
+        .map((s) => s.config?.url?.toLowerCase())
+        .filter((u): u is string => Boolean(u)),
     );
     const createdIds: string[] = [];
     let skippedDuplicateCount = 0;
@@ -4325,9 +4430,12 @@ export class MockDesktopBridge implements DesktopBridge {
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
-    const lines = this.subscriptions.map(
+    const feedSubs = this.subscriptions.filter(
+      (sub) => sub.kind !== "email_imap" && Boolean(sub.config?.url),
+    );
+    const lines = feedSubs.map(
       (sub) =>
-        `    <outline type="rss" text="${esc(sub.name)}" title="${esc(sub.name)}" xmlUrl="${esc(sub.config.url)}" />`,
+        `    <outline type="rss" text="${esc(sub.name)}" title="${esc(sub.name)}" xmlUrl="${esc(sub.config!.url)}" />`,
     );
     const opmlXml = [
       '<?xml version="1.0" encoding="UTF-8"?>',
@@ -4340,7 +4448,7 @@ export class MockDesktopBridge implements DesktopBridge {
     ].join("\n");
     return {
       opmlXml,
-      exportedCount: this.subscriptions.length,
+      exportedCount: feedSubs.length,
     };
   }
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
 import type { BridgeRuntime, LibraryItem } from "../../bridge/types";
-import { formatNumberForLocale, useI18n } from "../../i18n";
+import { formatDateTimeForLocale, formatNumberForLocale, useI18n } from "../../i18n";
 import {
   buildAssetPreviewUrl,
   buildSnapshotPreviewUrl,
@@ -388,6 +388,136 @@ export function FormatContentViewer({
         onItemUpdated={onItemUpdated}
         onJobsMutated={onJobsMutated}
       />
+    );
+  }
+
+  // 1.6. 邮件专属查看器：结构化信封元信息 + 拦截远程图片的安全 Markdown 正文 + 附件清单。
+  if (item.primaryType === "email") {
+    const meta = item.emailMeta;
+    const renderSkippedBadge = (reason: string) => {
+      switch (reason) {
+        case "policy_ignore":
+          return t("presenter.viewer.email.attachmentSkipped.policy_ignore");
+        case "inline_skipped":
+          return t("presenter.viewer.email.attachmentSkipped.inline_skipped");
+        case "too_large":
+          return t("presenter.viewer.email.attachmentSkipped.too_large");
+        case "unsupported_type":
+          return t("presenter.viewer.email.attachmentSkipped.unsupported_type");
+        case "count_limit":
+          return t("presenter.viewer.email.attachmentSkipped.count_limit");
+        default:
+          return reason;
+      }
+    };
+    return (
+      <section
+        className="format-viewer format-viewer-email"
+        aria-label={t("presenter.viewer.email.aria")}
+      >
+        <div className="format-viewer-header">
+          <span className="format-viewer-badge">
+            {t("presenter.viewer.email.badge")}
+          </span>
+          {meta?.mailbox ? (
+            <span className="format-domain-chip">
+              {t("presenter.viewer.email.mailbox", { mailbox: meta.mailbox })}
+            </span>
+          ) : null}
+          {meta?.subscriptionName ? (
+            <span className="format-domain-chip">
+              {t("presenter.viewer.email.subscription", {
+                name: meta.subscriptionName,
+              })}
+            </span>
+          ) : null}
+        </div>
+
+        {meta &&
+        (meta.from ||
+          meta.to.length > 0 ||
+          meta.cc.length > 0 ||
+          meta.date) ? (
+          <dl className="format-email-headers" data-testid="email-headers">
+            {meta.from ? (
+              <div className="format-email-header-row">
+                <dt>{t("presenter.viewer.email.from")}</dt>
+                <dd>{meta.from}</dd>
+              </div>
+            ) : null}
+            {meta.to.length > 0 ? (
+              <div className="format-email-header-row">
+                <dt>{t("presenter.viewer.email.to")}</dt>
+                <dd>{meta.to.join(", ")}</dd>
+              </div>
+            ) : null}
+            {meta.cc.length > 0 ? (
+              <div className="format-email-header-row">
+                <dt>{t("presenter.viewer.email.cc")}</dt>
+                <dd>{meta.cc.join(", ")}</dd>
+              </div>
+            ) : null}
+            {meta.date ? (
+              <div className="format-email-header-row">
+                <dt>{t("presenter.viewer.email.date")}</dt>
+                <dd>{formatDateTimeForLocale(meta.date, locale, meta.date)}</dd>
+              </div>
+            ) : null}
+          </dl>
+        ) : null}
+
+        <p className="format-email-privacy-note">
+          {t("presenter.viewer.email.remoteImagesBlocked")}
+        </p>
+
+        {item.content.trim() ? (
+          <SafeMarkdown text={item.content} />
+        ) : (
+          <p className="format-email-empty">
+            {t("presenter.viewer.email.emptyBody")}
+          </p>
+        )}
+
+        {meta && meta.attachments.length > 0 ? (
+          <div className="format-email-attachments" data-testid="email-attachments">
+            <h4>
+              {t("presenter.viewer.email.attachmentsTitle", {
+                count: meta.attachments.length,
+              })}
+            </h4>
+            <ul className="format-email-attachment-list">
+              {meta.attachments.map((att, idx) => (
+                <li
+                  key={`${att.filename}-${idx}`}
+                  className="format-email-attachment-row"
+                >
+                  <div className="format-email-attachment-info">
+                    <span className="format-email-attachment-name">
+                      {att.filename}
+                    </span>
+                    <span className="format-email-attachment-meta">
+                      {att.mimeType} · {formatAssetSize(att.sizeBytes)}
+                    </span>
+                  </div>
+                  {att.savedItemId && onOpenItem ? (
+                    <button
+                      type="button"
+                      className="ghost-button compact-btn"
+                      onClick={() => onOpenItem(att.savedItemId!)}
+                    >
+                      {t("presenter.viewer.email.openAttachment")}
+                    </button>
+                  ) : att.skippedReason ? (
+                    <span className="format-email-attachment-status">
+                      {renderSkippedBadge(att.skippedReason)}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </section>
     );
   }
 

@@ -77,9 +77,9 @@ pub use builtin::{
 };
 pub use chunking::{chunk_text, TextChunker, CHUNKER_VERSION};
 pub use classification::{
-    classify_item, classify_text, Classification, CATEGORIES, CATEGORY_DOCUMENT, CATEGORY_FILE,
-    CATEGORY_FOLDER, CATEGORY_IMAGE, CATEGORY_MEDIA, CATEGORY_MODEL_3D, CATEGORY_NOTE,
-    CATEGORY_OTHER, CATEGORY_WEBPAGE,
+    classify_item, classify_text, Classification, CATEGORIES, CATEGORY_DOCUMENT, CATEGORY_EMAIL,
+    CATEGORY_FILE, CATEGORY_FOLDER, CATEGORY_IMAGE, CATEGORY_MEDIA, CATEGORY_MODEL_3D,
+    CATEGORY_NOTE, CATEGORY_OTHER, CATEGORY_WEBPAGE,
 };
 pub use contracts::{ParseInput, ParsedDocument, ParsedSnapshot, Parser, ParserCapabilities};
 pub use docx::{DocxParser, DOCX_PARSER_ID, DOCX_PARSER_VERSION};

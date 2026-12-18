@@ -311,4 +311,24 @@ export const enPresenters = {
   "presenter.folder.tree.resetTree": "Reset to tree",
   "presenter.folder.tree.searching": "Searching folder…",
   "presenter.folder.tree.noMatches": "No entries match the current filters.",
+
+  // Email presenter
+  "presenter.viewer.email.aria": "Email message & headers",
+  "presenter.viewer.email.badge": "Email",
+  "presenter.viewer.email.from": "From",
+  "presenter.viewer.email.to": "To",
+  "presenter.viewer.email.cc": "Cc",
+  "presenter.viewer.email.date": "Date",
+  "presenter.viewer.email.mailbox": "Folder: {mailbox}",
+  "presenter.viewer.email.subscription": "Subscription: {name}",
+  "presenter.viewer.email.remoteImagesBlocked":
+    "Remote images and external tracking pixels are blocked by default for privacy.",
+  "presenter.viewer.email.emptyBody": "(No plain-text or Markdown body content)",
+  "presenter.viewer.email.attachmentsTitle": "Attachments ({count})",
+  "presenter.viewer.email.openAttachment": "Open attachment",
+  "presenter.viewer.email.attachmentSkipped.policy_ignore": "Manifest only (not saved)",
+  "presenter.viewer.email.attachmentSkipped.inline_skipped": "Inline part (not saved)",
+  "presenter.viewer.email.attachmentSkipped.too_large": "Exceeds size limit (not saved)",
+  "presenter.viewer.email.attachmentSkipped.unsupported_type": "Unsupported type (not saved)",
+  "presenter.viewer.email.attachmentSkipped.count_limit": "Exceeds count limit (not saved)",
 } as const satisfies Record<keyof typeof zhPresenters, string>;

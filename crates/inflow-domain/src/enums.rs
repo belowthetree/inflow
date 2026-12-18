@@ -93,6 +93,7 @@ info_enum! {
         Note => "note",
         Document => "document",
         Webpage => "webpage",
+        Email => "email",
         Image => "image",
         Audio => "audio",
         Video => "video",
@@ -429,8 +430,8 @@ mod tests {
     #[test]
     fn item_type_values() {
         assert_values!(
-            ItemType, "note", "document", "webpage", "image", "audio", "video", "file", "folder",
-            "model_3d", "other"
+            ItemType, "note", "document", "webpage", "email", "image", "audio", "video", "file",
+            "folder", "model_3d", "other"
         );
     }
 
@@ -546,14 +547,14 @@ mod tests {
         assert_eq!(error.code(), crate::ErrorCode::ValidationError);
         assert_eq!(
             error.message(),
-            "item_type must be one of: note, document, webpage, image, audio, video, file, folder, model_3d, other"
+            "item_type must be one of: note, document, webpage, email, image, audio, video, file, folder, model_3d, other"
         );
         assert_eq!(error.details()["field"], "item_type");
         assert_eq!(
             error.details()["allowed"],
             serde_json::json!([
-                "note", "document", "webpage", "image", "audio", "video", "file", "folder",
-                "model_3d", "other"
+                "note", "document", "webpage", "email", "image", "audio", "video", "file",
+                "folder", "model_3d", "other"
             ])
         );
     }

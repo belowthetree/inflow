@@ -36,6 +36,7 @@ import { LinkedWebpagesList } from "./LinkedWebpagesList";
 export type PresenterKind =
   | "secret"
   | "folder"
+  | "email"
   | "model3d"
   | "image"
   | "audio"
@@ -194,6 +195,15 @@ const PRESENTER_META: Record<PresenterKind, FormatPresenterMeta> = {
     tone: "neutral",
     accentClass: "fmt-webpage",
   },
+  email: {
+    kind: "email",
+    get badge() {
+      return translate("type.email");
+    },
+    iconPath: "M3.5 6.5h17v11h-17zM4 7l8 6 8-6",
+    tone: "blue",
+    accentClass: "fmt-email",
+  },
   document: {
     kind: "document",
     get badge() {
@@ -237,6 +247,9 @@ export function resolvePresenterKind(input: {
     input.sourceKind?.toLowerCase() === "folder"
   ) {
     return "folder";
+  }
+  if (primary === "email") {
+    return "email";
   }
   if (primary === "webpage" || input.sourceKind?.toLowerCase() === "url") {
     return "webpage";

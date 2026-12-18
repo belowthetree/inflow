@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::connector::{
     ConnectionProbeResult, FeedContentMode, FeedCursor, FeedSubscriptionConfig, FetchBatchOutcome,
-    SubscriptionConnector, SubscriptionCredential, SyncCursor,
+    SubscriptionConnector, SubscriptionCredential, SyncCursor, SyncFetchOptions,
 };
 use crate::feed::json_feed::parse_json_feed;
 use crate::feed::rss_atom::{parse_rss_or_atom, ParsedFeed};
@@ -172,6 +172,7 @@ impl SubscriptionConnector for FeedConnector {
         config_json: &Value,
         cursor: &SyncCursor,
         credential: Option<&SubscriptionCredential>,
+        _options: &SyncFetchOptions,
     ) -> Result<FetchBatchOutcome> {
         let config = FeedSubscriptionConfig::from_value(config_json)?;
         let feed_cursor = cursor.as_feed();
@@ -220,6 +221,7 @@ impl SubscriptionConnector for FeedConnector {
                     entries: parsed.entries,
                     candidate_cursor,
                     permanent_redirect_url,
+                    has_more: false,
                 })
             }
         }

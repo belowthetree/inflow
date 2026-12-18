@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use inflow_domain::enums::{
-    CloudPolicy, SecurityLevel, SubscriptionAutoPipelineMode, SubscriptionKind,
+    CloudPolicy, SecurityLevel, SourceKind, SubscriptionAutoPipelineMode, SubscriptionKind,
     SubscriptionRunStatus, SubscriptionRunTrigger, SubscriptionStatus,
 };
 use inflow_domain::ids::ItemId;
@@ -1140,8 +1140,13 @@ pub fn subscription_exists(conn: &Connection, id: &str) -> Result<bool> {
 }
 
 /// Look up an existing active (`deleted_at IS NULL`) library item carrying a
-/// `sources.kind = 'url'` reference with the exact normalized URI.
-pub fn find_active_item_by_url_source(conn: &Connection, uri: &str) -> Result<Option<ItemId>> {
+/// matching `(kind, uri_or_path)` source reference (used for cross-subscription URL
+/// and normalized `email:<message_id>` deduplication).
+pub fn find_active_item_by_source_uri(
+    conn: &Connection,
+    kind: SourceKind,
+    uri: &str,
+) -> Result<Option<ItemId>> {
     let trimmed = uri.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -1151,18 +1156,75 @@ pub fn find_active_item_by_url_source(conn: &Connection, uri: &str) -> Result<Op
             "SELECT i.id
              FROM sources s
              JOIN items i ON i.id = s.item_id
-             WHERE s.kind = 'url'
-               AND s.uri_or_path = ?1
+             WHERE s.kind = ?1
+               AND s.uri_or_path = ?2
                AND i.deleted_at IS NULL
              ORDER BY i.created_at ASC
              LIMIT 1",
-            params![trimmed],
+            params![kind.as_str(), trimmed],
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| storage_error("failed to look up active item by URL source", &error))?;
+        .map_err(|error| storage_error("failed to look up active item by source URI", &error))?;
     match raw {
         Some(id_str) => Ok(Some(ItemId::parse(&id_str, "item_id")?)),
         None => Ok(None),
     }
+}
+
+/// Look up an existing active (`deleted_at IS NULL`) library item carrying a
+/// `sources.kind = 'url'` reference with the exact normalized URI.
+pub fn find_active_item_by_url_source(conn: &Connection, uri: &str) -> Result<Option<ItemId>> {
+    find_active_item_by_source_uri(conn, SourceKind::Url, uri)
+}
+
+/// Look up active managed child attachment items created for the given email parent items.
+pub fn find_email_child_attachment_items(
+    conn: &Connection,
+    parent_ids: &[ItemId],
+) -> Result<Vec<ItemId>> {
+    if parent_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for chunk in parent_ids.chunks(BATCH_SIZE) {
+        let placeholders: String = (0..chunk.len())
+            .map(|idx| format!("?{}", idx + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT DISTINCT i.id
+             FROM sources s
+             JOIN items i ON i.id = s.item_id
+             WHERE s.kind = 'file'
+               AND s.source_app = 'subscription_email'
+               AND i.deleted_at IS NULL
+               AND json_extract(s.metadata_json, '$.parentEmailItemId') IN ({placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|error| {
+            storage_error(
+                "failed to prepare find_email_child_attachment_items",
+                &error,
+            )
+        })?;
+        let parent_strs: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let mut rows = stmt
+            .query(params_from_iter(parent_strs.iter()))
+            .map_err(|error| {
+                storage_error("failed to query find_email_child_attachment_items", &error)
+            })?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| storage_error("failed to read child attachment id", &error))?
+        {
+            let id_raw: String = row
+                .get(0)
+                .map_err(|error| storage_error("read child attachment item_id", &error))?;
+            let id = ItemId::parse(&id_raw, "item_id")?;
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
 }

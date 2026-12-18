@@ -705,6 +705,7 @@ fn finalize_entry(
         item_type: ItemType::Webpage,
         needs_full_fetch,
         metadata,
+        attachments: Vec::new(),
     }
 }
 

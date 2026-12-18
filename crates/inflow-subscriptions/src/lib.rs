@@ -2,6 +2,7 @@
 //! OPML import/export, and HTTP transport contracts for `inflow`.
 
 pub mod connector;
+pub mod email;
 pub mod feed;
 pub mod filter;
 pub mod sanitize;
@@ -10,8 +11,18 @@ pub mod url;
 
 pub use connector::{
     ConnectionProbeResult, DiscoveredEntryPreview, DiscoveredFeed, FeedContentMode, FeedCursor,
-    FeedSubscriptionConfig, FetchBatchOutcome, FetchedEntry, SubscriptionConnector,
-    SubscriptionCredential, SubscriptionFilterRules, SyncCursor,
+    FeedSubscriptionConfig, FetchBatchOutcome, FetchedAttachment, FetchedEntry,
+    SubscriptionConnector, SubscriptionCredential, SubscriptionFilterRules, SyncCursor,
+    SyncFetchOptions,
+};
+pub use email::{
+    decode_mailbox_name, decode_rfc2047_text, encode_mailbox_name, find_email_preset,
+    fold_email_quotes, is_loopback_host, parse_raw_email, EmailAttachmentPolicy,
+    EmailAttachmentRecord, EmailCursor, EmailImapConfig, EmailImapConnector, EmailImapPreset,
+    EmailMailboxCursor, FetchedRawMessage, ImapConnectOutcome, ImapConnectRequest, ImapSecurity,
+    ImapSession, ImapStream, ImapTransport, ParsedEmail, EMAIL_IMAP_PRESETS,
+    MAX_ATTACHMENTS_PER_EMAIL, MAX_ATTACHMENT_BYTES, MAX_EMAIL_BATCH_BYTES, MAX_EMAIL_RAW_BYTES,
+    UID_SEARCH_WINDOW,
 };
 pub use feed::discover::{discover_feeds, extract_html_feed_links};
 pub use feed::opml::{parse_opml, render_opml, OpmlExportEntry, OpmlOutlineEntry};
@@ -21,7 +32,10 @@ pub use filter::{
     partition_pending_entries, partition_pending_entries_with_updates, PendingPartition,
     SeenEntryState,
 };
-pub use sanitize::{clean_plain_text, html_to_safe_markdown};
+pub use sanitize::{
+    clean_plain_text, html_to_safe_email_markdown, html_to_safe_markdown,
+    html_to_safe_markdown_with_options, MarkdownSanitizeOptions,
+};
 pub use transport::{
     FetchNetworkPolicy, HttpFetchOutcome, HttpFetchRequest, SubscriptionHttpTransport,
 };

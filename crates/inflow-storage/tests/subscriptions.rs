@@ -10,14 +10,15 @@ use inflow_domain::models::{Item, JsonMap, Source};
 use inflow_storage::db::Db;
 use inflow_storage::repositories;
 use inflow_storage::subscriptions::{
-    delete_subscription, find_active_item_by_url_source, finish_subscription_run, get_subscription,
-    get_subscription_item, get_subscription_run, ingested_counts_by_subscription,
-    insert_subscription, insert_subscription_run, latest_runs_by_subscription,
-    list_subscription_runs, list_subscriptions, mark_subscription_items_deleted_for_item,
-    plan_subscription_item_deletion, prune_subscription_runs, subscription_items_by_keys,
-    update_subscription_sync_state, upsert_subscription_item, FinishSubscriptionRun,
-    SubscriptionItemOwnership, SubscriptionItemRecord, SubscriptionItemStatus, SubscriptionRecord,
-    SubscriptionRunRecord, SubscriptionSyncStatePatch,
+    delete_subscription, find_active_item_by_source_uri, find_active_item_by_url_source,
+    finish_subscription_run, get_subscription, get_subscription_item, get_subscription_run,
+    ingested_counts_by_subscription, insert_subscription, insert_subscription_run,
+    latest_runs_by_subscription, list_subscription_runs, list_subscriptions,
+    mark_subscription_items_deleted_for_item, plan_subscription_item_deletion,
+    prune_subscription_runs, subscription_items_by_keys, update_subscription_sync_state,
+    upsert_subscription_item, FinishSubscriptionRun, SubscriptionItemOwnership,
+    SubscriptionItemRecord, SubscriptionItemStatus, SubscriptionRecord, SubscriptionRunRecord,
+    SubscriptionSyncStatePatch,
 };
 use inflow_testkit::TempDataDir;
 use uuid::Uuid;
@@ -354,6 +355,44 @@ fn find_active_item_by_url_source_skips_soft_deleted() {
     assert_eq!(
         db.read(|c| find_active_item_by_url_source(c, url))
             .expect("lookup soft deleted"),
+        None
+    );
+}
+
+#[test]
+fn find_active_item_by_source_uri_dedups_email_message_ids() {
+    let (_dir, db) = open_db();
+    let now = Utc::now();
+    let uri = "email:msgid:news-42@digest.example";
+    let item_id = ItemId::new_v7();
+
+    db.write(|tx| {
+        let item = Item::new(item_id, "Digest 42")?
+            .with_primary_type(ItemType::Email)
+            .with_timestamps(now, now)?;
+        let source = Source::from_parts(
+            SourceId::new_v7(),
+            item_id,
+            SourceKind::Text,
+            uri,
+            now,
+            Some("subscription_email"),
+            JsonMap::new(),
+        )?;
+        repositories::insert_item(tx, &item)?;
+        repositories::add_source(tx, &source)?;
+        Ok(())
+    })
+    .expect("seed active email item");
+
+    assert_eq!(
+        db.read(|c| find_active_item_by_source_uri(c, SourceKind::Text, uri))
+            .expect("lookup active email"),
+        Some(item_id)
+    );
+    assert_eq!(
+        db.read(|c| find_active_item_by_source_uri(c, SourceKind::Url, uri))
+            .expect("wrong source kind must not match"),
         None
     );
 }

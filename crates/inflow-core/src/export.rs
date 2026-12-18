@@ -27,17 +27,18 @@ use crate::dto::{
     ClearJobsResult, ClearSearchHistoryInput, ClearSearchHistoryResult, CreateSubscriptionInput,
     DeleteItemResult, DeleteJobResult, DeleteSearchHistoryResult, DeleteSubscriptionInput,
     DeleteSubscriptionResult, DiscoverFeedsInput, DiscoveredEntryPreviewDto, DiscoveredFeedDto,
-    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
-    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
-    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit,
-    EntitySearchInput, EntitySearchResult, ExportOpmlResult, FolderAnalysisDto, FolderCardSummary,
-    FolderDiffDto, FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto,
-    FolderFormatBreakdownDto, FolderHealth, FolderLargestFileDto, FolderPreviewImageDto,
-    FolderRecommendedFileDto, FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto,
-    HybridSearchHit, HybridSearchInput, HybridSearchResult, ImportOpmlInput, ImportOpmlResult,
-    ItemRelationSummary, ItemWatchStatus, JobCounts, JobDetails, JobStatus, LibraryItem,
-    LinkedWebpageSummary, ListFolderEntriesInput, ListSubscriptionRunsInput, Locale,
-    LocalePreference, LocaleSettingsInput, LocaleSettingsView, MemoryClearBehaviorHistoryInput,
+    EmailAttachmentSummaryDto, EmailItemMetaDto, EmbeddingDownloadCancelResult,
+    EmbeddingDownloadProgress, EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage,
+    EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
+    EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
+    EntitySearchResult, ExportOpmlResult, FolderAnalysisDto, FolderCardSummary, FolderDiffDto,
+    FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto,
+    FolderHealth, FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto,
+    FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit,
+    HybridSearchInput, HybridSearchResult, ImportOpmlInput, ImportOpmlResult, ItemRelationSummary,
+    ItemWatchStatus, JobCounts, JobDetails, JobStatus, LibraryItem, LinkedWebpageSummary,
+    ListFolderEntriesInput, ListSubscriptionRunsInput, Locale, LocalePreference,
+    LocaleSettingsInput, LocaleSettingsView, MemoryClearBehaviorHistoryInput,
     MemoryClearBehaviorHistoryResult, MemoryConfirmationInput, MemoryConfirmationResult,
     MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary, MemoryFeedbackInput,
     MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList, ModelListInput, ModelProbe,
@@ -52,8 +53,9 @@ use crate::dto::{
     RescanFolderResult, RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters,
     SearchHistoryKind, SearchHistoryPage, SearchItemsResult, SetItemWatchModeInput,
     SnapshotPreviewMeta, StorageSettings, StorageSource, SubscriptionAutoPipelineMode,
-    SubscriptionCredentialInput, SubscriptionDto, SubscriptionFeedConfigDto,
-    SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionKind, SubscriptionRunDto,
+    SubscriptionCredentialInput, SubscriptionDto, SubscriptionEmailAttachmentPolicy,
+    SubscriptionEmailConfigDto, SubscriptionFeedConfigDto, SubscriptionFeedContentMode,
+    SubscriptionFilterRulesDto, SubscriptionImapSecurity, SubscriptionKind, SubscriptionRunDto,
     SubscriptionRunStatus, SubscriptionRunTrigger, SubscriptionRuntimeStatus, SubscriptionSettings,
     SubscriptionStatus, SubscriptionSyncResult, SyncAllSubscriptionsResult, TestSubscriptionInput,
     TestSubscriptionResult, TestWebToolsInput, TestWebToolsResult, UpdateItemInput,
@@ -251,6 +253,11 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     SubscriptionFeedContentMode::export_all(&config)?;
     SubscriptionFilterRulesDto::export_all(&config)?;
     SubscriptionFeedConfigDto::export_all(&config)?;
+    SubscriptionImapSecurity::export_all(&config)?;
+    SubscriptionEmailAttachmentPolicy::export_all(&config)?;
+    SubscriptionEmailConfigDto::export_all(&config)?;
+    EmailAttachmentSummaryDto::export_all(&config)?;
+    EmailItemMetaDto::export_all(&config)?;
     SubscriptionCredentialInput::export_all(&config)?;
     SubscriptionSettings::export_all(&config)?;
     DiscoverFeedsInput::export_all(&config)?;

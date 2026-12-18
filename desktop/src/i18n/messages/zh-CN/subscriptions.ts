@@ -151,4 +151,59 @@ export const zhSubscriptions = {
     "同步完成：新增收入 {ingested} 条，去重 {deduped} 条。",
   "settings.subscriptions.noticeSyncedAll":
     "全量同步完成：共新增收入 {ingested} 条，失败 {failed} 个。",
+
+  "settings.subscriptions.tabFeed": "新闻与 Feed",
+  "settings.subscriptions.tabEmail": "邮件（IMAP）",
+  "settings.subscriptions.emailPresetLabel": "邮箱服务商预设",
+  "settings.subscriptions.emailPreset.qq": "QQ 邮箱（imap.qq.com）",
+  "settings.subscriptions.emailPreset.exmail": "腾讯企业邮（imap.exmail.qq.com）",
+  "settings.subscriptions.emailPreset.163": "网易 163 邮箱（imap.163.com）",
+  "settings.subscriptions.emailPreset.126": "网易 126 邮箱（imap.126.com）",
+  "settings.subscriptions.emailPreset.icloud": "iCloud Mail（imap.mail.me.com）",
+  "settings.subscriptions.emailPreset.gmail": "Gmail（开启两步验证 + 应用专用密码）",
+  "settings.subscriptions.emailPreset.fastmail": "Fastmail（imap.fastmail.com）",
+  "settings.subscriptions.emailPreset.custom": "自定义 IMAP / 企业邮箱 / 本机桥接",
+  "settings.subscriptions.emailGuide.qq":
+    "登录 QQ 邮箱网页版 → 设置 → 账号 → 开启 IMAP/SMTP 服务，并生成 16 位授权码填入下方密码栏。",
+  "settings.subscriptions.emailGuide.exmail":
+    "在腾讯企业邮开启 IMAP 服务后，如启用微信安全登录，请使用客户端专用密码。",
+  "settings.subscriptions.emailGuide.163":
+    "在网易 163 邮箱 → 设置 → POP3/SMTP/IMAP 中开启 IMAP 并生成授权密码（默认随连接发送只读 IMAP ID 标识）。",
+  "settings.subscriptions.emailGuide.126":
+    "在网易 126 邮箱 → 设置 → POP3/SMTP/IMAP 中开启 IMAP 并生成授权密码（默认随连接发送只读 IMAP ID 标识）。",
+  "settings.subscriptions.emailGuide.icloud":
+    "前往 account.apple.com → 登录与安全 → 生成「App 专用密码」用于 IMAP 登录。",
+  "settings.subscriptions.emailGuide.gmail":
+    "开启 Google 两步验证后，在 Google 账号安全性设置中生成 16 位「应用专用密码」。",
+  "settings.subscriptions.emailGuide.fastmail":
+    "在 Fastmail → Settings → Privacy & Security → Integrations 中创建仅限 Mail (IMAP) 的 App Password。",
+  "settings.subscriptions.emailGuide.custom":
+    "填写自建 Dovecot/Postfix、企业邮箱或本机邮件桥接服务器的 IMAP 主机与端口（严格只读 EXAMINE/BODY.PEEK）。",
+  "settings.subscriptions.emailHostLabel": "IMAP 服务器主机",
+  "settings.subscriptions.emailPortLabel": "端口",
+  "settings.subscriptions.emailSecurityLabel": "传输安全方式",
+  "settings.subscriptions.emailSecurityTls": "隐式 TLS / IMAPS（推荐，993）",
+  "settings.subscriptions.emailSecurityStartTls": "STARTTLS 显式升级（143）",
+  "settings.subscriptions.emailSecurityPlaintextLocal": "仅本机回环明文（127.0.0.1 测试/桥接用）",
+  "settings.subscriptions.emailSendIdLabel": "登录后发送只读 IMAP ID 命令（163 / 126 邮箱必选）",
+  "settings.subscriptions.emailUsernameLabel": "邮箱账号 / 用户名",
+  "settings.subscriptions.emailPasswordLabel": "应用专用密码 / 授权码（密写不回显）",
+  "settings.subscriptions.emailTestNeedsCredsError":
+    "测试邮件服务器连接前，请填写邮箱账号与应用专用密码/授权码。",
+  "settings.subscriptions.emailHostRequiredError": "请填写 IMAP 服务器主机地址。",
+  "settings.subscriptions.emailMailboxesHeading": "选择订阅的邮箱文件夹（至少一项）",
+  "settings.subscriptions.emailMailboxesInputLabel": "手动输入或追加文件夹（逗号分隔）",
+  "settings.subscriptions.emailLookbackLabel": "首次同步回溯天数（1-365，默认 7 天）",
+  "settings.subscriptions.emailInitialMaxLabel": "首次最大拉取封数（默认 30）",
+  "settings.subscriptions.emailSkipAutoSubmittedLabel": "自动跳过自动回复 / 退信 / 机器人通知（Auto-Submitted）",
+  "settings.subscriptions.emailAttachmentPolicyLabel": "邮件附件处理策略",
+  "settings.subscriptions.emailAttachmentIgnore": "仅记录附件清单与元信息（推荐，默认）",
+  "settings.subscriptions.emailAttachmentSaveDocuments": "保存安全白名单附件为托管条目并关联（<=20 MB）",
+  "settings.subscriptions.emailSaveInlineImagesLabel": "同时保存内联图片附件（启用附件保存时有效）",
+  "settings.subscriptions.emailAllowedSendersLabel": "允许发件人（逗号分隔地址或 @域名，可选）",
+  "settings.subscriptions.emailBlockedSendersLabel": "屏蔽发件人（逗号分隔地址或 @域名，可选）",
+  "settings.subscriptions.emailRequireListUnsubscribeLabel": "仅收入包含退订头（List-Unsubscribe）的 Newsletter 邮件",
+  "settings.subscriptions.emailCardEndpoint": "IMAP {host}:{port} · 文件夹：{mailboxes}",
+  "settings.subscriptions.emailTestSuccess":
+    "连接成功：{title}（发现 {mailboxes} 个文件夹，{count} 条最新邮件样例，耗时 {ms} ms）",
 } as const satisfies Record<string, string>;

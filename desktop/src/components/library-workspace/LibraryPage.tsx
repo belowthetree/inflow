@@ -34,6 +34,7 @@ import { FolderContentViewer } from "../presenters/FolderContentViewer";
 import { SearchField } from "../SearchField";
 import { CategorySidebar } from "./CategorySidebar";
 import { ItemDetailPanel } from "./ItemDetailPanel";
+import { FormatContentViewer } from "../presenters/FormatContentViewer";
 import { LIBRARY_VIEW_HEADINGS, LIBRARY_VIEW_TABS } from "./libraryLabels";
 import { NarrativeBrowser } from "./NarrativeBrowser";
 import { SemanticHitList } from "./SemanticHitList";
@@ -581,6 +582,18 @@ export function LibraryPage({
                   library.selectedItem.format === "folder" ||
                   library.selectedItem.source.kind === "folder") ? (
                   <FolderContentViewer
+                    bridge={bridge}
+                    item={library.selectedItem}
+                    runtime={bridge.info.runtime}
+                    onOpenItem={library.openItem}
+                    onItemUpdated={handleItemUpdated}
+                    onJobsMutated={onJobsMutated}
+                  />
+                ) : null}
+                {library.selectedItem &&
+                !library.selectedItem.hasSecret &&
+                library.selectedItem.primaryType === "email" ? (
+                  <FormatContentViewer
                     bridge={bridge}
                     item={library.selectedItem}
                     runtime={bridge.info.runtime}

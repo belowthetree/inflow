@@ -27,6 +27,8 @@ notify.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 rustls.workspace = true
+rustls-native-certs.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -35,6 +37,7 @@ sha2.workspace = true
 # its proc macro from warning about the attribute on every build.
 ts-rs = { workspace = true, features = ["no-serde-warnings"] }
 uuid.workspace = true
+webpki-root-certs.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

@@ -350,6 +350,8 @@ const CANONICAL_CATEGORIES: readonly CanonicalCategoryEntry[] = [
   // i18n-allow: canonical category key
   { canonical: "网页", key: "catalog.category.webpage", aliases: ["webpages", "webpage"] },
   // i18n-allow: canonical category key
+  { canonical: "邮件", key: "catalog.category.email", aliases: ["email", "emails", "mail"] },
+  // i18n-allow: canonical category key
   { canonical: "图片", key: "catalog.category.image", aliases: ["images", "image"] },
   // i18n-allow: canonical category key
   { canonical: "音视频", key: "catalog.category.media", aliases: ["media"] },

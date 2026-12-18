@@ -1,13 +1,17 @@
-//! Subscription settings, atomic sync/ingestion, power-aware scheduler service,
-//! and `IwCore` facades.
+//! Subscription settings, atomic sync/ingestion, Rustls IMAP transport,
+//! power-aware scheduler service, and `IwCore` facades.
 
 pub mod facade;
+pub mod imap_transport;
 pub mod ingest;
 pub mod service;
 pub mod settings;
 
+pub use imap_transport::RustlsImapTransport;
+pub use inflow_subscriptions::{find_email_preset, EmailImapPreset, EMAIL_IMAP_PRESETS};
 pub use ingest::{
-    sync_subscription_once, SyncExecutionResult, SUBSCRIPTION_FEED_PARSER_ID,
+    sync_subscription_once, SyncExecutionResult, SUBSCRIPTION_EMAIL_PARSER_ID,
+    SUBSCRIPTION_EMAIL_PARSER_VERSION, SUBSCRIPTION_EMAIL_SOURCE_APP, SUBSCRIPTION_FEED_PARSER_ID,
     SUBSCRIPTION_FEED_PARSER_VERSION, SUBSCRIPTION_FEED_SOURCE_APP,
 };
 pub use service::{SubscriptionRuntimeSnapshot, SubscriptionService};

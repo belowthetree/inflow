@@ -2209,11 +2209,14 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "ts-rs",
  "uuid",
+ "webpki-root-certs",
  "windows",
 ]
 
@@ -2363,6 +2366,7 @@ dependencies = [
 name = "inflow-subscriptions"
 version = "0.1.14"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "encoding_rs",
  "inflow-domain",

@@ -15,13 +15,14 @@ use std::time::Duration;
 use inflow_core::dto::{
     CaptureUrlInput, CreateSubscriptionInput, DeleteSubscriptionInput, DiscoverFeedsInput,
     ImportOpmlInput, ListSubscriptionRunsInput, SubscriptionCredentialInput,
-    SubscriptionFeedConfigDto, SubscriptionFeedContentMode, SubscriptionFilterRulesDto,
+    SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto, SubscriptionFeedConfigDto,
+    SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionImapSecurity,
     SubscriptionKind, SubscriptionRunStatus, SubscriptionSettings, SubscriptionStatus,
     TestSubscriptionInput, UpdateSubscriptionInput,
 };
 use inflow_core::webpage::ReqwestWebpageTransport;
 use inflow_core::{IwCore, PowerEvent, PowerListenerHandle, PowerMonitor, PowerState};
-use inflow_domain::enums::{CloudPolicy, JobStatus, JobType, SecurityLevel};
+use inflow_domain::enums::{CloudPolicy, ItemType, JobStatus, JobType, SecurityLevel};
 use inflow_domain::ErrorCode;
 use inflow_testkit::TempDataDir;
 
@@ -236,7 +237,8 @@ fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Bad Privacy".to_owned(),
-            config: default_feed_cfg(server.url("/rss.xml"), true),
+            config: Some(default_feed_cfg(server.url("/rss.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: Some(SecurityLevel::Private),
@@ -255,7 +257,8 @@ fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Engineering Digest".to_owned(),
-            config: default_feed_cfg(server.url("/rss.xml"), true),
+            config: Some(default_feed_cfg(server.url("/rss.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -275,7 +278,8 @@ fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Systems Atom".to_owned(),
-            config: default_feed_cfg(server.url("/atom.xml"), true),
+            config: Some(default_feed_cfg(server.url("/atom.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: Some(SecurityLevel::Private),
@@ -295,7 +299,8 @@ fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::JsonFeed,
             name: "Compiler JSON".to_owned(),
-            config: default_feed_cfg(server.url("/feed.json"), true),
+            config: Some(default_feed_cfg(server.url("/feed.json"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -421,7 +426,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "ETag Sub".to_owned(),
-            config: default_feed_cfg(server_a.url("/etag"), true),
+            config: Some(default_feed_cfg(server_a.url("/etag"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -445,7 +451,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Moved Sub".to_owned(),
-            config: default_feed_cfg(server_a.url("/perm-old"), true),
+            config: Some(default_feed_cfg(server_a.url("/perm-old"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -459,14 +466,18 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
         })
         .unwrap();
     let r301 = core.sync_subscription_now(&sub_301.id).unwrap();
-    assert_eq!(r301.subscription.config.url, server_a.url("/perm-new"));
+    assert_eq!(
+        r301.subscription.config.as_ref().unwrap().url,
+        server_a.url("/perm-new")
+    );
 
     // 3. 429 sets backoff_until + Failed
     let sub_429 = core
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "RL Sub".to_owned(),
-            config: default_feed_cfg(server_a.url("/rate-limited"), true),
+            config: Some(default_feed_cfg(server_a.url("/rate-limited"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -488,7 +499,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Gone Sub".to_owned(),
-            config: default_feed_cfg(server_a.url("/gone"), true),
+            config: Some(default_feed_cfg(server_a.url("/gone"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -509,7 +521,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Auth Sub".to_owned(),
-            config: default_feed_cfg(server_a.url("/auth-fail"), true),
+            config: Some(default_feed_cfg(server_a.url("/auth-fail"), true)),
+            email_config: None,
             credential: Some(SubscriptionCredentialInput::HttpBearer {
                 header_name: None,
                 token: "super-secret-bearer".to_owned(),
@@ -534,7 +547,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "CrossOrigin Sub".to_owned(),
-            config: default_feed_cfg(server_a.url("/cross-redirect"), true),
+            config: Some(default_feed_cfg(server_a.url("/cross-redirect"), true)),
+            email_config: None,
             credential: Some(SubscriptionCredentialInput::HttpBearer {
                 header_name: None,
                 token: "origin-secret-token".to_owned(),
@@ -567,7 +581,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
             .create_subscription(CreateSubscriptionInput {
                 kind: SubscriptionKind::RssAtom,
                 name: format!("CrossPerm {path}"),
-                config: default_feed_cfg(start_url.clone(), true),
+                config: Some(default_feed_cfg(start_url.clone(), true)),
+                email_config: None,
                 credential: Some(SubscriptionCredentialInput::HttpBearer {
                     header_name: None,
                     token: "cross-perm-secret".to_owned(),
@@ -587,11 +602,12 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
         assert_eq!(first.run.status, SubscriptionRunStatus::Succeeded);
         assert_eq!(first.run.fetched_count, 1);
         assert_eq!(
-            first.subscription.config.url, start_url,
+            first.subscription.config.as_ref().unwrap().url,
+            start_url,
             "cross-origin permanent redirect must NOT overwrite configured URL ({path})"
         );
         let second = core.sync_subscription_now(&sub_xperm.id).unwrap();
-        assert_eq!(second.subscription.config.url, start_url);
+        assert_eq!(second.subscription.config.as_ref().unwrap().url, start_url);
         assert_eq!(
             seen_port_a_auth.lock().unwrap().as_slice(),
             &[
@@ -651,7 +667,8 @@ fn ssrf_public_only_vs_allow_private_no_metadata_and_redirect_blocking() {
     let ok_priv = core
         .test_subscription_connection(TestSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
-            config: default_feed_cfg(server.url("/rss.xml"), true),
+            config: Some(default_feed_cfg(server.url("/rss.xml"), true)),
+            email_config: None,
             credential: None,
         })
         .expect("AllowPrivateNoMetadata permits loopback server");
@@ -669,7 +686,8 @@ fn ssrf_public_only_vs_allow_private_no_metadata_and_redirect_blocking() {
         let err = core
             .test_subscription_connection(TestSubscriptionInput {
                 kind: SubscriptionKind::RssAtom,
-                config: default_feed_cfg(blocked.to_owned(), true),
+                config: Some(default_feed_cfg(blocked.to_owned(), true)),
+                email_config: None,
                 credential: None,
             })
             .expect_err("AllowPrivateNoMetadata must reject metadata target");
@@ -681,7 +699,8 @@ fn ssrf_public_only_vs_allow_private_no_metadata_and_redirect_blocking() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "IMDS Redirect".to_owned(),
-            config: default_feed_cfg(server.url("/redirect-to-imds"), true),
+            config: Some(default_feed_cfg(server.url("/redirect-to-imds"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -757,7 +776,8 @@ fn full_article_success_upgrades_to_r2_and_failure_retains_r1_summary() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Full Mode Journal".to_owned(),
-            config: cfg,
+            config: Some(cfg),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -868,7 +888,8 @@ fn large_backlog_drains_oldest_first_without_advancing_etag_until_finished() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Backlog Feed".to_owned(),
-            config: default_feed_cfg(server.url("/rss.xml"), true),
+            config: Some(default_feed_cfg(server.url("/rss.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -952,7 +973,8 @@ fn soft_delete_non_resurrection_cross_sub_dedup_and_ownership_deletion() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Feed A".to_owned(),
-            config: default_feed_cfg(server.url("/feed-a.xml"), true),
+            config: Some(default_feed_cfg(server.url("/feed-a.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -973,7 +995,8 @@ fn soft_delete_non_resurrection_cross_sub_dedup_and_ownership_deletion() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Feed B".to_owned(),
-            config: default_feed_cfg(server.url("/feed-b.xml"), true),
+            config: Some(default_feed_cfg(server.url("/feed-b.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1198,7 +1221,8 @@ fn concurrent_sync_serializes_without_missing_run_or_duplicates() {
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Concurrent Sub".to_owned(),
-            config: default_feed_cfg(server.url("/slow.xml"), true),
+            config: Some(default_feed_cfg(server.url("/slow.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1266,7 +1290,8 @@ fn error_status_subscriptions_remain_eligible_for_sync_all_and_scheduled_retry()
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Flaky Sub".to_owned(),
-            config: default_feed_cfg(server.url("/flaky.xml"), true),
+            config: Some(default_feed_cfg(server.url("/flaky.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: Some(300),
             security_level: None,
@@ -1396,7 +1421,8 @@ fn follow_item_updates_creates_revisions_only_when_enabled_and_preserves_shared_
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Follow Sub".to_owned(),
-            config: cfg_follow,
+            config: Some(cfg_follow),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1415,7 +1441,8 @@ fn follow_item_updates_creates_revisions_only_when_enabled_and_preserves_shared_
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Static Sub".to_owned(),
-            config: default_feed_cfg(server.url("/updates.xml"), true),
+            config: Some(default_feed_cfg(server.url("/updates.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1533,7 +1560,8 @@ fn library_mutated_hook_fires_only_when_items_are_ingested_manually_or_in_backgr
         .create_subscription(CreateSubscriptionInput {
             kind: SubscriptionKind::RssAtom,
             name: "Hook Sub".to_owned(),
-            config: default_feed_cfg(server.url("/hook.xml"), true),
+            config: Some(default_feed_cfg(server.url("/hook.xml"), true)),
+            email_config: None,
             credential: None,
             poll_interval_sec: Some(300),
             security_level: None,
@@ -1601,4 +1629,1019 @@ fn library_mutated_hook_fires_only_when_items_are_ingested_manually_or_in_backgr
         fired_bg,
         "background SubscriptionService must invoke library_mutated_hook when new items are ingested"
     );
+}
+
+#[derive(Clone)]
+struct CoreMockEmail {
+    uid: u32,
+    internal_date: &'static str,
+    raw: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct CoreMockMailbox {
+    uid_validity: u32,
+    messages: Vec<CoreMockEmail>,
+}
+
+struct CoreMockImapServer {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    state: Arc<Mutex<std::collections::BTreeMap<String, CoreMockMailbox>>>,
+    expected_user: Arc<Mutex<String>>,
+    expected_pass: Arc<Mutex<String>>,
+    commands: Arc<Mutex<Vec<String>>>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl CoreMockImapServer {
+    fn start(
+        expected_user: &'static str,
+        initial_pass: &str,
+        initial_boxes: std::collections::BTreeMap<String, CoreMockMailbox>,
+    ) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock IMAP");
+        listener.set_nonblocking(true).expect("nonblocking IMAP");
+        let port = listener.local_addr().expect("addr").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let state = Arc::new(Mutex::new(initial_boxes));
+        let state_bg = Arc::clone(&state);
+        let expected_user = Arc::new(Mutex::new(expected_user.to_owned()));
+        let user_bg = Arc::clone(&expected_user);
+        let expected_pass = Arc::new(Mutex::new(initial_pass.to_owned()));
+        let pass_bg = Arc::clone(&expected_pass);
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let cmds_bg = Arc::clone(&commands);
+
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let s_ref = Arc::clone(&state_bg);
+                        let u_ref = Arc::clone(&user_bg);
+                        let p_ref = Arc::clone(&pass_bg);
+                        let c_ref = Arc::clone(&cmds_bg);
+                        thread::spawn(move || {
+                            serve_core_mock_imap(stream, &u_ref, &p_ref, &s_ref, &c_ref);
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            port,
+            stop,
+            state,
+            expected_user,
+            expected_pass,
+            commands,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for CoreMockImapServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn serve_core_mock_imap(
+    stream: std::net::TcpStream,
+    expected_user: &Mutex<String>,
+    expected_pass: &Mutex<String>,
+    boxes: &Mutex<std::collections::BTreeMap<String, CoreMockMailbox>>,
+    commands: &Mutex<Vec<String>>,
+) {
+    use std::io::{BufRead, BufReader};
+    let mut writer = stream.try_clone().expect("clone");
+    let mut reader = BufReader::new(stream);
+    let _ = writer.write_all(b"* OK [CAPABILITY IMAP4rev1 ID] Mock Core IMAP Ready\r\n");
+    let _ = writer.flush();
+
+    let mut authed = false;
+    let mut active_box: Option<String> = None;
+
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        commands.lock().unwrap().push(trimmed.to_owned());
+        let Some((tag, rest)) = trimmed.split_once(' ') else {
+            continue;
+        };
+        let upper = rest.to_ascii_uppercase();
+        if upper == "LOGOUT" {
+            let _ = writer.write_all(format!("* BYE\r\n{tag} OK LOGOUT\r\n").as_bytes());
+            let _ = writer.flush();
+            break;
+        }
+        if upper.starts_with("LOGIN ") {
+            let parts = parse_quoted_imap_tokens(&rest[6..]);
+            let want_user = expected_user.lock().unwrap().clone();
+            let want_pass = expected_pass.lock().unwrap().clone();
+            if parts.len() >= 2 && parts[0] == want_user && parts[1] == want_pass {
+                authed = true;
+                let _ = writer.write_all(format!("{tag} OK LOGIN\r\n").as_bytes());
+            } else {
+                let _ = writer.write_all(format!("{tag} NO [AUTHENTICATIONFAILED]\r\n").as_bytes());
+            }
+            let _ = writer.flush();
+            continue;
+        }
+        if !authed {
+            let _ = writer.write_all(format!("{tag} NO Authenticate first\r\n").as_bytes());
+            let _ = writer.flush();
+            continue;
+        }
+        if upper.starts_with("ID ") {
+            let _ = writer.write_all(format!("* ID NIL\r\n{tag} OK ID\r\n").as_bytes());
+            let _ = writer.flush();
+            continue;
+        }
+        if upper.starts_with("LIST ") {
+            let guard = boxes.lock().unwrap();
+            for k in guard.keys() {
+                let _ = writer.write_all(format!("* LIST () \"/\" \"{k}\"\r\n").as_bytes());
+            }
+            let _ = writer.write_all(format!("{tag} OK LIST\r\n").as_bytes());
+            let _ = writer.flush();
+            continue;
+        }
+        if upper.starts_with("EXAMINE ") {
+            let parts = parse_quoted_imap_tokens(&rest[8..]);
+            let name = parts.first().cloned().unwrap_or_default();
+            let guard = boxes.lock().unwrap();
+            if let Some(mb) = guard.get(&name) {
+                active_box = Some(name);
+                let uid_next = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0) + 1;
+                let resp = format!(
+                    "* {} EXISTS\r\n* OK [UIDVALIDITY {}]\r\n* OK [UIDNEXT {}]\r\n{tag} OK EXAMINE\r\n",
+                    mb.messages.len(),
+                    mb.uid_validity,
+                    uid_next
+                );
+                let _ = writer.write_all(resp.as_bytes());
+            } else {
+                let _ = writer.write_all(format!("{tag} NO missing\r\n").as_bytes());
+            }
+            let _ = writer.flush();
+            continue;
+        }
+        if let Some(crit) = upper.strip_prefix("UID SEARCH ") {
+            let Some(ref box_name) = active_box else {
+                let _ = writer.write_all(format!("{tag} BAD\r\n").as_bytes());
+                let _ = writer.flush();
+                continue;
+            };
+            let guard = boxes.lock().unwrap();
+            let mb = guard.get(box_name).unwrap();
+            let mut uid_bounds: Option<(u32, Option<u32>)> = None;
+            let mut tokens = crit.split_whitespace().peekable();
+            while let Some(tok) = tokens.next() {
+                if tok == "UID" {
+                    if let Some(spec) = tokens.next() {
+                        if let Some((lo_s, hi_s)) = spec.split_once(':') {
+                            let lo = lo_s.parse::<u32>().unwrap_or(1);
+                            let hi = if hi_s == "*" {
+                                None
+                            } else {
+                                hi_s.parse::<u32>().ok()
+                            };
+                            uid_bounds = Some((lo, hi));
+                        }
+                    }
+                }
+            }
+            let mut matched: Vec<u32> = mb
+                .messages
+                .iter()
+                .filter(|m| match uid_bounds {
+                    Some((lo, Some(hi))) => m.uid >= lo && m.uid <= hi,
+                    Some((lo, None)) => m.uid >= lo,
+                    None => true,
+                })
+                .map(|m| m.uid)
+                .collect();
+            if matches!(uid_bounds, Some((_, None))) && matched.is_empty() {
+                if let Some(max_u) = mb.messages.iter().map(|m| m.uid).max() {
+                    matched.push(max_u);
+                }
+            }
+            matched.sort_unstable();
+            let joined = matched
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ =
+                writer.write_all(format!("* SEARCH {joined}\r\n{tag} OK SEARCH\r\n").as_bytes());
+            let _ = writer.flush();
+            continue;
+        }
+        if upper.starts_with("UID FETCH ") {
+            let Some(ref box_name) = active_box else {
+                let _ = writer.write_all(format!("{tag} BAD\r\n").as_bytes());
+                let _ = writer.flush();
+                continue;
+            };
+            let uid_list_str = rest["UID FETCH ".len()..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            let want: Vec<u32> = uid_list_str
+                .split(',')
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            let guard = boxes.lock().unwrap();
+            let mb = guard.get(box_name).unwrap();
+            for (idx, msg) in mb.messages.iter().enumerate() {
+                if want.contains(&msg.uid) {
+                    let head = format!(
+                        "* {} FETCH (UID {} INTERNALDATE \"{}\" BODY[] {{{}}}\r\n",
+                        idx + 1,
+                        msg.uid,
+                        msg.internal_date,
+                        msg.raw.len()
+                    );
+                    let _ = writer.write_all(head.as_bytes());
+                    let _ = writer.write_all(&msg.raw);
+                    let _ = writer.write_all(b")\r\n");
+                }
+            }
+            let _ = writer.write_all(format!("{tag} OK FETCH\r\n").as_bytes());
+            let _ = writer.flush();
+            continue;
+        }
+        let _ = writer.write_all(format!("{tag} BAD unknown\r\n").as_bytes());
+        let _ = writer.flush();
+    }
+}
+
+fn parse_quoted_imap_tokens(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = raw.trim().chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        if ch == '"' {
+            chars.next();
+            let mut s = String::new();
+            let mut escaped = false;
+            for c in chars.by_ref() {
+                if escaped {
+                    s.push(c);
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    break;
+                } else {
+                    s.push(c);
+                }
+            }
+            out.push(s);
+        } else {
+            let mut s = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                s.push(c);
+                chars.next();
+            }
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn build_plain_email(
+    msg_id: &str,
+    from: &str,
+    subject: &str,
+    body: &str,
+    extra_headers: &str,
+) -> Vec<u8> {
+    format!(
+        "From: {from}\r\nTo: reader@example.com\r\nSubject: {subject}\r\nDate: Fri, 18 Dec 2026 02:00:00 +0000\r\nMessage-ID: <{msg_id}>\r\n{extra_headers}Content-Type: text/plain; charset=utf-8\r\n\r\n{body}"
+    )
+    .into_bytes()
+}
+
+fn build_email_with_attachments(msg_id: &str, from: &str, subject: &str) -> Vec<u8> {
+    format!(
+        "From: {from}\r\nTo: me@example.com\r\nSubject: {subject}\r\nDate: Fri, 18 Dec 2026 03:00:00 +0000\r\nMessage-ID: <{msg_id}>\r\nContent-Type: multipart/mixed; boundary=\"BOUND42\"\r\n\r\n--BOUND42\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>See attached report.</p><img src=\"https://track.example/pixel.png\" width=\"1\" height=\"1\" alt=\"\"/>\r\n--BOUND42\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--BOUND42\r\nContent-Type: image/png\r\nContent-Disposition: inline; filename=\"logo.png\"\r\nContent-ID: <logo@example.com>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw==\r\n--BOUND42\r\nContent-Type: application/x-msdownload\r\nContent-Disposition: attachment; filename=\"payload.exe\"\r\nContent-Transfer-Encoding: base64\r\n\r\nTVqQ\r\n--BOUND42--\r\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn email_imap_probe_sync_multi_mailbox_backlog_uidvalidity_and_policies() {
+    let mut initial_boxes = std::collections::BTreeMap::new();
+    initial_boxes.insert(
+        "INBOX".to_owned(),
+        CoreMockMailbox {
+            uid_validity: 100,
+            messages: vec![CoreMockEmail {
+                uid: 500,
+                internal_date: "18-Dec-2026 01:00:00 +0000",
+                raw: build_plain_email(
+                    "core-i500@digest.example",
+                    "Editor <ed@digest.example>",
+                    "Core Inbox 500",
+                    "Initial inbox message body.",
+                    "",
+                ),
+            }],
+        },
+    );
+    initial_boxes.insert(
+        "Newsletters".to_owned(),
+        CoreMockMailbox {
+            uid_validity: 200,
+            messages: vec![CoreMockEmail {
+                uid: 1,
+                internal_date: "18-Dec-2026 01:15:00 +0000",
+                raw: build_plain_email(
+                    "core-n1@digest.example",
+                    "News <news@digest.example>",
+                    "Core News 1",
+                    "Initial newsletter message body.",
+                    "",
+                ),
+            }],
+        },
+    );
+    let cjk_utf7 = inflow_subscriptions::encode_mailbox_name("财经周报");
+    initial_boxes.insert(
+        cjk_utf7,
+        CoreMockMailbox {
+            uid_validity: 300,
+            messages: Vec::new(),
+        },
+    );
+
+    let srv = CoreMockImapServer::start("alice@example.com", "app-secret-1", initial_boxes);
+    let (_dir, core) = open_test_core();
+
+    let hook_hits = Arc::new(AtomicUsize::new(0));
+    let hook_ref = Arc::clone(&hook_hits);
+    core.set_library_mutated_hook(Arc::new(move || {
+        hook_ref.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    let email_cfg = SubscriptionEmailConfigDto {
+        host: "127.0.0.1".to_owned(),
+        port: srv.port,
+        security: SubscriptionImapSecurity::PlaintextLocalOnly,
+        mailboxes: vec!["INBOX".to_owned(), "Newsletters".to_owned()],
+        allow_private_network: true,
+        lookback_days: 7,
+        initial_max_items: 10,
+        filters: SubscriptionFilterRulesDto {
+            blocked_senders: vec!["noisy@spam.example".to_owned()],
+            ..Default::default()
+        },
+        skip_auto_submitted: true,
+        attachment_policy: SubscriptionEmailAttachmentPolicy::Ignore,
+        save_inline_images: false,
+        send_imap_id: true,
+        preset_id: Some("custom".to_owned()),
+    };
+
+    // Bad password must fail probe cleanly.
+    let bad_probe = core
+        .test_subscription_connection(TestSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            config: None,
+            email_config: Some(email_cfg.clone()),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "alice@example.com".to_owned(),
+                password: "wrong-password".to_owned(),
+            }),
+        })
+        .expect_err("wrong IMAP password must fail probe");
+    assert_eq!(bad_probe.code(), ErrorCode::SubscriptionAuthError);
+
+    let good_cred = SubscriptionCredentialInput::ImapPassword {
+        username: "alice@example.com".to_owned(),
+        password: "app-secret-1".to_owned(),
+    };
+    let probe = core
+        .test_subscription_connection(TestSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            config: None,
+            email_config: Some(email_cfg.clone()),
+            credential: Some(good_cred.clone()),
+        })
+        .expect("good probe");
+    assert!(probe.ok);
+    assert_eq!(probe.resolved_kind, SubscriptionKind::EmailImap);
+    assert!(probe.mailboxes.contains(&"INBOX".to_owned()));
+    assert!(probe.mailboxes.contains(&"财经周报".to_owned()));
+
+    // Privacy check: Private + CloudAllowed refused; Normal defaults to CloudAllowed.
+    let priv_err = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            name: "Private Conflict".to_owned(),
+            config: None,
+            email_config: Some(email_cfg.clone()),
+            credential: Some(good_cred.clone()),
+            poll_interval_sec: None,
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect_err("private + cloud_allowed refused");
+    assert_eq!(priv_err.code(), ErrorCode::ValidationError);
+
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            name: "Work Digest".to_owned(),
+            config: None,
+            email_config: Some(email_cfg),
+            credential: Some(good_cred),
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: vec!["inbox-digest".to_owned()],
+            auto_pipeline_mode: None,
+            max_items_per_sync: Some(2),
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create email sub");
+    assert_eq!(sub.security_level, SecurityLevel::Normal);
+    assert_eq!(sub.cloud_policy, CloudPolicy::CloudAllowed);
+    assert!(sub.credential_configured);
+    assert!(sub.config.is_none());
+    assert!(sub.email_config.is_some());
+
+    // Sync 1 (initial): ingests both INBOX UID 500 & Newsletters UID 1, fires hook.
+    let s1 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(s1.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(s1.run.ingested_count, 2);
+    assert_eq!(hook_hits.load(Ordering::SeqCst), 1);
+
+    // Search & verify ItemType::Email + populated `email_meta`.
+    let hits = core.search("Initial newsletter", 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].primary_type, ItemType::Email);
+    let lib_item = core.get_item(&hits[0].id).unwrap().expect("email item");
+    assert_eq!(lib_item.primary_type, ItemType::Email);
+    let meta = lib_item.email_meta.expect("email_meta hydrated");
+    assert_eq!(meta.mailbox.as_deref(), Some("Newsletters"));
+    assert_eq!(meta.subscription_name.as_deref(), Some("Work Digest"));
+    assert_eq!(meta.from.as_deref(), Some("News <news@digest.example>"));
+
+    // OPML export must skip EmailImap subscriptions cleanly.
+    let opml = core.export_opml().unwrap();
+    assert_eq!(opml.exported_count, 0);
+
+    // Append 3 new items (1 Auto-Submitted, 1 blocked sender, 1 real backlog).
+    {
+        let mut g = srv.state.lock().unwrap();
+        let inbox = g.get_mut("INBOX").unwrap();
+        inbox.messages.push(CoreMockEmail {
+            uid: 501,
+            internal_date: "18-Dec-2026 02:00:00 +0000",
+            raw: build_plain_email(
+                "auto-ooo@ex",
+                "bot@ex.com",
+                "Out of Office",
+                "Auto reply text",
+                "Auto-Submitted: auto-replied\r\n",
+            ),
+        });
+        inbox.messages.push(CoreMockEmail {
+            uid: 502,
+            internal_date: "18-Dec-2026 02:10:00 +0000",
+            raw: build_plain_email(
+                "blocked-1@spam.example",
+                "Spammer <noisy@spam.example>",
+                "Blocked Offer",
+                "Buy now",
+                "",
+            ),
+        });
+        let news = g.get_mut("Newsletters").unwrap();
+        news.messages.push(CoreMockEmail {
+            uid: 2,
+            internal_date: "18-Dec-2026 03:00:00 +0000",
+            raw: build_plain_email(
+                "core-n2@digest.example",
+                "News <news@digest.example>",
+                "Core News 2",
+                "Second newsletter issue.",
+                "",
+            ),
+        });
+    }
+
+    let s2 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(s2.run.status, SubscriptionRunStatus::Partial);
+    assert_eq!(s2.run.filtered_count, 2);
+    assert_eq!(s2.run.ingested_count, 0);
+
+    let s3 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(s3.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(s3.run.ingested_count, 1);
+
+    // Bump UIDVALIDITY on INBOX -> re-sync deduplicates via Message-ID with zero duplicates.
+    {
+        let mut g = srv.state.lock().unwrap();
+        let inbox = g.get_mut("INBOX").unwrap();
+        inbox.uid_validity = 900;
+        inbox.messages = vec![CoreMockEmail {
+            uid: 10,
+            internal_date: "18-Dec-2026 04:00:00 +0000",
+            raw: build_plain_email(
+                "core-i500@digest.example",
+                "Editor <ed@digest.example>",
+                "Core Inbox 500",
+                "Initial inbox message body.",
+                "",
+            ),
+        }];
+    }
+    let s4 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(s4.run.ingested_count, 0);
+    assert_eq!(s4.run.deduped_count, 1);
+
+    // Rotate password upstream -> sync transitions subscription -> AuthRequired.
+    *srv.expected_pass.lock().unwrap() = "rotated-secret".to_owned();
+    let s5 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(s5.run.status, SubscriptionRunStatus::Failed);
+    assert_eq!(s5.subscription.status, SubscriptionStatus::AuthRequired);
+
+    // Strict read-only protocol check.
+    let cmds = srv.commands.lock().unwrap();
+    for cmd in cmds.iter() {
+        let up = cmd.to_ascii_uppercase();
+        assert!(!up.contains(" SELECT "));
+        assert!(!up.contains(" STORE "));
+        assert!(!up.contains(" DELETE "));
+        assert!(!up.contains(" EXPUNGE"));
+    }
+}
+
+#[test]
+fn email_imap_cross_sub_dedup_attachments_and_ssrf_blocking() {
+    let (_dir, core) = open_test_core();
+
+    // 1. SSRF: plaintext on non-loopback host rejected; metadata IMDS rejected even with allow_private_network=true.
+    let remote_plain = core
+        .test_subscription_connection(TestSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            config: None,
+            email_config: Some(SubscriptionEmailConfigDto {
+                host: "imap.example.com".to_owned(),
+                port: 143,
+                security: SubscriptionImapSecurity::PlaintextLocalOnly,
+                allow_private_network: true,
+                ..Default::default()
+            }),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "u@example.com".to_owned(),
+                password: "pw".to_owned(),
+            }),
+        })
+        .expect_err("plaintext remote host rejected");
+    assert_eq!(remote_plain.code(), ErrorCode::SecurityViolation);
+
+    let imds_err = core
+        .test_subscription_connection(TestSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            config: None,
+            email_config: Some(SubscriptionEmailConfigDto {
+                host: "169.254.169.254".to_owned(),
+                port: 993,
+                security: SubscriptionImapSecurity::Tls,
+                allow_private_network: true,
+                ..Default::default()
+            }),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "u@example.com".to_owned(),
+                password: "pw".to_owned(),
+            }),
+        })
+        .expect_err("IMDS blocked even with allow_private_network");
+    assert_eq!(imds_err.code(), ErrorCode::SecurityViolation);
+
+    // 2. Attachment policies (ignore vs save_documents) + cross-sub Message-ID dedup + safe exclusive delete.
+    let mut boxes_a = std::collections::BTreeMap::new();
+    boxes_a.insert(
+        "INBOX".to_owned(),
+        CoreMockMailbox {
+            uid_validity: 10,
+            messages: vec![CoreMockEmail {
+                uid: 1,
+                internal_date: "18-Dec-2026 03:00:00 +0000",
+                raw: build_email_with_attachments(
+                    "shared-att-1@example.com",
+                    "billing@example.com",
+                    "Shared Invoice Email",
+                ),
+            }],
+        },
+    );
+    let srv_a = CoreMockImapServer::start("a@example.com", "pw-a", boxes_a);
+
+    let mut boxes_b = std::collections::BTreeMap::new();
+    boxes_b.insert(
+        "INBOX".to_owned(),
+        CoreMockMailbox {
+            uid_validity: 20,
+            messages: vec![
+                CoreMockEmail {
+                    uid: 1,
+                    internal_date: "18-Dec-2026 03:00:00 +0000",
+                    raw: build_email_with_attachments(
+                        "shared-att-1@example.com",
+                        "billing@example.com",
+                        "Shared Invoice Email",
+                    ),
+                },
+                CoreMockEmail {
+                    uid: 2,
+                    internal_date: "18-Dec-2026 04:00:00 +0000",
+                    raw: build_email_with_attachments(
+                        "excl-att-2@example.com",
+                        "billing@example.com",
+                        "Exclusive Report Email",
+                    ),
+                },
+            ],
+        },
+    );
+    let srv_b = CoreMockImapServer::start("b@example.com", "pw-b", boxes_b);
+
+    // Sub A uses Ignore (default): shared email ingested with attachment manifest only, zero child items.
+    let sub_a = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            name: "Sub A Ignore".to_owned(),
+            config: None,
+            email_config: Some(SubscriptionEmailConfigDto {
+                host: "127.0.0.1".to_owned(),
+                port: srv_a.port,
+                security: SubscriptionImapSecurity::PlaintextLocalOnly,
+                allow_private_network: true,
+                attachment_policy: SubscriptionEmailAttachmentPolicy::Ignore,
+                ..Default::default()
+            }),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "a@example.com".to_owned(),
+                password: "pw-a".to_owned(),
+            }),
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    let sync_a = core.sync_subscription_now(&sub_a.id).unwrap();
+    assert_eq!(sync_a.run.ingested_count, 1);
+
+    // Sub B uses SaveDocuments: shared email deduped (LinkedExisting); exclusive email saves PDF child item!
+    let sub_b = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            name: "Sub B SaveDocs".to_owned(),
+            config: None,
+            email_config: Some(SubscriptionEmailConfigDto {
+                host: "127.0.0.1".to_owned(),
+                port: srv_b.port,
+                security: SubscriptionImapSecurity::PlaintextLocalOnly,
+                allow_private_network: true,
+                attachment_policy: SubscriptionEmailAttachmentPolicy::SaveDocuments,
+                save_inline_images: false,
+                ..Default::default()
+            }),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "b@example.com".to_owned(),
+                password: "pw-b".to_owned(),
+            }),
+            poll_interval_sec: None,
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    assert_eq!(sub_b.security_level, SecurityLevel::Private);
+    assert_eq!(sub_b.cloud_policy, CloudPolicy::LocalOnly);
+
+    let sync_b = core.sync_subscription_now(&sub_b.id).unwrap();
+    assert_eq!(sync_b.run.deduped_count, 1);
+    assert_eq!(sync_b.run.ingested_count, 1);
+    // Subscription `ingested_count` includes both newly created and linked shared active items.
+    assert_eq!(sync_b.subscription.ingested_count, 2);
+
+    let excl_hit = core.search("Exclusive Report Email", 5).unwrap();
+    assert_eq!(excl_hit.len(), 1);
+    let excl_item = core.get_item(&excl_hit[0].id).unwrap().unwrap();
+    let excl_meta = excl_item.email_meta.expect("meta");
+    assert_eq!(excl_meta.attachments.len(), 3);
+    let pdf_att = &excl_meta.attachments[0];
+    assert_eq!(pdf_att.filename, "report.pdf");
+    let saved_pdf_id = pdf_att.saved_item_id.clone().expect("saved pdf child id");
+    assert_eq!(
+        excl_meta.attachments[1].skipped_reason.as_deref(),
+        Some("inline_skipped")
+    );
+    assert_eq!(
+        excl_meta.attachments[2].skipped_reason.as_deref(),
+        Some("unsupported_type")
+    );
+
+    let pdf_item = core
+        .get_item(&saved_pdf_id)
+        .unwrap()
+        .expect("child PDF exists");
+    assert_eq!(pdf_item.primary_type, ItemType::Document);
+    assert_eq!(pdf_item.security_level, SecurityLevel::Private);
+    assert_eq!(pdf_item.cloud_policy, CloudPolicy::LocalOnly);
+    assert!(pdf_item.source.location.is_none());
+
+    // Deleting Sub A retains shared email because Sub B links to it!
+    let del_a = core
+        .delete_subscription(DeleteSubscriptionInput {
+            id: sub_a.id,
+            delete_ingested_items: true,
+        })
+        .unwrap();
+    assert_eq!(del_a.retained_shared_items, 1);
+    assert_eq!(del_a.deleted_exclusive_items, 0);
+    assert!(!core.search("Shared Invoice Email", 5).unwrap().is_empty());
+
+    // Deleting Sub B with delete_ingested_items=true deletes exclusive email AND its child PDF!
+    let del_b = core
+        .delete_subscription(DeleteSubscriptionInput {
+            id: sub_b.id,
+            delete_ingested_items: true,
+        })
+        .unwrap();
+    assert_eq!(del_b.deleted_exclusive_items, 1);
+    assert!(core.get_item(&excl_hit[0].id).unwrap().is_none());
+    assert!(core.get_item(&saved_pdf_id).unwrap().is_none());
+}
+
+#[test]
+fn email_default_poll_interval_is_600_and_changing_server_or_account_resets_cursor() {
+    let (_dir, core) = open_test_core();
+
+    // Feed still inherits default_poll_interval_sec = 1800, whereas Email defaults to 600s.
+    let feed_sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Default Poll Feed".to_owned(),
+            config: Some(default_feed_cfg(
+                "https://example.com/feed.xml".to_owned(),
+                false,
+            )),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(false),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    assert_eq!(feed_sub.poll_interval_sec, 1800);
+
+    let mut boxes_a = std::collections::BTreeMap::new();
+    boxes_a.insert(
+        "INBOX".to_owned(),
+        CoreMockMailbox {
+            uid_validity: 777,
+            messages: vec![
+                CoreMockEmail {
+                    uid: 500,
+                    internal_date: "18-Dec-2026 02:00:00 +0000",
+                    raw: build_plain_email(
+                        "srv-a-500@example.com",
+                        "a@example.com",
+                        "Server A Email 500",
+                        "Body A 500",
+                        "",
+                    ),
+                },
+                CoreMockEmail {
+                    uid: 501,
+                    internal_date: "18-Dec-2026 03:00:00 +0000",
+                    raw: build_plain_email(
+                        "srv-a-501@example.com",
+                        "a@example.com",
+                        "Server A Email 501",
+                        "Body A 501",
+                        "",
+                    ),
+                },
+            ],
+        },
+    );
+    let srv_a = CoreMockImapServer::start("alice@example.com", "pw-1", boxes_a);
+
+    let mut boxes_b = std::collections::BTreeMap::new();
+    boxes_b.insert(
+        "INBOX".to_owned(),
+        CoreMockMailbox {
+            // Identical UIDVALIDITY = 777, but lower UIDs (10..=11 < 501).
+            uid_validity: 777,
+            messages: vec![
+                CoreMockEmail {
+                    uid: 10,
+                    internal_date: "18-Dec-2026 04:00:00 +0000",
+                    raw: build_plain_email(
+                        "srv-b-10@example.com",
+                        "news@srvb.example",
+                        "Server B Lower UID 10",
+                        "Body B 10",
+                        "",
+                    ),
+                },
+                CoreMockEmail {
+                    uid: 11,
+                    internal_date: "18-Dec-2026 05:00:00 +0000",
+                    raw: build_plain_email(
+                        "srv-b-11@example.com",
+                        "news@srvb.example",
+                        "Server B Lower UID 11",
+                        "Body B 11",
+                        "",
+                    ),
+                },
+            ],
+        },
+    );
+    let srv_b = CoreMockImapServer::start("alice@example.com", "pw-1", boxes_b);
+
+    let email_sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            name: "Cursor Reset Test".to_owned(),
+            config: None,
+            email_config: Some(SubscriptionEmailConfigDto {
+                host: "127.0.0.1".to_owned(),
+                port: srv_a.port,
+                security: SubscriptionImapSecurity::PlaintextLocalOnly,
+                allow_private_network: true,
+                ..Default::default()
+            }),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "alice@example.com".to_owned(),
+                password: "pw-1".to_owned(),
+            }),
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    assert_eq!(email_sub.poll_interval_sec, 600);
+
+    // Sync Server A -> commits INBOX UIDVALIDITY=777, lastUid=501.
+    let s1 = core.sync_subscription_now(&email_sub.id).unwrap();
+    assert_eq!(s1.run.ingested_count, 2);
+    assert!(s1.subscription.last_synced_at.is_some());
+
+    // Rotating ONLY the password on the SAME host/port/username preserves cursor & last_synced_at.
+    *srv_a.expected_pass.lock().unwrap() = "pw-2".to_owned();
+    let rotated = core
+        .update_subscription(UpdateSubscriptionInput {
+            id: email_sub.id.clone(),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "ALICE@example.com".to_owned(),
+                password: "pw-2".to_owned(),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(rotated.last_synced_at.is_some());
+    srv_a.commands.lock().unwrap().clear();
+    let s_after_rotate = core.sync_subscription_now(&email_sub.id).unwrap();
+    assert_eq!(s_after_rotate.run.fetched_count, 0);
+    assert!(
+        !srv_a
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.contains("UID SEARCH SINCE")),
+        "preserving cursor after same-account password rotation must use incremental sync, not cold-start SINCE"
+    );
+
+    // Switching IMAP port/server to Server B (with IDENTICAL UIDVALIDITY=777 and lower UIDs 10..11)
+    // MUST reset cursor_json and last_synced_at so Server B emails are ingested.
+    let updated_srv = core
+        .update_subscription(UpdateSubscriptionInput {
+            id: email_sub.id.clone(),
+            email_config: Some(SubscriptionEmailConfigDto {
+                host: "127.0.0.1".to_owned(),
+                port: srv_b.port,
+                security: SubscriptionImapSecurity::PlaintextLocalOnly,
+                allow_private_network: true,
+                ..Default::default()
+            }),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "alice@example.com".to_owned(),
+                password: "pw-1".to_owned(),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(updated_srv.last_synced_at.is_none());
+
+    let s2 = core.sync_subscription_now(&email_sub.id).unwrap();
+    assert_eq!(s2.run.ingested_count, 2);
+    assert!(!core.search("Server B Lower UID 10", 5).unwrap().is_empty());
+    assert!(!core.search("Server B Lower UID 11", 5).unwrap().is_empty());
+
+    // Switching ONLY login account username on the SAME host/port (Bob on srv_b, UID 5 < 11, UIDVALIDITY 777)
+    // ALSO resets cursor_json & last_synced_at cleanly even when emailConfig is omitted.
+    *srv_b.expected_user.lock().unwrap() = "bob@example.com".to_owned();
+    *srv_b.expected_pass.lock().unwrap() = "pw-bob".to_owned();
+    {
+        let mut boxes = srv_b.state.lock().unwrap();
+        boxes.insert(
+            "INBOX".to_owned(),
+            CoreMockMailbox {
+                uid_validity: 777,
+                messages: vec![CoreMockEmail {
+                    uid: 5,
+                    internal_date: "18-Dec-2026 06:00:00 +0000",
+                    raw: build_plain_email(
+                        "bob-5@example.com",
+                        "bob@example.com",
+                        "Bob Lower UID 5",
+                        "Body Bob 5",
+                        "",
+                    ),
+                }],
+            },
+        );
+    }
+    let updated_acc = core
+        .update_subscription(UpdateSubscriptionInput {
+            id: email_sub.id.clone(),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "bob@example.com".to_owned(),
+                password: "pw-bob".to_owned(),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(updated_acc.last_synced_at.is_none());
+
+    let s3 = core.sync_subscription_now(&email_sub.id).unwrap();
+    assert_eq!(s3.run.ingested_count, 1);
+    assert!(!core.search("Bob Lower UID 5", 5).unwrap().is_empty());
 }

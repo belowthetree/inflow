@@ -125,6 +125,7 @@ impl Command {
             Self::Subscription(SubscriptionCommand::Discover(_)) => "subscription discover",
             Self::Subscription(SubscriptionCommand::Test(_)) => "subscription test",
             Self::Subscription(SubscriptionCommand::Add(_)) => "subscription add",
+            Self::Subscription(SubscriptionCommand::AddEmail(_)) => "subscription add-email",
             Self::Subscription(SubscriptionCommand::Sync(_)) => "subscription sync",
             Self::Subscription(SubscriptionCommand::Enable(_)) => "subscription enable",
             Self::Subscription(SubscriptionCommand::Disable(_)) => "subscription disable",
@@ -658,6 +659,8 @@ pub(super) enum SubscriptionCommand {
     /// Add a feed subscription (alias: add-feed)
     #[command(alias = "add-feed")]
     Add(Box<SubscriptionAddArgs>),
+    /// Add a read-only IMAP email subscription (app password / auth code; no OAuth2)
+    AddEmail(Box<SubscriptionAddEmailArgs>),
     /// Trigger an immediate sync for one or all subscriptions
     Sync(SubscriptionSyncArgs),
     /// Enable / resume scheduled syncing for a subscription (alias: resume)
@@ -778,6 +781,100 @@ pub(super) struct SubscriptionAddArgs {
     pub(super) sync_now: bool,
     #[command(flatten)]
     pub(super) auth: SubscriptionAuthArgs,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionAddEmailArgs {
+    /// Built-in IMAP provider preset (qq, exmail, 163, 126, icloud, gmail, fastmail)
+    #[arg(long)]
+    pub(super) preset: Option<String>,
+    /// IMAP server host (optional when --preset supplies it)
+    #[arg(long)]
+    pub(super) host: Option<String>,
+    /// IMAP server port (defaults to preset or 993)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) port: Option<i64>,
+    /// Transport security mode: tls, start_tls, or plaintext_local_only
+    #[arg(long)]
+    pub(super) security: Option<String>,
+    /// IMAP login username / email address
+    #[arg(long, value_name = "USER")]
+    pub(super) username: String,
+    /// Environment variable holding IMAP app password / authorization code
+    #[arg(long, value_name = "VAR")]
+    pub(super) password_env: Option<String>,
+    /// Read IMAP app password / authorization code from stdin
+    #[arg(long)]
+    pub(super) password_stdin: bool,
+    /// Display name (defaults to "<username> (<host>)")
+    #[arg(long)]
+    pub(super) name: Option<String>,
+    /// Mailbox folder to monitor (repeatable; defaults to INBOX)
+    #[arg(long = "mailbox", value_name = "FOLDER")]
+    pub(super) mailboxes: Vec<String>,
+    /// Initial lookback window in days (1-365, default 7)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) lookback_days: Option<i64>,
+    /// Initial max messages ingested on first sync (1-200, default 30)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) initial_max_items: Option<i64>,
+    /// Safe attachment handling policy: ignore or save_documents
+    #[arg(long, default_value = "ignore")]
+    pub(super) attachment_policy: String,
+    /// Also save inline image parts when attachment-policy=save_documents
+    #[arg(long)]
+    pub(super) save_inline_images: bool,
+    /// Do not skip Auto-Submitted / auto-reply messages
+    #[arg(long)]
+    pub(super) no_skip_auto_submitted: bool,
+    /// Send read-only IMAP ID command after LOGIN (required by 163 / 126)
+    #[arg(long)]
+    pub(super) send_imap_id: bool,
+    /// Allow private / LAN hosts (still blocks cloud metadata endpoints)
+    #[arg(long)]
+    pub(super) allow_private_network: bool,
+    /// Allowed sender filter (repeatable; email or @domain)
+    #[arg(long = "allow-sender", value_name = "SENDER")]
+    pub(super) allowed_senders: Vec<String>,
+    /// Blocked sender filter (repeatable; email or @domain)
+    #[arg(long = "block-sender", value_name = "SENDER")]
+    pub(super) blocked_senders: Vec<String>,
+    /// Include keyword filter (repeatable; item ingested only if any matches)
+    #[arg(long = "include-keyword", value_name = "KEYWORD")]
+    pub(super) include_keywords: Vec<String>,
+    /// Exclude keyword filter (repeatable; matching items skipped)
+    #[arg(long = "exclude-keyword", value_name = "KEYWORD")]
+    pub(super) exclude_keywords: Vec<String>,
+    /// Only ingest emails with a List-Unsubscribe header
+    #[arg(long)]
+    pub(super) require_list_unsubscribe: bool,
+    /// Poll interval in seconds (minimum 300; email default 600)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) poll_interval: Option<i64>,
+    /// Maximum new items ingested per sync (1-200)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) max_items: Option<i64>,
+    /// Item security level override (normal or private; private forces local_only)
+    #[arg(long)]
+    pub(super) security_level: Option<String>,
+    /// Item cloud policy override (cloud_allowed or local_only)
+    #[arg(long)]
+    pub(super) cloud_policy: Option<String>,
+    /// Automatic pipeline policy: follow_global, local_only or always
+    #[arg(long)]
+    pub(super) auto_pipeline: Option<String>,
+    /// Default category assigned to ingested items
+    #[arg(long)]
+    pub(super) category: Option<String>,
+    /// Default tag assigned to ingested items (repeatable)
+    #[arg(long = "tag", value_name = "TAG")]
+    pub(super) tags: Vec<String>,
+    /// Create in paused state without scheduling background syncs
+    #[arg(long)]
+    pub(super) disabled: bool,
+    /// Run one initial sync immediately after creation
+    #[arg(long)]
+    pub(super) sync_now: bool,
 }
 
 #[derive(Debug, Args)]

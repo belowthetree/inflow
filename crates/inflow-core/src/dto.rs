@@ -260,6 +260,10 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub linked_webpages: Option<Vec<LinkedWebpageSummary>>,
+    /// Structured email envelope and attachment manifest for `primary_type = "email"` items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub email_meta: Option<EmailItemMetaDto>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub revision: u32,
@@ -2864,7 +2868,7 @@ impl From<SubscriptionFeedConfigDto> for inflow_subscriptions::FeedSubscriptionC
     }
 }
 
-/// Write-only HTTP authentication credential supplied when creating, editing,
+/// Write-only authentication credential supplied when creating, editing,
 /// discovering, or testing a subscription. Deliberately NEVER derives `Debug`
 /// or `Serialize` so tokens/passwords cannot leak over logs or read DTOs.
 #[derive(Clone, Deserialize, TS)]
@@ -2880,6 +2884,10 @@ pub enum SubscriptionCredentialInput {
         username: String,
         password: String,
     },
+    ImapPassword {
+        username: String,
+        password: String,
+    },
 }
 
 impl From<SubscriptionCredentialInput> for inflow_subscriptions::SubscriptionCredential {
@@ -2891,8 +2899,223 @@ impl From<SubscriptionCredentialInput> for inflow_subscriptions::SubscriptionCre
             SubscriptionCredentialInput::HttpBasic { username, password } => {
                 Self::HttpBasic { username, password }
             }
+            SubscriptionCredentialInput::ImapPassword { username, password } => {
+                Self::ImapPassword { username, password }
+            }
         }
     }
+}
+
+/// Transport security mode exposed for IMAP email subscriptions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionImapSecurity {
+    #[default]
+    Tls,
+    StartTls,
+    PlaintextLocalOnly,
+}
+
+impl From<SubscriptionImapSecurity> for inflow_subscriptions::ImapSecurity {
+    fn from(value: SubscriptionImapSecurity) -> Self {
+        match value {
+            SubscriptionImapSecurity::Tls => Self::Tls,
+            SubscriptionImapSecurity::StartTls => Self::StartTls,
+            SubscriptionImapSecurity::PlaintextLocalOnly => Self::PlaintextLocalOnly,
+        }
+    }
+}
+
+impl From<inflow_subscriptions::ImapSecurity> for SubscriptionImapSecurity {
+    fn from(value: inflow_subscriptions::ImapSecurity) -> Self {
+        match value {
+            inflow_subscriptions::ImapSecurity::Tls => Self::Tls,
+            inflow_subscriptions::ImapSecurity::StartTls => Self::StartTls,
+            inflow_subscriptions::ImapSecurity::PlaintextLocalOnly => Self::PlaintextLocalOnly,
+        }
+    }
+}
+
+/// Attachment handling policy surfaced for IMAP email subscriptions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionEmailAttachmentPolicy {
+    #[default]
+    Ignore,
+    SaveDocuments,
+}
+
+impl From<SubscriptionEmailAttachmentPolicy> for inflow_subscriptions::EmailAttachmentPolicy {
+    fn from(value: SubscriptionEmailAttachmentPolicy) -> Self {
+        match value {
+            SubscriptionEmailAttachmentPolicy::Ignore => Self::Ignore,
+            SubscriptionEmailAttachmentPolicy::SaveDocuments => Self::SaveDocuments,
+        }
+    }
+}
+
+impl From<inflow_subscriptions::EmailAttachmentPolicy> for SubscriptionEmailAttachmentPolicy {
+    fn from(value: inflow_subscriptions::EmailAttachmentPolicy) -> Self {
+        match value {
+            inflow_subscriptions::EmailAttachmentPolicy::Ignore => Self::Ignore,
+            inflow_subscriptions::EmailAttachmentPolicy::SaveDocuments => Self::SaveDocuments,
+        }
+    }
+}
+
+const fn default_imap_port_dto() -> u16 {
+    inflow_subscriptions::email::config::DEFAULT_IMAP_PORT
+}
+
+fn default_email_mailboxes_dto() -> Vec<String> {
+    vec!["INBOX".to_owned()]
+}
+
+const fn default_email_lookback_days_dto() -> u32 {
+    inflow_domain::limits::DEFAULT_EMAIL_LOOKBACK_DAYS
+}
+
+const fn default_email_initial_items_dto() -> u32 {
+    inflow_domain::limits::DEFAULT_EMAIL_INITIAL_ITEMS
+}
+
+const fn default_sub_true_dto() -> bool {
+    true
+}
+
+/// Normalized IMAP email subscription configuration (stored without secrets).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubscriptionEmailConfigDto {
+    pub host: String,
+    #[serde(default = "default_imap_port_dto")]
+    pub port: u16,
+    #[serde(default)]
+    pub security: SubscriptionImapSecurity,
+    #[serde(default = "default_email_mailboxes_dto")]
+    pub mailboxes: Vec<String>,
+    #[serde(default)]
+    pub allow_private_network: bool,
+    #[serde(default = "default_email_lookback_days_dto")]
+    pub lookback_days: u32,
+    #[serde(default = "default_email_initial_items_dto")]
+    pub initial_max_items: u32,
+    #[serde(default)]
+    pub filters: SubscriptionFilterRulesDto,
+    #[serde(default = "default_sub_true_dto")]
+    pub skip_auto_submitted: bool,
+    #[serde(default)]
+    pub attachment_policy: SubscriptionEmailAttachmentPolicy,
+    #[serde(default)]
+    pub save_inline_images: bool,
+    #[serde(default)]
+    pub send_imap_id: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preset_id: Option<String>,
+}
+
+impl Default for SubscriptionEmailConfigDto {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: default_imap_port_dto(),
+            security: SubscriptionImapSecurity::Tls,
+            mailboxes: default_email_mailboxes_dto(),
+            allow_private_network: false,
+            lookback_days: default_email_lookback_days_dto(),
+            initial_max_items: default_email_initial_items_dto(),
+            filters: SubscriptionFilterRulesDto::default(),
+            skip_auto_submitted: true,
+            attachment_policy: SubscriptionEmailAttachmentPolicy::Ignore,
+            save_inline_images: false,
+            send_imap_id: false,
+            preset_id: None,
+        }
+    }
+}
+
+impl From<inflow_subscriptions::EmailImapConfig> for SubscriptionEmailConfigDto {
+    fn from(value: inflow_subscriptions::EmailImapConfig) -> Self {
+        Self {
+            host: value.host,
+            port: value.port,
+            security: value.security.into(),
+            mailboxes: value.mailboxes,
+            allow_private_network: value.allow_private_network,
+            lookback_days: value.lookback_days,
+            initial_max_items: value.initial_max_items,
+            filters: value.filters.into(),
+            skip_auto_submitted: value.skip_auto_submitted,
+            attachment_policy: value.attachment_policy.into(),
+            save_inline_images: value.save_inline_images,
+            send_imap_id: value.send_imap_id,
+            preset_id: value.preset_id,
+        }
+    }
+}
+
+impl From<SubscriptionEmailConfigDto> for inflow_subscriptions::EmailImapConfig {
+    fn from(value: SubscriptionEmailConfigDto) -> Self {
+        Self {
+            host: value.host,
+            port: value.port,
+            security: value.security.into(),
+            mailboxes: value.mailboxes,
+            allow_private_network: value.allow_private_network,
+            lookback_days: value.lookback_days,
+            initial_max_items: value.initial_max_items,
+            filters: value.filters.into(),
+            skip_auto_submitted: value.skip_auto_submitted,
+            attachment_policy: value.attachment_policy.into(),
+            save_inline_images: value.save_inline_images,
+            send_imap_id: value.send_imap_id,
+            preset_id: value.preset_id,
+        }
+    }
+}
+
+/// Safe metadata manifest entry describing one email attachment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailAttachmentSummaryDto {
+    pub filename: String,
+    pub mime_type: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub saved_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub skipped_reason: Option<String>,
+}
+
+/// Structured envelope headers & attachment manifest attached to `LibraryItem` for `email` items.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EmailItemMetaDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mailbox: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subscription_name: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<EmailAttachmentSummaryDto>,
 }
 
 /// Input accepted by `discover_feeds`.
@@ -2951,7 +3174,12 @@ pub struct DiscoveredFeedDto {
 #[serde(rename_all = "camelCase")]
 pub struct TestSubscriptionInput {
     pub kind: SubscriptionKind,
-    pub config: SubscriptionFeedConfigDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub config: Option<SubscriptionFeedConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub email_config: Option<SubscriptionEmailConfigDto>,
     #[serde(default)]
     #[ts(optional)]
     pub credential: Option<SubscriptionCredentialInput>,
@@ -2962,6 +3190,7 @@ impl std::fmt::Debug for TestSubscriptionInput {
         f.debug_struct("TestSubscriptionInput")
             .field("kind", &self.kind)
             .field("config", &self.config)
+            .field("email_config", &self.email_config)
             .field(
                 "credential",
                 &self.credential.as_ref().map(|_| "[redacted]"),
@@ -2990,7 +3219,12 @@ pub struct TestSubscriptionResult {
 pub struct CreateSubscriptionInput {
     pub kind: SubscriptionKind,
     pub name: String,
-    pub config: SubscriptionFeedConfigDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub config: Option<SubscriptionFeedConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub email_config: Option<SubscriptionEmailConfigDto>,
     #[serde(default)]
     #[ts(optional)]
     pub credential: Option<SubscriptionCredentialInput>,
@@ -3028,6 +3262,7 @@ impl std::fmt::Debug for CreateSubscriptionInput {
             .field("kind", &self.kind)
             .field("name", &self.name)
             .field("config", &self.config)
+            .field("email_config", &self.email_config)
             .field(
                 "credential",
                 &self.credential.as_ref().map(|_| "[redacted]"),
@@ -3053,6 +3288,9 @@ pub struct UpdateSubscriptionInput {
     #[serde(default)]
     #[ts(optional)]
     pub config: Option<SubscriptionFeedConfigDto>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub email_config: Option<SubscriptionEmailConfigDto>,
     #[serde(default)]
     #[ts(optional)]
     pub credential: Option<SubscriptionCredentialInput>,
@@ -3154,7 +3392,12 @@ pub struct SubscriptionDto {
     pub name: String,
     pub enabled: bool,
     pub status: SubscriptionStatus,
-    pub config: SubscriptionFeedConfigDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub config: Option<SubscriptionFeedConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub email_config: Option<SubscriptionEmailConfigDto>,
     pub credential_configured: bool,
     pub poll_interval_sec: u32,
     pub security_level: SecurityLevel,

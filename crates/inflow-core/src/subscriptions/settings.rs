@@ -1,7 +1,9 @@
 //! Validated persistent settings for automatic external subscription polling
 //! and power-aware scheduling (`app_metadata["subscription_settings"]`, v1).
 
-use inflow_domain::enums::{CloudPolicy, SecurityLevel, SubscriptionAutoPipelineMode};
+use inflow_domain::enums::{
+    CloudPolicy, SecurityLevel, SubscriptionAutoPipelineMode, SubscriptionKind,
+};
 use inflow_domain::limits;
 use inflow_domain::{IwError, Result};
 use inflow_storage::db::{self, Connection, Db};
@@ -100,6 +102,15 @@ impl Default for SubscriptionSettings {
 }
 
 impl SubscriptionSettings {
+    /// Default poll interval for newly created subscriptions of `kind`.
+    #[must_use]
+    pub fn default_poll_interval_for(&self, kind: SubscriptionKind) -> u32 {
+        match kind {
+            SubscriptionKind::EmailImap => limits::DEFAULT_EMAIL_POLL_SEC,
+            _ => self.default_poll_interval_sec,
+        }
+    }
+
     /// Validate and normalize every knob, enforcing non-`Secret` security and
     /// `private => local_only`.
     pub fn validate(&self) -> Result<Self> {

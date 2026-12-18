@@ -298,4 +298,24 @@ export const zhPresenters = {
   "presenter.folder.tree.resetTree": "恢复目录树",
   "presenter.folder.tree.searching": "正在检索目录…",
   "presenter.folder.tree.noMatches": "当前筛选条件下没有匹配的目录项。",
+
+  // Email presenter
+  "presenter.viewer.email.aria": "邮件正文与元信息",
+  "presenter.viewer.email.badge": "邮件",
+  "presenter.viewer.email.from": "发件人",
+  "presenter.viewer.email.to": "收件人",
+  "presenter.viewer.email.cc": "抄送",
+  "presenter.viewer.email.date": "时间",
+  "presenter.viewer.email.mailbox": "邮箱文件夹：{mailbox}",
+  "presenter.viewer.email.subscription": "订阅：{name}",
+  "presenter.viewer.email.remoteImagesBlocked":
+    "已出于隐私与安全默认拦截远程图片与外部追踪像素。",
+  "presenter.viewer.email.emptyBody": "（该邮件无正文文本内容）",
+  "presenter.viewer.email.attachmentsTitle": "附件清单（{count}）",
+  "presenter.viewer.email.openAttachment": "打开附件",
+  "presenter.viewer.email.attachmentSkipped.policy_ignore": "仅记录清单（未保存文件）",
+  "presenter.viewer.email.attachmentSkipped.inline_skipped": "内联资源（未保存）",
+  "presenter.viewer.email.attachmentSkipped.too_large": "超过大小上限（未保存）",
+  "presenter.viewer.email.attachmentSkipped.unsupported_type": "非白名单类型（未保存）",
+  "presenter.viewer.email.attachmentSkipped.count_limit": "超出单封数量上限（未保存）",
 } as const satisfies Record<string, string>;

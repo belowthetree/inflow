@@ -95,6 +95,7 @@ impl LoopbackFeedServer {
             while !stop_flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         if !delay.is_zero() {
                             thread::sleep(delay);
                         }
@@ -498,4 +499,262 @@ fn two_cli_processes_syncing_same_subscription_do_not_collide() {
     let run_rows = runs.json()["data"].as_array().expect("runs array").clone();
     assert_eq!(run_rows.len(), 2);
     assert!(run_rows.iter().all(|r| r["status"] == "succeeded"));
+}
+
+struct CliMockImapServer {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl CliMockImapServer {
+    fn start(expected_user: &'static str, expected_pass: &'static str) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback IMAP");
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking IMAP");
+        let port = listener.local_addr().expect("addr").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+
+        let raw_msg = concat!(
+            "From: Newsletter Team <news@digest.example>\r\n",
+            "To: reader@example.com\r\n",
+            "Subject: CLI Email Digest #1\r\n",
+            "Date: Fri, 18 Dec 2026 09:00:00 +0000\r\n",
+            "Message-ID: <cli-imap-1@digest.example>\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "Hello from loopback IMAP CLI integration test!\r\n",
+        )
+        .as_bytes()
+        .to_vec();
+
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let raw = raw_msg.clone();
+                        thread::spawn(move || {
+                            let mut writer = stream.try_clone().expect("clone stream");
+                            let mut reader = BufReader::new(stream);
+                            let _ =
+                                writer.write_all(b"* OK [CAPABILITY IMAP4rev1] CLI IMAP Ready\r\n");
+                            let _ = writer.flush();
+                            let mut authed = false;
+                            let mut examined = false;
+                            loop {
+                                let mut line = String::new();
+                                match reader.read_line(&mut line) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => {}
+                                }
+                                let trimmed = line.trim_end_matches(['\r', '\n']);
+                                let Some((tag, rest)) = trimmed.split_once(' ') else {
+                                    continue;
+                                };
+                                let upper = rest.to_ascii_uppercase();
+                                if upper == "LOGOUT" {
+                                    let _ = writer.write_all(
+                                        format!("* BYE\r\n{tag} OK LOGOUT\r\n").as_bytes(),
+                                    );
+                                    let _ = writer.flush();
+                                    break;
+                                }
+                                if upper.starts_with("LOGIN ") {
+                                    if rest.contains(expected_user) && rest.contains(expected_pass)
+                                    {
+                                        authed = true;
+                                        let _ = writer
+                                            .write_all(format!("{tag} OK LOGIN\r\n").as_bytes());
+                                    } else {
+                                        let _ = writer.write_all(
+                                            format!("{tag} NO auth failed\r\n").as_bytes(),
+                                        );
+                                    }
+                                    let _ = writer.flush();
+                                    continue;
+                                }
+                                if !authed {
+                                    let _ = writer.write_all(
+                                        format!("{tag} NO authenticate first\r\n").as_bytes(),
+                                    );
+                                    let _ = writer.flush();
+                                    continue;
+                                }
+                                if upper.starts_with("EXAMINE ") {
+                                    examined = true;
+                                    let _ = writer.write_all(
+                                        format!(
+                                            "* 1 EXISTS\r\n* OK [UIDVALIDITY 7001]\r\n* OK [UIDNEXT 2]\r\n{tag} OK EXAMINE\r\n"
+                                        )
+                                        .as_bytes(),
+                                    );
+                                    let _ = writer.flush();
+                                    continue;
+                                }
+                                if upper.starts_with("UID SEARCH ") && examined {
+                                    let _ = writer.write_all(
+                                        format!("* SEARCH 1\r\n{tag} OK SEARCH\r\n").as_bytes(),
+                                    );
+                                    let _ = writer.flush();
+                                    continue;
+                                }
+                                if upper.starts_with("UID FETCH ") && examined {
+                                    let head = format!(
+                                        "* 1 FETCH (UID 1 INTERNALDATE \"18-Dec-2026 09:00:00 +0000\" BODY[] {{{}}}\r\n",
+                                        raw.len()
+                                    );
+                                    let _ = writer.write_all(head.as_bytes());
+                                    let _ = writer.write_all(&raw);
+                                    let _ = writer.write_all(b")\r\n");
+                                    let _ =
+                                        writer.write_all(format!("{tag} OK FETCH\r\n").as_bytes());
+                                    let _ = writer.flush();
+                                    continue;
+                                }
+                                let _ =
+                                    writer.write_all(format!("{tag} BAD unknown\r\n").as_bytes());
+                                let _ = writer.flush();
+                            }
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            port,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for CliMockImapServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn cli_subscription_add_email_sync_redacts_secrets_and_shows_bilingual_help() {
+    let dir = TempDataDir::new();
+    let imap_secret = "cli-app-password-never-echo";
+    let imap_server = CliMockImapServer::start("reader@digest.example", imap_secret);
+    let port_str = imap_server.port.to_string();
+
+    // 1. Plaintext --password CLI flag must be rejected by clap parser.
+    let bad_flag = run_in_dir(
+        &dir,
+        &[
+            "subscription",
+            "add-email",
+            "--host",
+            "127.0.0.1",
+            "--username",
+            "reader@digest.example",
+            "--password",
+            imap_secret,
+        ],
+    );
+    assert_eq!(bad_flag.code, ExitCode::Usage as i32);
+
+    // 2. Bilingual help lists add-email.
+    let zh_help = run_in_dir(&dir, &["--lang", "zh-CN", "subscription", "--help"]);
+    assert_eq!(zh_help.code, ExitCode::Ok as i32);
+    assert!(zh_help.stdout.contains("add-email"));
+    assert!(zh_help.stdout.contains("只读邮件（IMAP）"));
+    let en_help = run_in_dir(&dir, &["--lang", "en", "subscription", "--help"]);
+    assert_eq!(en_help.code, ExitCode::Ok as i32);
+    assert!(en_help.stdout.contains("add-email"));
+
+    // 3. Add via --password-stdin and --security plaintext_local_only --allow-private-network.
+    let added = run_in_dir_with_stdin(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "add-email",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port_str,
+            "--security",
+            "plaintext_local_only",
+            "--allow-private-network",
+            "--username",
+            "reader@digest.example",
+            "--password-stdin",
+            "--mailbox",
+            "INBOX",
+            "--name",
+            "Loopback Digest",
+        ],
+        format!("{imap_secret}\n").as_bytes(),
+    );
+    assert_eq!(added.code, ExitCode::Ok as i32, "stderr={}", added.stderr);
+    assert!(!added.stdout.contains(imap_secret));
+    assert!(!added.stderr.contains(imap_secret));
+    let sub = &added.json()["data"];
+    let sub_id = sub["id"].as_str().expect("id").to_owned();
+    assert_eq!(sub["kind"], "email_imap");
+    assert_eq!(sub["pollIntervalSec"], 600);
+    assert_eq!(sub["credentialConfigured"], true);
+    assert_eq!(sub["securityLevel"], "normal");
+    assert_eq!(sub["cloudPolicy"], "cloud_allowed");
+
+    // 4. Text listing prints imap:// endpoint without leaking credentials.
+    let listed = run_in_dir(&dir, &["subscription", "list"]);
+    assert_eq!(listed.code, ExitCode::Ok as i32);
+    assert!(listed
+        .stdout
+        .contains(&format!("imap://127.0.0.1:{port_str} [INBOX]")));
+    assert!(!listed.stdout.contains(imap_secret));
+
+    // 5. Sync against loopback IMAP server ingests email cleanly.
+    let synced = run_in_dir(&dir, &["--json", "subscription", "sync", &sub_id]);
+    assert_eq!(synced.code, ExitCode::Ok as i32, "stderr={}", synced.stderr);
+    assert_eq!(synced.json()["data"]["run"]["ingestedCount"], 1);
+    assert!(!synced.stdout.contains(imap_secret));
+
+    // 6. Add via preset + --password-env validates preset resolution cleanly without network.
+    let env_key = "INFLOW_TEST_CLI_IMAP_PASS";
+    std::env::set_var(env_key, imap_secret);
+    let preset_added = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "add-email",
+            "--preset",
+            "163",
+            "--username",
+            "reader@163.com",
+            "--password-env",
+            env_key,
+            "--disabled",
+        ],
+    );
+    std::env::remove_var(env_key);
+    assert_eq!(
+        preset_added.code,
+        ExitCode::Ok as i32,
+        "stderr={}",
+        preset_added.stderr
+    );
+    let pdata = &preset_added.json()["data"];
+    assert_eq!(pdata["emailConfig"]["host"], "imap.163.com");
+    assert_eq!(pdata["emailConfig"]["sendImapId"], true);
+    assert_eq!(pdata["emailConfig"]["presetId"], "163");
+    assert!(!preset_added.stdout.contains(imap_secret));
 }

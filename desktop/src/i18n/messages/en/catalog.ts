@@ -128,10 +128,11 @@ export const enCatalog = {
   "catalog.source.subscription_feed": "RSS feed",
   "catalog.source.subscription_email": "Email subscription",
 
-  // ---- Canonical built-in categories (9) ----
+  // ---- Canonical built-in categories (10) ----
   "catalog.category.note": "Notes",
   "catalog.category.document": "Documents",
   "catalog.category.webpage": "Webpages",
+  "catalog.category.email": "Emails",
   "catalog.category.image": "Images",
   "catalog.category.media": "Media",
   "catalog.category.file": "Files",

@@ -1,5 +1,5 @@
 use super::args::{
-    SubscriptionAddArgs, SubscriptionAuthArgs, SubscriptionDiscoverArgs,
+    SubscriptionAddArgs, SubscriptionAddEmailArgs, SubscriptionAuthArgs, SubscriptionDiscoverArgs,
     SubscriptionExportOpmlArgs, SubscriptionIdArgs, SubscriptionImportOpmlArgs,
     SubscriptionRemoveArgs, SubscriptionRunsArgs, SubscriptionSyncArgs, SubscriptionTestArgs,
 };
@@ -11,10 +11,12 @@ use crate::contracts::success_envelope;
 use inflow_core::dto::{
     CreateSubscriptionInput, DeleteSubscriptionInput, DiscoverFeedsInput, ImportOpmlInput,
     ListSubscriptionRunsInput, SubscriptionAutoPipelineMode, SubscriptionCredentialInput,
-    SubscriptionDto, SubscriptionFeedConfigDto, SubscriptionFeedContentMode,
-    SubscriptionFilterRulesDto, SubscriptionKind, SubscriptionRunDto, TestSubscriptionInput,
+    SubscriptionDto, SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto,
+    SubscriptionFeedConfigDto, SubscriptionFeedContentMode, SubscriptionFilterRulesDto,
+    SubscriptionImapSecurity, SubscriptionKind, SubscriptionRunDto, TestSubscriptionInput,
     UpdateSubscriptionInput,
 };
+use inflow_core::subscriptions::find_email_preset;
 use inflow_core::{ErrorCode, IwCore, IwError, Locale};
 use std::io::{Read, Write};
 
@@ -35,6 +37,29 @@ fn parse_content_mode(raw: &str) -> Result<SubscriptionFeedContentMode, IwError>
 
 fn parse_auto_pipeline(raw: &str) -> Result<SubscriptionAutoPipelineMode, IwError> {
     SubscriptionAutoPipelineMode::parse(raw, "auto_pipeline")
+}
+
+fn parse_imap_security(raw: &str) -> Result<SubscriptionImapSecurity, IwError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tls" | "imaps" => Ok(SubscriptionImapSecurity::Tls),
+        "start_tls" | "starttls" => Ok(SubscriptionImapSecurity::StartTls),
+        "plaintext_local_only" | "plaintext" => Ok(SubscriptionImapSecurity::PlaintextLocalOnly),
+        _ => Err(IwError::validation(
+            "security",
+            "security must be tls, start_tls, or plaintext_local_only",
+        )),
+    }
+}
+
+fn parse_attachment_policy(raw: &str) -> Result<SubscriptionEmailAttachmentPolicy, IwError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ignore" => Ok(SubscriptionEmailAttachmentPolicy::Ignore),
+        "save_documents" | "save" => Ok(SubscriptionEmailAttachmentPolicy::SaveDocuments),
+        _ => Err(IwError::validation(
+            "attachment_policy",
+            "attachment_policy must be ignore or save_documents",
+        )),
+    }
 }
 
 fn read_secret_env(var_name: &str, field: &str) -> Result<String, IwError> {
@@ -272,6 +297,12 @@ pub(super) fn handle_subscription_test(
     stdin: &mut dyn Read,
 ) -> Result<(), IwError> {
     let kind = parse_subscription_kind(&args.kind)?;
+    if kind == SubscriptionKind::EmailImap {
+        return Err(IwError::validation(
+            "kind",
+            "use `inflow subscription add-email` for email_imap subscriptions",
+        ));
+    }
     let content_mode = parse_content_mode(&args.content_mode)?;
     let credential = resolve_credential(&args.auth, stdin)?;
     let config = default_feed_config(
@@ -282,7 +313,8 @@ pub(super) fn handle_subscription_test(
     )?;
     let result = core.test_subscription_connection(TestSubscriptionInput {
         kind,
-        config,
+        config: Some(config),
+        email_config: None,
         credential,
     })?;
     if json {
@@ -311,6 +343,12 @@ pub(super) fn handle_subscription_add(
     stdin: &mut dyn Read,
 ) -> Result<(), IwError> {
     let kind = parse_subscription_kind(&args.kind)?;
+    if kind == SubscriptionKind::EmailImap {
+        return Err(IwError::validation(
+            "kind",
+            "use `inflow subscription add-email` for email_imap subscriptions",
+        ));
+    }
     let content_mode = parse_content_mode(&args.content_mode)?;
     let security_level = parse_security_level(args.security_level.as_deref())?;
     let cloud_policy = parse_cloud_policy(args.cloud_policy.as_deref())?;
@@ -345,8 +383,184 @@ pub(super) fn handle_subscription_add(
     let sub = core.create_subscription(CreateSubscriptionInput {
         kind,
         name,
-        config,
+        config: Some(config),
+        email_config: None,
         credential,
+        poll_interval_sec,
+        security_level,
+        cloud_policy,
+        default_category: args.category.clone(),
+        default_tags: args.tags.clone(),
+        auto_pipeline_mode,
+        max_items_per_sync,
+        enabled: args.disabled.then_some(false),
+        sync_immediately: args.sync_now.then_some(true),
+    })?;
+    if json {
+        return emit_json(out, &sub);
+    }
+    let locale = core.runtime_locale();
+    let _ = writeln!(
+        out,
+        "{} {} ({})",
+        pick(locale, "已添加订阅", "Added subscription"),
+        sub.id,
+        sub.name
+    );
+    Ok(())
+}
+
+pub(super) fn handle_subscription_add_email(
+    args: &SubscriptionAddEmailArgs,
+    core: &IwCore,
+    json: bool,
+    out: &mut dyn Write,
+    stdin: &mut dyn Read,
+) -> Result<(), IwError> {
+    let preset = if let Some(raw_preset) = args.preset.as_deref() {
+        let trimmed = raw_preset.trim();
+        let found = find_email_preset(trimmed).ok_or_else(|| {
+            IwError::validation("preset", format!("unknown email preset `{trimmed}`"))
+        })?;
+        Some(found)
+    } else {
+        None
+    };
+
+    let host = args
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| preset.map(|p| p.host.to_owned()))
+        .ok_or_else(|| {
+            IwError::validation("host", "specify --host or a valid --preset for email_imap")
+        })?;
+
+    let port = match args.port {
+        Some(raw) => u16::try_from(raw)
+            .ok()
+            .filter(|&p| p >= 1)
+            .ok_or_else(|| IwError::validation("port", "port must be between 1 and 65535"))?,
+        None => preset.map_or(993, |p| p.port),
+    };
+
+    let security = match args.security.as_deref() {
+        Some(raw) => parse_imap_security(raw)?,
+        None => preset.map_or(SubscriptionImapSecurity::Tls, |p| {
+            SubscriptionImapSecurity::from(p.security)
+        }),
+    };
+
+    let send_imap_id = args.send_imap_id || preset.is_some_and(|p| p.send_imap_id);
+
+    let username = args.username.trim().to_owned();
+    if username.is_empty() {
+        return Err(IwError::validation(
+            "username",
+            "--username must not be empty",
+        ));
+    }
+    if args.password_env.is_some() && args.password_stdin {
+        return Err(IwError::validation(
+            "credential",
+            "specify at most one of --password-env or --password-stdin",
+        ));
+    }
+    let password = if let Some(var) = args.password_env.as_deref() {
+        read_secret_env(var, "password_env")?
+    } else if args.password_stdin {
+        read_secret_stdin(stdin, "password_stdin")?
+    } else {
+        return Err(IwError::validation(
+            "password",
+            "email subscriptions require --password-env or --password-stdin",
+        ));
+    };
+
+    let mailboxes: Vec<String> = args
+        .mailboxes
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let mailboxes = if mailboxes.is_empty() {
+        vec!["INBOX".to_owned()]
+    } else {
+        mailboxes
+    };
+
+    let lookback_days = args
+        .lookback_days
+        .map(|v| u32_arg(v, "lookback_days"))
+        .transpose()?;
+    let initial_max_items = args
+        .initial_max_items
+        .map(|v| u32_arg(v, "initial_max_items"))
+        .transpose()?;
+    let attachment_policy = parse_attachment_policy(&args.attachment_policy)?;
+
+    let security_level = parse_security_level(args.security_level.as_deref())?;
+    let cloud_policy = parse_cloud_policy(args.cloud_policy.as_deref())?;
+    let auto_pipeline_mode = args
+        .auto_pipeline
+        .as_deref()
+        .map(parse_auto_pipeline)
+        .transpose()?;
+    let poll_interval_sec = args
+        .poll_interval
+        .map(|v| u32_arg(v, "poll_interval"))
+        .transpose()?;
+    let max_items_per_sync = args
+        .max_items
+        .map(|v| u32_arg(v, "max_items"))
+        .transpose()?;
+
+    let mut email_config: SubscriptionEmailConfigDto = serde_json::from_value(serde_json::json!({
+        "host": host,
+    }))
+    .map_err(|e| IwError::validation("email_config", format!("invalid email config: {e}")))?;
+    email_config.port = port;
+    email_config.security = security;
+    email_config.mailboxes = mailboxes;
+    email_config.allow_private_network = args.allow_private_network;
+    if let Some(days) = lookback_days {
+        email_config.lookback_days = days;
+    }
+    if let Some(max_init) = initial_max_items {
+        email_config.initial_max_items = max_init;
+    }
+    email_config.filters = SubscriptionFilterRulesDto {
+        include_keywords: args.include_keywords.clone(),
+        exclude_keywords: args.exclude_keywords.clone(),
+        allowed_senders: args.allowed_senders.clone(),
+        blocked_senders: args.blocked_senders.clone(),
+        require_list_unsubscribe: args.require_list_unsubscribe,
+    };
+    email_config.skip_auto_submitted = !args.no_skip_auto_submitted;
+    email_config.attachment_policy = attachment_policy;
+    email_config.save_inline_images = attachment_policy
+        == SubscriptionEmailAttachmentPolicy::SaveDocuments
+        && args.save_inline_images;
+    email_config.send_imap_id = send_imap_id;
+    email_config.preset_id = preset.map(|p| p.id.to_owned());
+
+    let name = args
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("{username} ({})", email_config.host));
+
+    let sub = core.create_subscription(CreateSubscriptionInput {
+        kind: SubscriptionKind::EmailImap,
+        name,
+        config: None,
+        email_config: Some(email_config),
+        credential: Some(SubscriptionCredentialInput::ImapPassword { username, password }),
         poll_interval_sec,
         security_level,
         cloud_policy,
@@ -598,6 +812,18 @@ pub(super) fn handle_subscription_export_opml(
 }
 
 fn print_subscription_line(sub: &SubscriptionDto, locale: Locale, out: &mut dyn Write) {
+    let endpoint = if let Some(ref cfg) = sub.config {
+        cfg.url.clone()
+    } else if let Some(ref email) = sub.email_config {
+        format!(
+            "imap://{}:{} [{}]",
+            email.host,
+            email.port,
+            email.mailboxes.join(",")
+        )
+    } else {
+        "-".to_owned()
+    };
     let _ = writeln!(
         out,
         "{}  [{}|{}]  {}  ({}/{})  {}",
@@ -607,7 +833,7 @@ fn print_subscription_line(sub: &SubscriptionDto, locale: Locale, out: &mut dyn 
         sub.name,
         sub.security_level.as_str(),
         sub.cloud_policy.as_str(),
-        sub.config.url
+        endpoint
     );
     let _ = writeln!(
         out,

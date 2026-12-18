@@ -99,6 +99,7 @@ const FORMAT_OPTIONS: ReadonlyArray<{
   { id: "audio", labelKey: "format.audio" },
   { id: "video", labelKey: "format.video" },
   { id: "webpage", labelKey: "type.webpage" },
+  { id: "email", labelKey: "type.email" },
   { id: "json", labelKey: "format.json" },
   { id: "secret", labelKey: "search.format.secret" },
 ];

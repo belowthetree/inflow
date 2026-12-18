@@ -1611,7 +1611,8 @@ fn info_subscriptions_list_returns_metadata_and_redacts_secrets_and_privacy_conf
         .create_subscription(inflow_core::dto::CreateSubscriptionInput {
             kind: inflow_core::dto::SubscriptionKind::RssAtom,
             name: "Weekly Dispatch".to_owned(),
-            config,
+            config: Some(config),
+            email_config: None,
             credential: Some(inflow_core::dto::SubscriptionCredentialInput::HttpBearer {
                 header_name: None,
                 token: token.to_owned(),
@@ -1691,6 +1692,114 @@ fn info_subscriptions_list_returns_metadata_and_redacts_secrets_and_privacy_conf
         assert!(
             !encoded.contains(sensitive),
             "MCP subscription output must never expose `{sensitive}`: {encoded}"
+        );
+    }
+}
+
+#[test]
+fn info_subscriptions_list_redacts_email_imap_host_mailboxes_credentials_and_filters() {
+    let fixture = fixture();
+    let app_pass = "imap-app-password-super-secret";
+    let imap_user = "private-reader@internal.example";
+    let imap_host = "mail.internal-secret.example";
+    let mailbox_name = "Board-Minutes";
+    let allow_sender = "boss@internal-secret.example";
+    let block_sender = "spammer@noise.example";
+    let include_kw = "merge-brief";
+    let exclude_kw = "off-topic-chatter";
+
+    let email_config: inflow_core::dto::SubscriptionEmailConfigDto =
+        serde_json::from_value(json!({
+            "host": imap_host,
+            "port": 993,
+            "security": "tls",
+            "mailboxes": [mailbox_name],
+            "allowPrivateNetwork": true,
+            "filters": {
+                "includeKeywords": [include_kw],
+                "excludeKeywords": [exclude_kw],
+                "allowedSenders": [allow_sender],
+                "blockedSenders": [block_sender],
+                "requireListUnsubscribe": true,
+            },
+            "presetId": "qq",
+        }))
+        .expect("email config");
+
+    let created = fixture
+        .core
+        .create_subscription(inflow_core::dto::CreateSubscriptionInput {
+            kind: inflow_core::dto::SubscriptionKind::EmailImap,
+            name: "Board Mailbox".to_owned(),
+            config: None,
+            email_config: Some(email_config),
+            credential: Some(
+                inflow_core::dto::SubscriptionCredentialInput::ImapPassword {
+                    username: imap_user.to_owned(),
+                    password: app_pass.to_owned(),
+                },
+            ),
+            poll_interval_sec: Some(600),
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            default_category: Some("ConfidentialMail".to_owned()),
+            default_tags: vec!["board-secret-tag".to_owned()],
+            auto_pipeline_mode: Some(inflow_core::dto::SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: Some(20),
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create email subscription");
+
+    let tools = McpTools::new(&fixture.core, McpPolicy::default());
+    let payload = tools.info_subscriptions_list();
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert_eq!(payload["count"], 1);
+    let sub_obj = payload["subscriptions"][0]
+        .as_object()
+        .expect("subscription summary object");
+    assert_eq!(sub_obj["id"], created.id);
+    assert_eq!(sub_obj["name"], "Board Mailbox");
+    assert_eq!(sub_obj["kind"], "email_imap");
+
+    for forbidden_key in [
+        "emailConfig",
+        "email_config",
+        "host",
+        "port",
+        "mailboxes",
+        "filters",
+        "allowedSenders",
+        "blockedSenders",
+        "credential",
+        "username",
+        "password",
+        "securityLevel",
+        "cloudPolicy",
+        "lastErrorMessage",
+    ] {
+        assert!(
+            !sub_obj.contains_key(forbidden_key),
+            "MCP email subscription summary must not expose `{forbidden_key}`: {sub_obj:?}"
+        );
+    }
+
+    let encoded = serde_json::to_string(&payload).expect("serialize");
+    for sensitive in [
+        app_pass,
+        imap_user,
+        imap_host,
+        mailbox_name,
+        allow_sender,
+        block_sender,
+        include_kw,
+        exclude_kw,
+        "ConfidentialMail",
+        "board-secret-tag",
+    ] {
+        assert!(
+            !encoded.contains(sensitive),
+            "MCP subscription output must never leak `{sensitive}`: {encoded}"
         );
     }
 }

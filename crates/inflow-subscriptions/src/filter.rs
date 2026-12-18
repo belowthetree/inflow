@@ -32,9 +32,40 @@ pub struct PendingPartition {
 }
 
 impl SubscriptionFilterRules {
-    /// Returns `true` when the entry passes include/exclude keyword rules.
+    /// Returns `true` when the entry passes sender, List-Unsubscribe, and keyword rules.
     #[must_use]
     pub fn matches_entry(&self, title: &str, body_markdown: &str, author: Option<&str>) -> bool {
+        self.matches_entry_with_meta(title, body_markdown, author, false)
+    }
+
+    /// Evaluate filter rules including protocol metadata (such as email `List-Unsubscribe`).
+    #[must_use]
+    pub fn matches_entry_with_meta(
+        &self,
+        title: &str,
+        body_markdown: &str,
+        author: Option<&str>,
+        has_list_unsubscribe: bool,
+    ) -> bool {
+        if self.require_list_unsubscribe && !has_list_unsubscribe {
+            return false;
+        }
+        let sender_addrs = author.map(extract_email_addrs).unwrap_or_default();
+        if !self.blocked_senders.is_empty()
+            && sender_addrs
+                .iter()
+                .any(|addr| addr_matches_any(addr, &self.blocked_senders))
+        {
+            return false;
+        }
+        if !self.allowed_senders.is_empty()
+            && (sender_addrs.is_empty()
+                || !sender_addrs
+                    .iter()
+                    .all(|addr| addr_matches_any(addr, &self.allowed_senders)))
+        {
+            return false;
+        }
         let haystack = format!(
             "{}\n{}\n{}",
             title.to_lowercase(),
@@ -58,6 +89,115 @@ impl SubscriptionFilterRules {
         }
         true
     }
+}
+
+fn strip_rfc5322_quotes_and_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_quotes = false;
+    let mut comment_depth: usize = 0;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            escaped = false;
+            out.push(' ');
+            continue;
+        }
+        if ch == '\\' && (in_quotes || comment_depth > 0) {
+            escaped = true;
+            out.push(' ');
+            continue;
+        }
+        if comment_depth > 0 {
+            if ch == '(' {
+                comment_depth = comment_depth.saturating_add(1);
+            } else if ch == ')' {
+                comment_depth -= 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            out.push(' ');
+            continue;
+        }
+        if in_quotes {
+            out.push(' ');
+            continue;
+        }
+        if ch == '(' {
+            comment_depth = 1;
+            out.push(' ');
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_valid_addr_spec(candidate: &str) -> bool {
+    let Some((local, dom)) = candidate.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !dom.is_empty()
+        && !dom.contains('@')
+        && !dom.starts_with('.')
+        && !dom.ends_with('.')
+        && !candidate
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '(' | ')' | ',' | ';'))
+}
+
+/// Extract normalized RFC 5322 `addr-spec` email addresses strictly from structured
+/// address syntax, ignoring forged display names and parenthesized comments.
+#[must_use]
+pub(crate) fn extract_email_addrs(raw: &str) -> Vec<String> {
+    let stripped = strip_rfc5322_quotes_and_comments(raw);
+    let mut addrs = Vec::new();
+    for segment in stripped.split(',') {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let candidate = if let (Some(start), Some(end)) = (seg.rfind('<'), seg.rfind('>')) {
+            if start >= end {
+                continue;
+            }
+            seg[start + 1..end].trim()
+        } else if seg.contains('<') || seg.contains('>') {
+            continue;
+        } else {
+            seg
+        };
+        let lower = candidate.to_ascii_lowercase();
+        if is_valid_addr_spec(&lower) {
+            addrs.push(lower);
+        }
+    }
+    addrs
+}
+
+fn addr_matches_any(addr: &str, patterns: &[String]) -> bool {
+    let Some((_, dom)) = addr.split_once('@') else {
+        return false;
+    };
+
+    patterns.iter().any(|pattern| {
+        let pat = pattern.trim().to_lowercase();
+        if pat.is_empty() {
+            return false;
+        }
+        if let Some(domain_pat) = pat.strip_prefix('@') {
+            return !domain_pat.is_empty()
+                && (dom == domain_pat || dom.ends_with(&format!(".{domain_pat}")));
+        }
+        if pat.contains('@') {
+            return addr == pat;
+        }
+        dom == pat || dom.ends_with(&format!(".{pat}"))
+    })
 }
 
 /// Filter unseen (or changed, when `UpdateIfChanged` is supplied) entries and enforce

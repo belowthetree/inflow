@@ -9,14 +9,21 @@ import type {
   SubscriptionAutoPipelineMode,
   SubscriptionCredentialInput,
   SubscriptionDto,
+  SubscriptionEmailAttachmentPolicy,
+  SubscriptionEmailConfigDto,
+  SubscriptionFeedConfigDto,
   SubscriptionFeedContentMode,
+  SubscriptionImapSecurity,
   SubscriptionKind,
   SubscriptionRunDto,
   SubscriptionRuntimeStatus,
   SubscriptionSettings,
   TestSubscriptionResult,
 } from "../../bridge/types";
-import { DEFAULT_SUBSCRIPTION_SETTINGS } from "../../bridge/types";
+import {
+  DEFAULT_SUBSCRIPTION_SETTINGS,
+  EMAIL_IMAP_PRESETS,
+} from "../../bridge/types";
 import { useI18n } from "../../i18n";
 
 interface SubscriptionsSettingsSectionProps {
@@ -54,9 +61,24 @@ interface SubscriptionFormState {
   username: string;
   password: string;
   clearCredential: boolean;
+  // Email (IMAP) fields
+  presetId: string;
+  host: string;
+  port: number;
+  emailSecurity: SubscriptionImapSecurity;
+  mailboxesText: string;
+  lookbackDays: number;
+  skipAutoSubmitted: boolean;
+  attachmentPolicy: SubscriptionEmailAttachmentPolicy;
+  saveInlineImages: boolean;
+  sendImapId: boolean;
+  allowedSendersText: string;
+  blockedSendersText: string;
+  requireListUnsubscribe: boolean;
 }
 
 function emptyForm(defaults: SubscriptionSettings): SubscriptionFormState {
+  const qqPreset = EMAIL_IMAP_PRESETS[0];
   return {
     editingId: null,
     url: "",
@@ -81,19 +103,37 @@ function emptyForm(defaults: SubscriptionSettings): SubscriptionFormState {
     username: "",
     password: "",
     clearCredential: false,
+    presetId: qqPreset.id,
+    host: qqPreset.host,
+    port: qqPreset.port,
+    emailSecurity: qqPreset.security,
+    mailboxesText: "INBOX",
+    lookbackDays: 7,
+    skipAutoSubmitted: true,
+    attachmentPolicy: "ignore",
+    saveInlineImages: false,
+    sendImapId: qqPreset.sendImapId,
+    allowedSendersText: "",
+    blockedSendersText: "",
+    requireListUnsubscribe: false,
   };
 }
 
 function formFromSubscription(sub: SubscriptionDto): SubscriptionFormState {
+  const cfg = sub.config;
+  const email = sub.emailConfig;
+  const filters = email?.filters ?? cfg?.filters;
+  const qqPreset = EMAIL_IMAP_PRESETS[0];
   return {
     editingId: sub.id,
-    url: sub.config.url,
+    url: cfg?.url ?? "",
     name: sub.name,
     kind: sub.kind,
-    contentMode: sub.config.contentMode,
-    allowPrivateNetwork: sub.config.allowPrivateNetwork,
-    initialMaxItems: sub.config.initialMaxItems,
-    followItemUpdates: sub.config.followItemUpdates,
+    contentMode: cfg?.contentMode ?? "feed_content",
+    allowPrivateNetwork:
+      email?.allowPrivateNetwork ?? cfg?.allowPrivateNetwork ?? false,
+    initialMaxItems: email?.initialMaxItems ?? cfg?.initialMaxItems ?? 20,
+    followItemUpdates: cfg?.followItemUpdates ?? false,
     pollIntervalSec: sub.pollIntervalSec,
     maxItemsPerSync: sub.maxItemsPerSync,
     autoPipelineMode: sub.autoPipelineMode,
@@ -101,14 +141,27 @@ function formFromSubscription(sub: SubscriptionDto): SubscriptionFormState {
     cloudPolicy: sub.cloudPolicy,
     defaultCategory: sub.defaultCategory ?? "",
     defaultTagsText: sub.defaultTags.join(", "),
-    includeKeywordsText: sub.config.filters.includeKeywords.join(", "),
-    excludeKeywordsText: sub.config.filters.excludeKeywords.join(", "),
+    includeKeywordsText: (filters?.includeKeywords ?? []).join(", "),
+    excludeKeywordsText: (filters?.excludeKeywords ?? []).join(", "),
     authKind: "none",
     headerName: "",
     token: "",
     username: "",
     password: "",
     clearCredential: false,
+    presetId: email?.presetId ?? (sub.kind === "email_imap" ? "custom" : qqPreset.id),
+    host: email?.host ?? qqPreset.host,
+    port: email?.port ?? qqPreset.port,
+    emailSecurity: email?.security ?? qqPreset.security,
+    mailboxesText: (email?.mailboxes ?? ["INBOX"]).join(", "),
+    lookbackDays: email?.lookbackDays ?? 7,
+    skipAutoSubmitted: email?.skipAutoSubmitted ?? true,
+    attachmentPolicy: email?.attachmentPolicy ?? "ignore",
+    saveInlineImages: email?.saveInlineImages ?? false,
+    sendImapId: email?.sendImapId ?? qqPreset.sendImapId,
+    allowedSendersText: (email?.filters.allowedSenders ?? []).join(", "),
+    blockedSendersText: (email?.filters.blockedSenders ?? []).join(", "),
+    requireListUnsubscribe: email?.filters.requireListUnsubscribe ?? false,
   };
 }
 
@@ -119,9 +172,71 @@ function splitCommaList(raw: string): string[] {
     .filter(Boolean);
 }
 
+function emailPresetGuideKey(presetId: string) {
+  const found =
+    EMAIL_IMAP_PRESETS.find((preset) => preset.id === presetId) ??
+    EMAIL_IMAP_PRESETS[EMAIL_IMAP_PRESETS.length - 1];
+  return found.guideKey;
+}
+
+function buildFeedConfig(form: SubscriptionFormState): SubscriptionFeedConfigDto {
+  return {
+    url: form.url.trim(),
+    contentMode: form.contentMode,
+    allowPrivateNetwork: form.allowPrivateNetwork,
+    filters: {
+      includeKeywords: splitCommaList(form.includeKeywordsText),
+      excludeKeywords: splitCommaList(form.excludeKeywordsText),
+      allowedSenders: [],
+      blockedSenders: [],
+      requireListUnsubscribe: false,
+    },
+    initialMaxItems: form.initialMaxItems,
+    followItemUpdates: form.followItemUpdates,
+  };
+}
+
+function buildEmailConfig(
+  form: SubscriptionFormState,
+): SubscriptionEmailConfigDto {
+  const mailboxes = splitCommaList(form.mailboxesText);
+  return {
+    host: form.host.trim(),
+    port: Math.max(1, Math.min(65535, form.port || 993)),
+    security: form.emailSecurity,
+    mailboxes: mailboxes.length > 0 ? mailboxes : ["INBOX"],
+    allowPrivateNetwork: form.allowPrivateNetwork,
+    lookbackDays: Math.max(1, Math.min(365, form.lookbackDays || 7)),
+    initialMaxItems: Math.max(1, Math.min(200, form.initialMaxItems || 30)),
+    filters: {
+      includeKeywords: splitCommaList(form.includeKeywordsText),
+      excludeKeywords: splitCommaList(form.excludeKeywordsText),
+      allowedSenders: splitCommaList(form.allowedSendersText),
+      blockedSenders: splitCommaList(form.blockedSendersText),
+      requireListUnsubscribe: form.requireListUnsubscribe,
+    },
+    skipAutoSubmitted: form.skipAutoSubmitted,
+    attachmentPolicy: form.attachmentPolicy,
+    saveInlineImages:
+      form.attachmentPolicy === "save_documents" ? form.saveInlineImages : false,
+    sendImapId: form.sendImapId,
+    presetId: form.presetId !== "custom" ? form.presetId : undefined,
+  };
+}
+
 function buildCredentialInput(
   form: SubscriptionFormState,
 ): SubscriptionCredentialInput | undefined {
+  if (form.kind === "email_imap") {
+    if (form.username.trim() && form.password) {
+      return {
+        kind: "imap_password",
+        username: form.username.trim(),
+        password: form.password,
+      };
+    }
+    return undefined;
+  }
   if (form.authKind === "http_bearer" && form.token.trim()) {
     return {
       kind: "http_bearer",
@@ -237,6 +352,7 @@ export function SubscriptionsSettingsSection({
   );
   const [discovering, setDiscovering] = useState(false);
   const [discovered, setDiscovered] = useState<DiscoveredFeedDto[]>([]);
+  const [discoveredMailboxes, setDiscoveredMailboxes] = useState<string[]>([]);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestSubscriptionResult | null>(
     null,
@@ -303,6 +419,7 @@ export function SubscriptionsSettingsSection({
   const openCreateForm = () => {
     clearFeedback();
     setDiscovered([]);
+    setDiscoveredMailboxes([]);
     setTestResult(null);
     setForm(emptyForm(settings));
     setFormOpen(true);
@@ -311,9 +428,53 @@ export function SubscriptionsSettingsSection({
   const openEditForm = (sub: SubscriptionDto) => {
     clearFeedback();
     setDiscovered([]);
+    setDiscoveredMailboxes(sub.emailConfig?.mailboxes ?? []);
     setTestResult(null);
     setForm(formFromSubscription(sub));
     setFormOpen(true);
+  };
+
+  const switchSourceTab = (tab: "feed" | "email") => {
+    if (form.editingId) return;
+    clearFeedback();
+    setDiscovered([]);
+    setDiscoveredMailboxes([]);
+    setTestResult(null);
+    if (tab === "email") {
+      setForm((prev) => ({
+        ...prev,
+        kind: "email_imap",
+        initialMaxItems: prev.kind === "email_imap" ? prev.initialMaxItems : 30,
+        pollIntervalSec:
+          prev.kind === "email_imap" ? prev.pollIntervalSec : 600,
+      }));
+    } else {
+      setForm((prev) => ({
+        ...prev,
+        kind: prev.kind === "json_feed" ? "json_feed" : "rss_atom",
+        initialMaxItems:
+          prev.kind === "email_imap" ? 20 : prev.initialMaxItems,
+        pollIntervalSec:
+          prev.kind === "email_imap"
+            ? settings.defaultPollIntervalSec
+            : prev.pollIntervalSec,
+      }));
+    }
+  };
+
+  const toggleMailbox = (mailbox: string, checked: boolean) => {
+    setForm((prev) => {
+      const current = splitCommaList(prev.mailboxesText);
+      const next = checked
+        ? current.includes(mailbox)
+          ? current
+          : [...current, mailbox]
+        : current.filter((item) => item !== mailbox);
+      return {
+        ...prev,
+        mailboxesText: next.join(", "),
+      };
+    });
   };
 
   const handleDiscover = async () => {
@@ -345,28 +506,30 @@ export function SubscriptionsSettingsSection({
 
   const handleTestConnection = async () => {
     clearFeedback();
+    if (form.kind === "email_imap") {
+      if (!form.host.trim()) {
+        setError(t("settings.subscriptions.emailHostRequiredError"));
+        return;
+      }
+      if (!form.username.trim() || !form.password) {
+        setError(t("settings.subscriptions.emailTestNeedsCredsError"));
+        return;
+      }
+    }
     setTesting(true);
     setTestResult(null);
     try {
+      const isEmail = form.kind === "email_imap";
       const res = await bridge.testSubscriptionConnection({
         kind: form.kind,
-        config: {
-          url: form.url,
-          contentMode: form.contentMode,
-          allowPrivateNetwork: form.allowPrivateNetwork,
-          filters: {
-            includeKeywords: splitCommaList(form.includeKeywordsText),
-            excludeKeywords: splitCommaList(form.excludeKeywordsText),
-            allowedSenders: [],
-            blockedSenders: [],
-            requireListUnsubscribe: false,
-          },
-          initialMaxItems: form.initialMaxItems,
-          followItemUpdates: form.followItemUpdates,
-        },
+        config: isEmail ? undefined : buildFeedConfig(form),
+        emailConfig: isEmail ? buildEmailConfig(form) : undefined,
         credential: buildCredentialInput(form),
       });
       setTestResult(res);
+      if (isEmail && res.mailboxes.length > 0) {
+        setDiscoveredMailboxes(res.mailboxes);
+      }
       if (res.resolvedTitle && !form.name.trim()) {
         setForm((prev) => ({
           ...prev,
@@ -384,22 +547,15 @@ export function SubscriptionsSettingsSection({
   const handleSubmitForm = async (event: FormEvent) => {
     event.preventDefault();
     clearFeedback();
+    const isEmail = form.kind === "email_imap";
+    if (isEmail && !form.host.trim()) {
+      setError(t("settings.subscriptions.emailHostRequiredError"));
+      return;
+    }
     setBusy(true);
     try {
-      const config = {
-        url: form.url.trim(),
-        contentMode: form.contentMode,
-        allowPrivateNetwork: form.allowPrivateNetwork,
-        filters: {
-          includeKeywords: splitCommaList(form.includeKeywordsText),
-          excludeKeywords: splitCommaList(form.excludeKeywordsText),
-          allowedSenders: [],
-          blockedSenders: [],
-          requireListUnsubscribe: false,
-        },
-        initialMaxItems: form.initialMaxItems,
-        followItemUpdates: form.followItemUpdates,
-      };
+      const config = isEmail ? undefined : buildFeedConfig(form);
+      const emailConfig = isEmail ? buildEmailConfig(form) : undefined;
       const credential = buildCredentialInput(form);
       const effectiveCloudPolicy: CloudPolicy =
         form.securityLevel === "private" ? "local_only" : form.cloudPolicy;
@@ -411,6 +567,7 @@ export function SubscriptionsSettingsSection({
           id: form.editingId,
           name: form.name.trim(),
           config,
+          emailConfig,
           credential,
           clearCredential: form.clearCredential ? true : undefined,
           pollIntervalSec: form.pollIntervalSec,
@@ -428,6 +585,7 @@ export function SubscriptionsSettingsSection({
           kind: form.kind,
           name: form.name.trim(),
           config,
+          emailConfig,
           credential,
           pollIntervalSec: form.pollIntervalSec,
           securityLevel: form.securityLevel,
@@ -830,117 +988,416 @@ export function SubscriptionsSettingsSection({
               : t("settings.subscriptions.formCreateTitle")}
           </h4>
 
-          <label className="settings-field">
-            <span>{t("settings.subscriptions.urlLabel")}</span>
-            <div className="web-tools-key-row">
-              <input
-                type="url"
-                required
-                data-testid="sub-form-url"
-                placeholder={t("settings.subscriptions.urlPlaceholder")}
-                value={form.url}
-                onChange={(event) =>
-                  setForm((prev) => ({ ...prev, url: event.target.value }))
-                }
-              />
+          {!form.editingId ? (
+            <div className="sub-kind-tabs" role="tablist">
               <button
                 type="button"
-                className="ghost-button"
-                data-testid="sub-discover-btn"
-                disabled={discovering || !form.url.trim()}
-                onClick={() => void handleDiscover()}
+                role="tab"
+                aria-selected={form.kind !== "email_imap"}
+                className={
+                  form.kind !== "email_imap"
+                    ? "primary-button"
+                    : "ghost-button"
+                }
+                data-testid="sub-tab-feed"
+                onClick={() => switchSourceTab("feed")}
               >
-                {discovering
-                  ? t("settings.subscriptions.discovering")
-                  : t("settings.subscriptions.discoverBtn")}
+                {t("settings.subscriptions.tabFeed")}
               </button>
-            </div>
-          </label>
-
-          {discovered.length > 0 ? (
-            <div className="sub-discovered-list" data-testid="sub-discovered-list">
-              <span className="filter-group-label">
-                {t("settings.subscriptions.discoveredHeading")}
-              </span>
-              {discovered.map((candidate) => (
-                <button
-                  key={candidate.feedUrl}
-                  type="button"
-                  className="ghost-button sub-discovered-item"
-                  data-testid="sub-discovered-item"
-                  onClick={() =>
-                    setForm((prev) => ({
-                      ...prev,
-                      url: candidate.feedUrl,
-                      kind: candidate.kind,
-                      name: prev.name.trim() ? prev.name : candidate.title,
-                    }))
-                  }
-                >
-                  <strong>{candidate.title}</strong>
-                  <span>{candidate.feedUrl}</span>
-                </button>
-              ))}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={form.kind === "email_imap"}
+                className={
+                  form.kind === "email_imap"
+                    ? "primary-button"
+                    : "ghost-button"
+                }
+                data-testid="sub-tab-email"
+                onClick={() => switchSourceTab("email")}
+              >
+                {t("settings.subscriptions.tabEmail")}
+              </button>
             </div>
           ) : null}
 
+          {form.kind === "email_imap" ? (
+            <>
+              <div className="watch-fields-grid">
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailPresetLabel")}</span>
+                  <select
+                    data-testid="sub-email-preset"
+                    value={form.presetId}
+                    onChange={(event) => {
+                      const chosen = EMAIL_IMAP_PRESETS.find(
+                        (p) => p.id === event.target.value,
+                      );
+                      setForm((prev) => ({
+                        ...prev,
+                        presetId: event.target.value,
+                        host:
+                          chosen && chosen.id !== "custom"
+                            ? chosen.host
+                            : prev.host,
+                        port: chosen ? chosen.port : prev.port,
+                        emailSecurity: chosen
+                          ? chosen.security
+                          : prev.emailSecurity,
+                        sendImapId: chosen
+                          ? chosen.sendImapId
+                          : prev.sendImapId,
+                      }));
+                    }}
+                  >
+                    {EMAIL_IMAP_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {t(preset.labelKey)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.nameLabel")}</span>
+                  <input
+                    type="text"
+                    required
+                    data-testid="sub-form-name"
+                    placeholder={t("settings.subscriptions.namePlaceholder")}
+                    value={form.name}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, name: event.target.value }))
+                    }
+                  />
+                </label>
+              </div>
+
+              <p className="settings-hint sub-guide-box" data-testid="sub-email-guide">
+                {t(emailPresetGuideKey(form.presetId))}
+              </p>
+
+              <div className="watch-fields-grid">
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailHostLabel")}</span>
+                  <input
+                    type="text"
+                    required
+                    data-testid="sub-email-host"
+                    placeholder="imap.example.com"
+                    value={form.host}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, host: event.target.value }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailPortLabel")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    data-testid="sub-email-port"
+                    value={form.port}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        port: Math.max(
+                          1,
+                          Math.min(65535, Number(event.target.value) || 993),
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailSecurityLabel")}</span>
+                  <select
+                    data-testid="sub-email-security"
+                    value={form.emailSecurity}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        emailSecurity: event.target
+                          .value as SubscriptionImapSecurity,
+                      }))
+                    }
+                  >
+                    <option value="tls">
+                      {t("settings.subscriptions.emailSecurityTls")}
+                    </option>
+                    <option value="start_tls">
+                      {t("settings.subscriptions.emailSecurityStartTls")}
+                    </option>
+                    <option value="plaintext_local_only">
+                      {t("settings.subscriptions.emailSecurityPlaintextLocal")}
+                    </option>
+                  </select>
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailAttachmentPolicyLabel")}</span>
+                  <select
+                    data-testid="sub-email-attachment-policy"
+                    value={form.attachmentPolicy}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        attachmentPolicy: event.target
+                          .value as SubscriptionEmailAttachmentPolicy,
+                      }))
+                    }
+                  >
+                    <option value="ignore">
+                      {t("settings.subscriptions.emailAttachmentIgnore")}
+                    </option>
+                    <option value="save_documents">
+                      {t("settings.subscriptions.emailAttachmentSaveDocuments")}
+                    </option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="watch-fields-grid">
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailUsernameLabel")}</span>
+                  <input
+                    type="text"
+                    required={!form.editingId}
+                    data-testid="sub-email-username"
+                    placeholder="user@example.com"
+                    value={form.username}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        username: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailPasswordLabel")}</span>
+                  <input
+                    type="password"
+                    required={!form.editingId}
+                    data-testid="sub-email-password"
+                    value={form.password}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        password: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+              </div>
+
+              {discoveredMailboxes.length > 0 ? (
+                <div className="sub-discovered-list" data-testid="sub-email-mailbox-list">
+                  <span className="filter-group-label">
+                    {t("settings.subscriptions.emailMailboxesHeading")}
+                  </span>
+                  <div className="sub-mailbox-grid">
+                    {discoveredMailboxes.map((mb) => {
+                      const selected = splitCommaList(form.mailboxesText).includes(
+                        mb,
+                      );
+                      return (
+                        <label key={mb} className="watch-check-row">
+                          <input
+                            type="checkbox"
+                            data-testid={`sub-email-mailbox-${mb}`}
+                            checked={selected}
+                            onChange={(event) =>
+                              toggleMailbox(mb, event.target.checked)
+                            }
+                          />
+                          <span>{mb}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="watch-fields-grid">
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailMailboxesInputLabel")}</span>
+                  <input
+                    type="text"
+                    data-testid="sub-email-mailboxes"
+                    value={form.mailboxesText}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        mailboxesText: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailLookbackLabel")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    data-testid="sub-email-lookback"
+                    value={form.lookbackDays}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        lookbackDays: Math.max(
+                          1,
+                          Math.min(365, Number(event.target.value) || 7),
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailInitialMaxLabel")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    data-testid="sub-email-initial-max"
+                    value={form.initialMaxItems}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        initialMaxItems: Math.max(
+                          1,
+                          Math.min(200, Number(event.target.value) || 30),
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+              </div>
+            </>
+          ) : (
+            <>
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.urlLabel")}</span>
+                <div className="web-tools-key-row">
+                  <input
+                    type="url"
+                    required
+                    data-testid="sub-form-url"
+                    placeholder={t("settings.subscriptions.urlPlaceholder")}
+                    value={form.url}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, url: event.target.value }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    data-testid="sub-discover-btn"
+                    disabled={discovering || !form.url.trim()}
+                    onClick={() => void handleDiscover()}
+                  >
+                    {discovering
+                      ? t("settings.subscriptions.discovering")
+                      : t("settings.subscriptions.discoverBtn")}
+                  </button>
+                </div>
+              </label>
+
+              {discovered.length > 0 ? (
+                <div className="sub-discovered-list" data-testid="sub-discovered-list">
+                  <span className="filter-group-label">
+                    {t("settings.subscriptions.discoveredHeading")}
+                  </span>
+                  {discovered.map((candidate) => (
+                    <button
+                      key={candidate.feedUrl}
+                      type="button"
+                      className="ghost-button sub-discovered-item"
+                      data-testid="sub-discovered-item"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          url: candidate.feedUrl,
+                          kind: candidate.kind,
+                          name: prev.name.trim() ? prev.name : candidate.title,
+                        }))
+                      }
+                    >
+                      <strong>{candidate.title}</strong>
+                      <span>{candidate.feedUrl}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="watch-fields-grid">
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.nameLabel")}</span>
+                  <input
+                    type="text"
+                    required
+                    data-testid="sub-form-name"
+                    placeholder={t("settings.subscriptions.namePlaceholder")}
+                    value={form.name}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, name: event.target.value }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.kindLabel")}</span>
+                  <select
+                    data-testid="sub-form-kind"
+                    disabled={form.editingId !== null}
+                    value={form.kind}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        kind: event.target.value as SubscriptionKind,
+                      }))
+                    }
+                  >
+                    <option value="rss_atom">
+                      {t("settings.subscriptions.kind.rss_atom")}
+                    </option>
+                    <option value="json_feed">
+                      {t("settings.subscriptions.kind.json_feed")}
+                    </option>
+                  </select>
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.contentModeLabel")}</span>
+                  <select
+                    data-testid="sub-form-content-mode"
+                    value={form.contentMode}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        contentMode: event.target.value as SubscriptionFeedContentMode,
+                      }))
+                    }
+                  >
+                    <option value="feed_content">
+                      {t("settings.subscriptions.contentModeFeed")}
+                    </option>
+                    <option value="full_article">
+                      {t("settings.subscriptions.contentModeFull")}
+                    </option>
+                  </select>
+                </label>
+              </div>
+            </>
+          )}
+
           <div className="watch-fields-grid">
-            <label className="settings-field">
-              <span>{t("settings.subscriptions.nameLabel")}</span>
-              <input
-                type="text"
-                required
-                data-testid="sub-form-name"
-                placeholder={t("settings.subscriptions.namePlaceholder")}
-                value={form.name}
-                onChange={(event) =>
-                  setForm((prev) => ({ ...prev, name: event.target.value }))
-                }
-              />
-            </label>
-
-            <label className="settings-field">
-              <span>{t("settings.subscriptions.kindLabel")}</span>
-              <select
-                data-testid="sub-form-kind"
-                disabled={form.editingId !== null}
-                value={form.kind}
-                onChange={(event) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    kind: event.target.value as SubscriptionKind,
-                  }))
-                }
-              >
-                <option value="rss_atom">
-                  {t("settings.subscriptions.kind.rss_atom")}
-                </option>
-                <option value="json_feed">
-                  {t("settings.subscriptions.kind.json_feed")}
-                </option>
-              </select>
-            </label>
-
-            <label className="settings-field">
-              <span>{t("settings.subscriptions.contentModeLabel")}</span>
-              <select
-                data-testid="sub-form-content-mode"
-                value={form.contentMode}
-                onChange={(event) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    contentMode: event.target.value as SubscriptionFeedContentMode,
-                  }))
-                }
-              >
-                <option value="feed_content">
-                  {t("settings.subscriptions.contentModeFeed")}
-                </option>
-                <option value="full_article">
-                  {t("settings.subscriptions.contentModeFull")}
-                </option>
-              </select>
-            </label>
 
             <label className="settings-field">
               <span>{t("settings.subscriptions.autoPipelineLabel")}</span>
@@ -1079,20 +1536,126 @@ export function SubscriptionsSettingsSection({
             <span>{t("settings.subscriptions.allowPrivateLabel")}</span>
           </label>
 
-          <label className="watch-check-row">
-            <input
-              type="checkbox"
-              data-testid="sub-form-follow-updates"
-              checked={form.followItemUpdates}
-              onChange={(event) =>
-                setForm((prev) => ({
-                  ...prev,
-                  followItemUpdates: event.target.checked,
-                }))
-              }
-            />
-            <span>{t("settings.subscriptions.followUpdatesLabel")}</span>
-          </label>
+          {form.kind === "email_imap" ? (
+            <>
+              <label className="watch-check-row">
+                <input
+                  type="checkbox"
+                  data-testid="sub-email-send-id"
+                  checked={form.sendImapId}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      sendImapId: event.target.checked,
+                    }))
+                  }
+                />
+                <span>{t("settings.subscriptions.emailSendIdLabel")}</span>
+              </label>
+              <label className="watch-check-row">
+                <input
+                  type="checkbox"
+                  data-testid="sub-email-skip-auto"
+                  checked={form.skipAutoSubmitted}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      skipAutoSubmitted: event.target.checked,
+                    }))
+                  }
+                />
+                <span>
+                  {t("settings.subscriptions.emailSkipAutoSubmittedLabel")}
+                </span>
+              </label>
+              <label className="watch-check-row">
+                <input
+                  type="checkbox"
+                  data-testid="sub-email-require-list-unsub"
+                  checked={form.requireListUnsubscribe}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      requireListUnsubscribe: event.target.checked,
+                    }))
+                  }
+                />
+                <span>
+                  {t("settings.subscriptions.emailRequireListUnsubscribeLabel")}
+                </span>
+              </label>
+              {form.attachmentPolicy === "save_documents" ? (
+                <label className="watch-check-row">
+                  <input
+                    type="checkbox"
+                    data-testid="sub-email-save-inline"
+                    checked={form.saveInlineImages}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        saveInlineImages: event.target.checked,
+                      }))
+                    }
+                  />
+                  <span>
+                    {t("settings.subscriptions.emailSaveInlineImagesLabel")}
+                  </span>
+                </label>
+              ) : null}
+            </>
+          ) : (
+            <label className="watch-check-row">
+              <input
+                type="checkbox"
+                data-testid="sub-form-follow-updates"
+                checked={form.followItemUpdates}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    followItemUpdates: event.target.checked,
+                  }))
+                }
+              />
+              <span>{t("settings.subscriptions.followUpdatesLabel")}</span>
+            </label>
+          )}
+
+          {form.kind === "email_imap" ? (
+            <div className="watch-fields-grid">
+              <label className="settings-field">
+                <span>
+                  {t("settings.subscriptions.emailAllowedSendersLabel")}
+                </span>
+                <input
+                  type="text"
+                  data-testid="sub-email-allowed-senders"
+                  value={form.allowedSendersText}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      allowedSendersText: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+              <label className="settings-field">
+                <span>
+                  {t("settings.subscriptions.emailBlockedSendersLabel")}
+                </span>
+                <input
+                  type="text"
+                  data-testid="sub-email-blocked-senders"
+                  value={form.blockedSendersText}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      blockedSendersText: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+            </div>
+          ) : null}
 
           <div className="watch-fields-grid">
             <label className="settings-field">
@@ -1149,90 +1712,92 @@ export function SubscriptionsSettingsSection({
             </label>
           </div>
 
-          <div className="watch-fields-grid">
-            <label className="settings-field">
-              <span>{t("settings.subscriptions.authKindLabel")}</span>
-              <select
-                value={form.authKind}
-                onChange={(event) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    authKind: event.target.value as AuthDraftKind,
-                  }))
-                }
-              >
-                <option value="none">
-                  {t("settings.subscriptions.authNone")}
-                </option>
-                <option value="http_bearer">
-                  {t("settings.subscriptions.authBearer")}
-                </option>
-                <option value="http_basic">
-                  {t("settings.subscriptions.authBasic")}
-                </option>
-              </select>
-            </label>
+          {form.kind !== "email_imap" ? (
+            <div className="watch-fields-grid">
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.authKindLabel")}</span>
+                <select
+                  value={form.authKind}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      authKind: event.target.value as AuthDraftKind,
+                    }))
+                  }
+                >
+                  <option value="none">
+                    {t("settings.subscriptions.authNone")}
+                  </option>
+                  <option value="http_bearer">
+                    {t("settings.subscriptions.authBearer")}
+                  </option>
+                  <option value="http_basic">
+                    {t("settings.subscriptions.authBasic")}
+                  </option>
+                </select>
+              </label>
 
-            {form.authKind === "http_bearer" ? (
-              <>
-                <label className="settings-field">
-                  <span>{t("settings.subscriptions.authHeaderNameLabel")}</span>
-                  <input
-                    type="text"
-                    placeholder="Authorization"
-                    value={form.headerName}
-                    onChange={(event) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        headerName: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>{t("settings.subscriptions.authTokenLabel")}</span>
-                  <input
-                    type="password"
-                    value={form.token}
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, token: event.target.value }))
-                    }
-                  />
-                </label>
-              </>
-            ) : null}
+              {form.authKind === "http_bearer" ? (
+                <>
+                  <label className="settings-field">
+                    <span>{t("settings.subscriptions.authHeaderNameLabel")}</span>
+                    <input
+                      type="text"
+                      placeholder="Authorization"
+                      value={form.headerName}
+                      onChange={(event) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          headerName: event.target.value,
+                        }))
+                      }
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span>{t("settings.subscriptions.authTokenLabel")}</span>
+                    <input
+                      type="password"
+                      value={form.token}
+                      onChange={(event) =>
+                        setForm((prev) => ({ ...prev, token: event.target.value }))
+                      }
+                    />
+                  </label>
+                </>
+              ) : null}
 
-            {form.authKind === "http_basic" ? (
-              <>
-                <label className="settings-field">
-                  <span>{t("settings.subscriptions.authUsernameLabel")}</span>
-                  <input
-                    type="text"
-                    value={form.username}
-                    onChange={(event) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        username: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>{t("settings.subscriptions.authPasswordLabel")}</span>
-                  <input
-                    type="password"
-                    value={form.password}
-                    onChange={(event) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        password: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-              </>
-            ) : null}
-          </div>
+              {form.authKind === "http_basic" ? (
+                <>
+                  <label className="settings-field">
+                    <span>{t("settings.subscriptions.authUsernameLabel")}</span>
+                    <input
+                      type="text"
+                      value={form.username}
+                      onChange={(event) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          username: event.target.value,
+                        }))
+                      }
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span>{t("settings.subscriptions.authPasswordLabel")}</span>
+                    <input
+                      type="password"
+                      value={form.password}
+                      onChange={(event) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          password: event.target.value,
+                        }))
+                      }
+                    />
+                  </label>
+                </>
+              ) : null}
+            </div>
+          ) : null}
 
           {form.editingId ? (
             <label className="watch-check-row">
@@ -1252,11 +1817,18 @@ export function SubscriptionsSettingsSection({
 
           {testResult ? (
             <div className="web-tools-test-result" data-testid="sub-test-result">
-              {t("settings.subscriptions.testSuccess", {
-                title: testResult.resolvedTitle ?? form.url,
-                count: testResult.sampleCount,
-                ms: testResult.latencyMs,
-              })}
+              {testResult.resolvedKind === "email_imap"
+                ? t("settings.subscriptions.emailTestSuccess", {
+                    title: testResult.resolvedTitle ?? form.host,
+                    mailboxes: testResult.mailboxes.length,
+                    count: testResult.sampleCount,
+                    ms: testResult.latencyMs,
+                  })
+                : t("settings.subscriptions.testSuccess", {
+                    title: testResult.resolvedTitle ?? form.url,
+                    count: testResult.sampleCount,
+                    ms: testResult.latencyMs,
+                  })}
             </div>
           ) : null}
 
@@ -1265,7 +1837,12 @@ export function SubscriptionsSettingsSection({
               type="button"
               className="ghost-button"
               data-testid="sub-test-conn-btn"
-              disabled={testing || !form.url.trim()}
+              disabled={
+                testing ||
+                (form.kind === "email_imap"
+                  ? !form.host.trim()
+                  : !form.url.trim())
+              }
               onClick={() => void handleTestConnection()}
             >
               {testing
@@ -1338,7 +1915,15 @@ export function SubscriptionsSettingsSection({
                     </div>
                   </div>
 
-                  <p className="sub-item-url">{sub.config.url}</p>
+                  <p className="sub-item-url">
+                    {sub.kind === "email_imap" && sub.emailConfig
+                      ? t("settings.subscriptions.emailCardEndpoint", {
+                          host: sub.emailConfig.host,
+                          port: sub.emailConfig.port,
+                          mailboxes: sub.emailConfig.mailboxes.join(", "),
+                        })
+                      : (sub.config?.url ?? "")}
+                  </p>
 
                   <div className="sub-item-meta">
                     <span>

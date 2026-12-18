@@ -525,19 +525,17 @@ pub trait SubscriptionConnector: Send + Sync {
   - 电源切换单测（Battery 降频 / EcoSaver 停定时 / Resume 延后同步）；
   - 全仓 `scripts/check.*`、前端 `typecheck` / Vitest / `check:i18n` 与真实 WebView2 验收。
 
-### Phase 2：邮件只读订阅（IMAP + 应用密码，无 OAuth2）
-- **第三方依赖评估**：引入**零 OpenSSL**、纯 Rust（基于 `rustls` + `ring`）的轻量 IMAP 客户端与 MIME 解析库（实施前须审查维护活跃度、传递依赖体积及与 workspace `rustls 0.23` 版本复用一致性）。
-- **改动范围**：
-  - `inflow-domain`：启用 `ItemType::Email`；
-  - `inflow-subscriptions`：新增 `EmailImapConnector`（邮箱预设、`EXAMINE` 只读、按 mailbox 独立 `UIDVALIDITY`/`lastUid`、`BODY.PEEK[]`、RFC 2047/2231/`encoding_rs`、HTML 邮件剥离脚本/追踪像素、附件白名单保存与关联、`Auto-Submitted` 过滤）；
-  - `desktop/src`：添加向导增加「邮件（IMAP）」Tab（预设选择 + 应用密码输入 + 文件夹列表读取 + 过滤与附件选项）；详情页支持 `primaryType === "email"` 邮件头与附件渲染；
-  - `inflow-cli`：补充 `add-email`（安全密码输入）；同步文档。
-- **关键验收**：
-  - 本地模拟 IMAP 测试桩集成测试：
-    - 证明同步过程**仅发 `EXAMINE` 与 `BODY.PEEK[]`**，服务器未读邮件仍保持未读状态；
-    - **多文件夹独立游标验证**：同订阅同时勾选具有完全不同 UID 区间与不同 `UIDVALIDITY` 的多个邮箱（如 `INBOX` `UID 10000..10005` + `Newsletters` `UID 1..5`）及跨超过 `2 × max_items_per_sync` 积压时零漏收、不互串游标，且单文件夹仅推进到本轮已处理最大 UID；
-    - `UIDVALIDITY` 变更依靠 `Message-ID` 去重零重复；HTML 邮件不触发任何外链图片请求；默认落库 `Normal + CloudAllowed` 且切换 `Private` 后强制拒绝 `CloudAllowed`；
-  - 真实主流邮箱（如 QQ/163/Gmail App Password）人工冒烟验证。
+### Phase 2：邮件只读订阅（IMAP + 应用密码，无 OAuth2，已实现）
+- **零新增外部依赖**：未引入新第三方 crate，仅在工作区内部暴露已锁定的 `rustls` / `ring` / `rustls-pki-types` / `rustls-native-certs` / `webpki-root-certs` / `encoding_rs` / `base64` / `scraper` / `chrono` 实现纯 Rust IMAP4rev1 客户端与 MIME 解析；零 OpenSSL。
+- **已交付范围**：
+  - `inflow-domain` & `inflow-parsing`：启用 `ItemType::Email`（`"email"`）与确定性分类 `CATEGORY_EMAIL`（`"邮件"`）；
+  - `inflow-subscriptions`：新增纯 Rust `ImapSession`（Modified UTF-7 文件夹编解码、`EXAMINE` 只读打开、`BODY.PEEK[]`、`ID`）与 `EmailImapConnector`（7 大邮箱预设 `qq`/`exmail`/`163`/`126`/`icloud`/`gmail`/`fastmail`、按 mailbox 独立 `UIDVALIDITY`/`lastUid` 游标与积压分页、RFC 2047/2231/`encoding_rs`、HTML  stripped 远程/`cid:`/`data:` 图片与追踪像素、`Auto-Submitted` 过滤、发件人白黑名单、`List-Unsubscribe` 与白名单附件解析）；
+  - `inflow-storage` & `inflow-core`：新增 `RustlsImapTransport`（IMAPS、`STARTTLS` 无缓冲行读取升级、仅回环地址+私网开关放行的明文测试通道，强制 DNS 解析与固定及保留/元数据地址拦截）、邮件连接探测与邮箱列表返回、`EmailImap` 事务入库、对象库附件落盘（独立生命周期清理，不污染 `item_links` 与 `ingestedCount`）、`LibraryItem.emailMeta`；
+  - `desktop/src`：`FormatContentViewer` + `LibraryPage` 新增结构化邮件信封头、禁外链 Markdown 正文与可跳转附件清单，搜索栏筛选加入「邮件」，设置页「订阅中心」新增「新闻与 Feed / 邮件（IMAP）」双页签向导与行内授权码指引；
+  - `inflow-cli`：新增 `inflow subscription add-email`（仅 `--password-env` / `--password-stdin`，禁止明文 `--password`）及 MCP `info_subscriptions_list` 邮件脱敏测试。
+- **已验证集成测试**：
+  - `inflow-subscriptions::tests::email`（6 项）与 `inflow-core::tests::subscriptions`（13 项，含本地 Mock IMAP 服务）：覆盖 `EXAMINE`/`BODY.PEEK[]` 只读校验、多文件夹异构 UID 区间与超过两轮上限的积压分批、`UIDVALIDITY` 变更依靠 `Message-ID` 去重、跨订阅去重、附件保存与独占邮件联动清除、`Auto-Submitted` 跳过、私网/元地址/非回环明文拒绝；
+  - 真机主流公共邮箱（QQ/163/Gmail App Password）人工冒烟验证待上线前按需补跑。
 
 ### Phase 3：OAuth2 现代邮箱 + 智能订阅简报
 - 仅在用户明确需要无需应用密码登录个人 Gmail / Outlook 时启动：实现桌面端浏览器 OAuth2 PKCE 回环流与 `XOAUTH2` 令牌自动刷新，并叠加按订阅/分组生成引用溯源的「每日/每周简报」能力。

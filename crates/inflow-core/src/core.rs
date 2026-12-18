@@ -384,6 +384,8 @@ pub struct IwCore {
     webpage_transport: Arc<dyn crate::webpage::WebpageTransport>,
     /// Replaceable HTTP(S) transport for external subscriptions.
     subscription_transport: Arc<dyn inflow_subscriptions::SubscriptionHttpTransport>,
+    /// Replaceable TCP/TLS transport for read-only IMAP email subscriptions.
+    imap_transport: Arc<dyn inflow_subscriptions::ImapTransport>,
     /// Injectable OS power monitor shared by watch & subscription schedulers.
     power_monitor: Arc<dyn PowerMonitor>,
     /// Power-aware periodic subscription poller. Declared **before** `worker`.
@@ -475,6 +477,7 @@ impl IwCore {
             library_mutated_hook: Arc::new(Mutex::new(None)),
             webpage_transport: Arc::new(crate::webpage::ReqwestWebpageTransport::new()),
             subscription_transport: Arc::new(crate::webpage::ReqwestSubscriptionTransport::new()),
+            imap_transport: Arc::new(crate::subscriptions::RustlsImapTransport::new()),
             power_monitor: Arc::new(SystemPowerMonitor::new()),
             subscription_service: Mutex::new(None),
             watcher: Mutex::new(None),
@@ -659,6 +662,16 @@ impl IwCore {
         self
     }
 
+    /// Override the subscription IMAP transport (used by loopback integration tests).
+    #[must_use]
+    pub fn with_imap_transport(
+        mut self,
+        transport: Arc<dyn inflow_subscriptions::ImapTransport>,
+    ) -> Self {
+        self.imap_transport = transport;
+        self
+    }
+
     /// Override the OS power monitor shared by background schedulers (for tests).
     #[must_use]
     pub fn with_power_monitor(mut self, monitor: Arc<dyn PowerMonitor>) -> Self {
@@ -695,6 +708,10 @@ impl IwCore {
         &self,
     ) -> &Arc<dyn inflow_subscriptions::SubscriptionHttpTransport> {
         &self.subscription_transport
+    }
+
+    pub(crate) fn imap_transport(&self) -> &Arc<dyn inflow_subscriptions::ImapTransport> {
+        &self.imap_transport
     }
 
     pub(crate) fn power_monitor(&self) -> &Arc<dyn PowerMonitor> {
@@ -2612,6 +2629,7 @@ impl IwCore {
                 let item = detail.item();
                 let is_inline_note = item.primary_type() != ItemType::Folder
                     && item.primary_type() != ItemType::Webpage
+                    && item.primary_type() != ItemType::Email
                     && detail
                         .sources()
                         .iter()
@@ -3402,7 +3420,7 @@ fn guess_mime_type(file_name: &str) -> Option<&'static str> {
 }
 
 /// Infer the semantic item type from the MIME type, mirroring the legacy helper.
-fn infer_item_type(mime_type: &str) -> ItemType {
+pub(crate) fn infer_item_type(mime_type: &str) -> ItemType {
     if mime_type.starts_with("image/") {
         return ItemType::Image;
     }
@@ -3563,11 +3581,32 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         folder_summary: None,
         watch_status: None,
         linked_webpages: None,
+        email_meta: extract_email_item_meta(detail),
         created_at: item.created_at(),
         updated_at: item.updated_at(),
         revision: item.current_revision(),
         deleted_at: item.deleted_at(),
     }
+}
+
+fn extract_email_item_meta(detail: &ItemDetail) -> Option<crate::dto::EmailItemMetaDto> {
+    if detail.item().primary_type() != ItemType::Email {
+        return None;
+    }
+    let source = detail.sources().first()?;
+    let email_val = source.metadata().get("email")?;
+    let mut parsed: crate::dto::EmailItemMetaDto =
+        serde_json::from_value(email_val.clone()).ok()?;
+    if parsed.subscription_name.is_none() {
+        parsed.subscription_name = source
+            .metadata()
+            .get("subscriptionName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    Some(parsed)
 }
 
 /// The Python `get`/`info_get` item field shape.

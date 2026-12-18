@@ -143,6 +143,10 @@ pub enum SubscriptionCredential {
         username: String,
         password: String,
     },
+    ImapPassword {
+        username: String,
+        password: String,
+    },
 }
 
 impl fmt::Debug for SubscriptionCredential {
@@ -155,6 +159,11 @@ impl fmt::Debug for SubscriptionCredential {
                 .finish(),
             Self::HttpBasic { .. } => f
                 .debug_struct("HttpBasic")
+                .field("username", &"[redacted]")
+                .field("password", &"[redacted]")
+                .finish(),
+            Self::ImapPassword { .. } => f
+                .debug_struct("ImapPassword")
                 .field("username", &"[redacted]")
                 .field("password", &"[redacted]")
                 .finish(),
@@ -176,6 +185,43 @@ impl SubscriptionCredential {
                 "corrupt subscription credential",
             )
         })
+    }
+
+    /// Validate that the credential matches `kind` and contains well-formed secret material.
+    pub fn validate_for_kind(&self, kind: SubscriptionKind) -> Result<()> {
+        match (kind, self) {
+            (SubscriptionKind::EmailImap, Self::ImapPassword { username, password }) => {
+                if username.trim().is_empty()
+                    || contains_crlf(username)
+                    || password.is_empty()
+                    || contains_crlf(password)
+                {
+                    return Err(IwError::validation(
+                        "credential",
+                        "IMAP username and app password must be non-empty without control characters",
+                    ));
+                }
+                Ok(())
+            }
+            (SubscriptionKind::EmailImap, _) => Err(IwError::validation(
+                "credential",
+                "email_imap subscriptions require imap_password credentials",
+            )),
+            (
+                SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed | SubscriptionKind::WebPage,
+                Self::ImapPassword { .. },
+            ) => Err(IwError::validation(
+                "credential",
+                "feed subscriptions require http_bearer or http_basic credentials",
+            )),
+            (
+                SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed | SubscriptionKind::WebPage,
+                Self::HttpBearer { .. } | Self::HttpBasic { .. },
+            ) => {
+                let _ = self.to_http_header()?;
+                Ok(())
+            }
+        }
     }
 
     /// Build the `(header_name, header_value)` pair sent on HTTP requests.
@@ -223,6 +269,10 @@ impl SubscriptionCredential {
                 let encoded = base64_encode(format!("{username}:{password}").as_bytes());
                 Ok(("Authorization".to_owned(), format!("Basic {encoded}")))
             }
+            Self::ImapPassword { .. } => Err(IwError::validation(
+                "credential",
+                "IMAP password credential cannot be converted into an HTTP Authorization header",
+            )),
         }
     }
 }
@@ -298,8 +348,49 @@ impl SyncCursor {
     }
 
     #[must_use]
+    pub fn as_email(&self) -> crate::email::EmailCursor {
+        serde_json::from_value(self.state_json.clone()).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn from_email(email: &crate::email::EmailCursor) -> Self {
+        Self {
+            state_json: serde_json::to_value(email).unwrap_or_else(|_| serde_json::json!({})),
+        }
+    }
+
+    #[must_use]
     pub fn to_json_string(&self) -> String {
         serde_json::to_string(&self.state_json).unwrap_or_else(|_| "{}".to_owned())
+    }
+}
+
+/// Safe email attachment extracted by an email connector for optional document storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedAttachment {
+    pub filename: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub content_id: Option<String>,
+    pub is_inline: bool,
+}
+
+/// Execution-context sizing passed to [`SubscriptionConnector::fetch_incremental`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncFetchOptions {
+    pub is_initial_sync: bool,
+    pub batch_limit: u32,
+    /// Optional byte cap across raw + retained batch payloads (defaults to connector ceiling).
+    pub max_batch_bytes: Option<usize>,
+}
+
+impl Default for SyncFetchOptions {
+    fn default() -> Self {
+        Self {
+            is_initial_sync: false,
+            batch_limit: limits::MAX_SUBSCRIPTION_ITEMS_PER_SYNC,
+            max_batch_bytes: None,
+        }
     }
 }
 
@@ -317,6 +408,7 @@ pub struct FetchedEntry {
     pub item_type: ItemType,
     pub needs_full_fetch: bool,
     pub metadata: JsonMap,
+    pub attachments: Vec<FetchedAttachment>,
 }
 
 /// Short entry preview surfaced when discovering candidate feeds from a website URL.
@@ -354,6 +446,7 @@ pub enum FetchBatchOutcome {
         entries: Vec<FetchedEntry>,
         candidate_cursor: SyncCursor,
         permanent_redirect_url: Option<String>,
+        has_more: bool,
     },
     NotModified,
     Gone,
@@ -365,7 +458,7 @@ pub enum FetchBatchOutcome {
     },
 }
 
-/// Common connector contract implemented per external protocol (`FeedConnector`, future IMAP/WebPage).
+/// Common connector contract implemented per external protocol (`FeedConnector`, `EmailImapConnector`, future `WebPage`).
 pub trait SubscriptionConnector: Send + Sync {
     fn kind(&self) -> SubscriptionKind;
 
@@ -380,5 +473,6 @@ pub trait SubscriptionConnector: Send + Sync {
         config_json: &Value,
         cursor: &SyncCursor,
         credential: Option<&SubscriptionCredential>,
+        options: &SyncFetchOptions,
     ) -> Result<FetchBatchOutcome>;
 }

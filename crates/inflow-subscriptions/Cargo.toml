@@ -6,6 +6,7 @@ description = "inflow external feed and email subscription connectors, sanitizat
 
 [dependencies]
 inflow-domain = { path = "../inflow-domain" }
+base64.workspace = true
 chrono.workspace = true
 encoding_rs.workspace = true
 quick-xml.workspace = true

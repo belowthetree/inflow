@@ -125,10 +125,11 @@ export const zhCatalog = {
   "catalog.source.subscription_feed": "RSS 订阅",
   "catalog.source.subscription_email": "邮件订阅",
 
-  // ---- Canonical built-in categories (9) ----
+  // ---- Canonical built-in categories (10) ----
   "catalog.category.note": "笔记",
   "catalog.category.document": "文档",
   "catalog.category.webpage": "网页",
+  "catalog.category.email": "邮件",
   "catalog.category.image": "图片",
   "catalog.category.media": "音视频",
   "catalog.category.file": "文件",

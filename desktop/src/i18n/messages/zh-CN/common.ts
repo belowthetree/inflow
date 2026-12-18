@@ -19,6 +19,7 @@ export const zhCommon = {
   "type.note": "笔记",
   "type.document": "文档",
   "type.webpage": "网页",
+  "type.email": "邮件",
   "type.image": "图片",
   "type.audio": "音频",
   "type.video": "视频",

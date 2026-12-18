@@ -13,13 +13,52 @@ use crate::url::resolve_relative_url;
 
 const SKIP_TAGS: &[&str] = &[
     "script", "style", "noscript", "template", "svg", "iframe", "object", "embed", "canvas",
-    "form", "button", "input", "select", "textarea", "dialog",
+    "form", "button", "input", "select", "textarea", "dialog", "head",
 ];
+
+/// Controls sanitization strictness between web/feed HTML and untrusted email HTML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkdownSanitizeOptions {
+    /// When `false` (email bodies), image tags NEVER emit Markdown `![alt](url)` syntax
+    /// so WebView cannot trigger remote tracking-pixel or `cid:` requests.
+    pub allow_remote_images: bool,
+}
+
+impl Default for MarkdownSanitizeOptions {
+    fn default() -> Self {
+        Self {
+            allow_remote_images: true,
+        }
+    }
+}
 
 /// Convert raw or fragment HTML (or plain text if no markup is present) into
 /// clean, bounded Markdown safe for local indexing and WebView rendering.
 #[must_use]
 pub fn html_to_safe_markdown(raw: &str, base_url: Option<&str>) -> String {
+    html_to_safe_markdown_with_options(raw, base_url, MarkdownSanitizeOptions::default())
+}
+
+/// Convert raw email HTML into clean, bounded Markdown while stripping ALL remote,
+/// `cid:`, and `data:` image URLs so WebView never triggers tracking requests.
+#[must_use]
+pub fn html_to_safe_email_markdown(raw: &str) -> String {
+    html_to_safe_markdown_with_options(
+        raw,
+        None,
+        MarkdownSanitizeOptions {
+            allow_remote_images: false,
+        },
+    )
+}
+
+/// Convert raw or fragment HTML into bounded Markdown under explicit sanitizer options.
+#[must_use]
+pub fn html_to_safe_markdown_with_options(
+    raw: &str,
+    base_url: Option<&str>,
+    options: MarkdownSanitizeOptions,
+) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -27,6 +66,7 @@ pub fn html_to_safe_markdown(raw: &str, base_url: Option<&str>) -> String {
     let fragment = Html::parse_fragment(trimmed);
     let mut renderer = MarkdownRenderer {
         base_url,
+        options,
         out: String::new(),
     };
     renderer.render_children(fragment.root_element(), 0);
@@ -46,6 +86,7 @@ pub fn clean_plain_text(raw: &str) -> String {
 
 struct MarkdownRenderer<'a> {
     base_url: Option<&'a str>,
+    options: MarkdownSanitizeOptions,
     out: String,
 }
 
@@ -111,6 +152,7 @@ impl<'a> MarkdownRenderer<'a> {
             "blockquote" => {
                 let mut sub = MarkdownRenderer {
                     base_url: self.base_url,
+                    options: self.options,
                     out: String::new(),
                 };
                 sub.render_children(elem, list_depth);
@@ -163,6 +205,7 @@ impl<'a> MarkdownRenderer<'a> {
                             let indent = "  ".repeat(list_depth);
                             let mut sub = MarkdownRenderer {
                                 base_url: self.base_url,
+                                options: self.options,
                                 out: String::new(),
                             };
                             sub.render_children(li, list_depth + 1);
@@ -214,16 +257,25 @@ impl<'a> MarkdownRenderer<'a> {
                 if is_tracking_pixel(elem) {
                     return;
                 }
+                let alt = elem
+                    .value()
+                    .attr("alt")
+                    .map(|a| collapse_inline_whitespace(a).trim().replace(['[', ']'], ""))
+                    .unwrap_or_default();
+                if !self.options.allow_remote_images {
+                    if !alt.is_empty() {
+                        if !self.out.is_empty() && !self.out.ends_with([' ', '\n']) {
+                            self.out.push(' ');
+                        }
+                        self.out.push_str(&format!("[Image: {alt}]"));
+                    }
+                    return;
+                }
                 let src = elem
                     .value()
                     .attr("src")
                     .and_then(|raw| resolve_href(self.base_url, raw));
                 if let Some(url) = src {
-                    let alt = elem
-                        .value()
-                        .attr("alt")
-                        .map(|a| collapse_inline_whitespace(a).trim().replace(['[', ']'], ""))
-                        .unwrap_or_default();
                     self.ensure_newline();
                     self.out.push_str(&format!("![{alt}]({url})"));
                     self.ensure_newline();
@@ -245,6 +297,7 @@ impl<'a> MarkdownRenderer<'a> {
     fn collect_inline(&self, elem: ElementRef<'_>) -> String {
         let mut sub = MarkdownRenderer {
             base_url: self.base_url,
+            options: self.options,
             out: String::new(),
         };
         sub.render_children(elem, 0);

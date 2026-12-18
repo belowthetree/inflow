@@ -9,12 +9,12 @@ use chrono::Utc;
 use inflow_domain::enums::{SubscriptionKind, SubscriptionRunTrigger, SubscriptionStatus};
 use inflow_domain::limits;
 use inflow_domain::validate::{normalize_category, utc_now};
-use inflow_domain::{IwError, Result};
+use inflow_domain::{ErrorCode, IwError, Result};
 use inflow_storage::subscriptions as sub_store;
 use inflow_subscriptions::{
     discover_feeds as discover_feeds_with, normalize_canonical_url, parse_opml, render_opml,
-    FeedConnector, FeedContentMode, FeedSubscriptionConfig, FetchNetworkPolicy, OpmlExportEntry,
-    SubscriptionConnector, SubscriptionCredential,
+    EmailImapConfig, EmailImapConnector, FeedConnector, FeedContentMode, FeedSubscriptionConfig,
+    FetchNetworkPolicy, OpmlExportEntry, SubscriptionConnector, SubscriptionCredential,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -24,9 +24,10 @@ use crate::dto::{
     CreateSubscriptionInput, DeleteSubscriptionInput, DeleteSubscriptionResult, DiscoverFeedsInput,
     DiscoveredEntryPreviewDto, DiscoveredFeedDto, ExportOpmlResult, ImportOpmlInput,
     ImportOpmlResult, ListSubscriptionRunsInput, SubscriptionCredentialInput, SubscriptionDto,
-    SubscriptionFeedConfigDto, SubscriptionRunDto, SubscriptionRuntimeStatus, SubscriptionSettings,
-    SubscriptionSyncResult, SyncAllSubscriptionsResult, TestSubscriptionInput,
-    TestSubscriptionResult, UpdateSubscriptionInput,
+    SubscriptionEmailConfigDto, SubscriptionFeedConfigDto, SubscriptionRunDto,
+    SubscriptionRuntimeStatus, SubscriptionSettings, SubscriptionSyncResult,
+    SyncAllSubscriptionsResult, TestSubscriptionInput, TestSubscriptionResult,
+    UpdateSubscriptionInput,
 };
 
 use super::ingest::sync_subscription_once;
@@ -119,7 +120,7 @@ impl IwCore {
         } else {
             FetchNetworkPolicy::PublicOnly
         };
-        let cred = convert_credential(input.credential)?;
+        let cred = convert_credential(SubscriptionKind::RssAtom, input.credential)?;
         let discovered = discover_feeds_with(
             self.subscription_transport().as_ref(),
             &input.url,
@@ -146,21 +147,38 @@ impl IwCore {
             .collect())
     }
 
-    /// Probe connectivity, feed validity, and optional authentication credentials without persisting.
+    /// Probe connectivity, feed/mailbox validity, and authentication credentials without persisting.
     pub fn test_subscription_connection(
         &self,
         input: TestSubscriptionInput,
     ) -> Result<TestSubscriptionResult> {
         ensure_supported_kind(input.kind)?;
-        let mut domain_cfg: FeedSubscriptionConfig = input.config.into();
-        domain_cfg.validate()?;
-        let cfg_val = serde_json::to_value(&domain_cfg)
-            .map_err(|e| IwError::validation("config", format!("invalid feed config: {e}")))?;
-        let cred = convert_credential(input.credential)?;
+        let (_, cfg_val) =
+            validate_and_serialize_config(input.kind, input.config, input.email_config)?;
+        let cred = convert_credential(input.kind, input.credential)?;
+        if input.kind == SubscriptionKind::EmailImap && cred.is_none() {
+            return Err(IwError::validation(
+                "credential",
+                "IMAP username and app password are required to test email connection",
+            ));
+        }
         let started = Instant::now();
-        let connector =
-            FeedConnector::with_kind(Arc::clone(self.subscription_transport()), input.kind);
-        let probe = connector.test_connection(&cfg_val, cred.as_ref())?;
+        let probe = match input.kind {
+            SubscriptionKind::EmailImap => {
+                let connector = EmailImapConnector::new(Arc::clone(self.imap_transport()));
+                connector.test_connection(&cfg_val, cred.as_ref())?
+            }
+            SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {
+                let connector =
+                    FeedConnector::with_kind(Arc::clone(self.subscription_transport()), input.kind);
+                connector.test_connection(&cfg_val, cred.as_ref())?
+            }
+            SubscriptionKind::WebPage => {
+                return Err(IwError::unsupported_operation(
+                    "subscription kind 'web_page' is scheduled for a later phase",
+                ));
+            }
+        };
         let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         Ok(TestSubscriptionResult {
             ok: probe.ok,
@@ -177,17 +195,21 @@ impl IwCore {
     pub fn create_subscription(&self, input: CreateSubscriptionInput) -> Result<SubscriptionDto> {
         ensure_supported_kind(input.kind)?;
         let name = normalize_subscription_name(&input.name)?;
-        let mut domain_cfg: FeedSubscriptionConfig = input.config.into();
-        domain_cfg.validate()?;
-        let config_json = serde_json::to_string(&domain_cfg)
-            .map_err(|e| IwError::validation("config", format!("invalid feed config: {e}")))?;
+        let (config_json, _) =
+            validate_and_serialize_config(input.kind, input.config, input.email_config)?;
 
-        let cred = convert_credential(input.credential)?;
+        let cred = convert_credential(input.kind, input.credential)?;
+        if input.kind == SubscriptionKind::EmailImap && cred.is_none() {
+            return Err(IwError::validation(
+                "credential",
+                "IMAP username and app password are required for email subscriptions",
+            ));
+        }
         let settings = load_subscription_settings(self.db())?;
         let poll_interval_sec = validate_poll_interval(
             input
                 .poll_interval_sec
-                .unwrap_or(settings.default_poll_interval_sec),
+                .unwrap_or_else(|| settings.default_poll_interval_for(input.kind)),
         )?;
         let max_items_per_sync = validate_max_items(
             input
@@ -264,15 +286,39 @@ impl IwCore {
             .snapshot(|conn| sub_store::get_subscription(conn, &input.id))?
             .ok_or_else(|| IwError::subscription_not_found(&input.id))?;
 
+        let old_email_cfg = if rec.kind == SubscriptionKind::EmailImap {
+            serde_json::from_str::<Value>(&rec.config_json)
+                .ok()
+                .and_then(|val| EmailImapConfig::from_value(&val).ok())
+        } else {
+            None
+        };
+        let old_imap_username = if rec.kind == SubscriptionKind::EmailImap {
+            self.secrets()
+                .read_subscription_secret(&rec.id)?
+                .and_then(|raw| SubscriptionCredential::from_secret_json(&raw).ok())
+                .and_then(|cred| match cred {
+                    SubscriptionCredential::ImapPassword { username, .. } => {
+                        Some(username.trim().to_owned())
+                    }
+                    _ => None,
+                })
+        } else {
+            None
+        };
+
         let now = utc_now();
         if let Some(ref name) = input.name {
             rec.name = normalize_subscription_name(name)?;
         }
-        if let Some(cfg_dto) = input.config {
-            let mut domain_cfg: FeedSubscriptionConfig = cfg_dto.into();
-            domain_cfg.validate()?;
-            rec.config_json = serde_json::to_string(&domain_cfg)
-                .map_err(|e| IwError::validation("config", format!("invalid feed config: {e}")))?;
+        let mut new_email_cfg: Option<EmailImapConfig> = None;
+        if input.config.is_some() || input.email_config.is_some() {
+            let (config_json, config_val) =
+                validate_and_serialize_config(rec.kind, input.config, input.email_config)?;
+            rec.config_json = config_json;
+            if rec.kind == SubscriptionKind::EmailImap {
+                new_email_cfg = Some(EmailImapConfig::from_value(&config_val)?);
+            }
         }
         if let Some(poll) = input.poll_interval_sec {
             rec.poll_interval_sec = validate_poll_interval(poll)?;
@@ -309,7 +355,7 @@ impl IwCore {
             rec.auto_pipeline_mode = mode;
         }
 
-        let new_cred = convert_credential(input.credential)?;
+        let new_cred = convert_credential(rec.kind, input.credential)?;
         if input.clear_credential == Some(true) {
             self.secrets().clear_subscription_secret(&rec.id)?;
         } else if let Some(ref c) = new_cred {
@@ -318,14 +364,46 @@ impl IwCore {
                 .write_subscription_secret(&rec.id, &secret_json)?;
         }
 
-        let reactivating = input.enabled == Some(true) || new_cred.is_some();
+        let server_changed = old_email_cfg
+            .as_ref()
+            .zip(new_email_cfg.as_ref())
+            .is_some_and(|(old, new)| old.host != new.host || old.port != new.port);
+        let account_changed = match (old_imap_username.as_deref(), new_cred.as_ref()) {
+            (
+                Some(old_u),
+                Some(SubscriptionCredential::ImapPassword {
+                    username: new_u, ..
+                }),
+            ) => !old_u.eq_ignore_ascii_case(new_u.trim()),
+            (None, Some(SubscriptionCredential::ImapPassword { .. })) => true,
+            _ => false,
+        };
+        let reset_email_sync_state =
+            rec.kind == SubscriptionKind::EmailImap && (server_changed || account_changed);
+        if reset_email_sync_state {
+            rec.cursor_json = "{}".to_owned();
+            rec.last_synced_at = None;
+        }
+
+        let reactivating =
+            input.enabled == Some(true) || new_cred.is_some() || reset_email_sync_state;
         if let Some(enabled) = input.enabled {
             rec.enabled = enabled;
             if !enabled {
                 rec.status = SubscriptionStatus::Paused;
             }
         }
-        if rec.enabled && (reactivating || rec.status == SubscriptionStatus::Paused) {
+        if input.clear_credential == Some(true)
+            && new_cred.is_none()
+            && rec.kind == SubscriptionKind::EmailImap
+            && rec.enabled
+        {
+            rec.status = SubscriptionStatus::AuthRequired;
+            rec.last_error_code = Some(ErrorCode::SubscriptionAuthError.as_str().to_owned());
+            rec.last_error_message =
+                Some("IMAP credentials cleared; please re-authenticate".to_owned());
+            rec.next_sync_at = None;
+        } else if rec.enabled && (reactivating || rec.status == SubscriptionStatus::Paused) {
             rec.status = SubscriptionStatus::Active;
             rec.consecutive_failures = 0;
             rec.backoff_until = None;
@@ -360,33 +438,50 @@ impl IwCore {
         input: DeleteSubscriptionInput,
     ) -> Result<DeleteSubscriptionResult> {
         let now = utc_now();
-        let (canonical_id, deleted_exclusive, retained_shared) = self.db().write(|tx| {
-            let Some(sub) = sub_store::get_subscription(tx, &input.id)? else {
-                return Err(IwError::subscription_not_found(&input.id));
-            };
-            let plan = if input.delete_ingested_items {
-                sub_store::plan_subscription_item_deletion(tx, &sub.id)?
-            } else {
-                sub_store::SubscriptionItemDeletionPlan::default()
-            };
+        let (canonical_id, deleted_exclusive, retained_shared, deleted_children) =
+            self.db().write(|tx| {
+                let Some(sub) = sub_store::get_subscription(tx, &input.id)? else {
+                    return Err(IwError::subscription_not_found(&input.id));
+                };
+                let plan = if input.delete_ingested_items {
+                    sub_store::plan_subscription_item_deletion(tx, &sub.id)?
+                } else {
+                    sub_store::SubscriptionItemDeletionPlan::default()
+                };
+                let child_attachment_ids =
+                    if input.delete_ingested_items && sub.kind == SubscriptionKind::EmailImap {
+                        sub_store::find_email_child_attachment_items(
+                            tx,
+                            &plan.deletable_exclusive_item_ids,
+                        )?
+                    } else {
+                        Vec::new()
+                    };
 
-            sub_store::delete_subscription(tx, &sub.id)?;
-            let mut deleted_count = 0u32;
-            for item_id in plan.deletable_exclusive_item_ids {
-                if crate::core::soft_delete_item_in_tx(tx, item_id, now)? {
-                    deleted_count = deleted_count.saturating_add(1);
+                sub_store::delete_subscription(tx, &sub.id)?;
+                let mut deleted_count = 0u32;
+                for item_id in plan.deletable_exclusive_item_ids {
+                    if crate::core::soft_delete_item_in_tx(tx, item_id, now)? {
+                        deleted_count = deleted_count.saturating_add(1);
+                    }
                 }
-            }
-            Ok((
-                sub.id,
-                deleted_count,
-                u32::try_from(plan.retained_shared_count).unwrap_or(u32::MAX),
-            ))
-        })?;
+                let mut deleted_child_count = 0u32;
+                for child_id in child_attachment_ids {
+                    if crate::core::soft_delete_item_in_tx(tx, child_id, now)? {
+                        deleted_child_count = deleted_child_count.saturating_add(1);
+                    }
+                }
+                Ok((
+                    sub.id,
+                    deleted_count,
+                    u32::try_from(plan.retained_shared_count).unwrap_or(u32::MAX),
+                    deleted_child_count,
+                ))
+            })?;
 
         let _ = self.secrets().clear_subscription_secret(&canonical_id);
         self.notify_subscriptions_mutated();
-        if deleted_exclusive > 0 {
+        if deleted_exclusive > 0 || deleted_children > 0 {
             self.refresh_watch_targets();
             self.notify_library_mutated();
         }
@@ -401,9 +496,11 @@ impl IwCore {
     pub fn sync_subscription_now(&self, id: &str) -> Result<SubscriptionSyncResult> {
         let res = sync_subscription_once(
             &self.db_handle(),
+            self.objects(),
             self.chunker(),
             self.secrets(),
             self.subscription_transport(),
+            self.imap_transport(),
             id,
             SubscriptionRunTrigger::Manual,
             Utc::now(),
@@ -623,9 +720,11 @@ impl IwCore {
     pub(crate) fn start_subscription_service(&self) -> Result<SubscriptionService> {
         SubscriptionService::start(
             self.db_handle(),
+            self.objects().clone(),
             *self.chunker(),
             self.secrets_handle(),
             Arc::clone(self.subscription_transport()),
+            Arc::clone(self.imap_transport()),
             self.worker_wakeup().clone(),
             Arc::clone(self.power_monitor()),
             self.library_mutated_hook(),
@@ -635,25 +734,81 @@ impl IwCore {
 
 fn ensure_supported_kind(kind: SubscriptionKind) -> Result<()> {
     match kind {
-        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => Ok(()),
-        SubscriptionKind::EmailImap | SubscriptionKind::WebPage => {
-            Err(IwError::unsupported_operation(format!(
-                "subscription kind '{}' is scheduled for a later phase",
-                kind.as_str()
-            )))
+        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed | SubscriptionKind::EmailImap => {
+            Ok(())
         }
+        SubscriptionKind::WebPage => Err(IwError::unsupported_operation(format!(
+            "subscription kind '{}' is scheduled for a later phase",
+            kind.as_str()
+        ))),
+    }
+}
+
+fn validate_and_serialize_config(
+    kind: SubscriptionKind,
+    feed_cfg: Option<SubscriptionFeedConfigDto>,
+    email_cfg: Option<SubscriptionEmailConfigDto>,
+) -> Result<(String, Value)> {
+    match kind {
+        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {
+            if email_cfg.is_some() {
+                return Err(IwError::validation(
+                    "emailConfig",
+                    "feed subscriptions must use `config` rather than `emailConfig`",
+                ));
+            }
+            let Some(dto) = feed_cfg else {
+                return Err(IwError::validation(
+                    "config",
+                    "feed subscriptions require `config`",
+                ));
+            };
+            let mut domain_cfg: FeedSubscriptionConfig = dto.into();
+            domain_cfg.validate()?;
+            let val = serde_json::to_value(&domain_cfg)
+                .map_err(|e| IwError::validation("config", format!("invalid feed config: {e}")))?;
+            let json_str = serde_json::to_string(&domain_cfg)
+                .map_err(|e| IwError::validation("config", format!("invalid feed config: {e}")))?;
+            Ok((json_str, val))
+        }
+        SubscriptionKind::EmailImap => {
+            if feed_cfg.is_some() {
+                return Err(IwError::validation(
+                    "config",
+                    "email_imap subscriptions must use `emailConfig` rather than `config`",
+                ));
+            }
+            let Some(dto) = email_cfg else {
+                return Err(IwError::validation(
+                    "emailConfig",
+                    "email_imap subscriptions require `emailConfig`",
+                ));
+            };
+            let mut domain_cfg: EmailImapConfig = dto.into();
+            domain_cfg.validate()?;
+            let val = serde_json::to_value(&domain_cfg).map_err(|e| {
+                IwError::validation("emailConfig", format!("invalid email config: {e}"))
+            })?;
+            let json_str = serde_json::to_string(&domain_cfg).map_err(|e| {
+                IwError::validation("emailConfig", format!("invalid email config: {e}"))
+            })?;
+            Ok((json_str, val))
+        }
+        SubscriptionKind::WebPage => Err(IwError::unsupported_operation(
+            "subscription kind 'web_page' is scheduled for a later phase",
+        )),
     }
 }
 
 fn convert_credential(
+    kind: SubscriptionKind,
     input: Option<SubscriptionCredentialInput>,
 ) -> Result<Option<SubscriptionCredential>> {
     let Some(raw) = input else {
         return Ok(None);
     };
     let cred: SubscriptionCredential = raw.into();
-    // Validate HTTP header characters/non-empty secrets before saving or fetching.
-    let _ = cred.to_http_header()?;
+    cred.validate_for_kind(kind)?;
     Ok(Some(cred))
 }
 
@@ -754,14 +909,24 @@ fn record_to_dto(
 ) -> Result<SubscriptionDto> {
     let val: Value = serde_json::from_str(&rec.config_json)
         .map_err(|e| IwError::validation("config", format!("corrupt subscription config: {e}")))?;
-    let cfg = FeedSubscriptionConfig::from_value(&val)?;
+    let (config, email_config) = match rec.kind {
+        SubscriptionKind::EmailImap => {
+            let cfg = EmailImapConfig::from_value(&val)?;
+            (None, Some(SubscriptionEmailConfigDto::from(cfg)))
+        }
+        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed | SubscriptionKind::WebPage => {
+            let cfg = FeedSubscriptionConfig::from_value(&val)?;
+            (Some(SubscriptionFeedConfigDto::from(cfg)), None)
+        }
+    };
     Ok(SubscriptionDto {
         id: rec.id.clone(),
         kind: rec.kind,
         name: rec.name.clone(),
         enabled: rec.enabled,
         status: rec.status,
-        config: SubscriptionFeedConfigDto::from(cfg),
+        config,
+        email_config,
         credential_configured,
         poll_interval_sec: rec.poll_interval_sec,
         security_level: rec.security_level,

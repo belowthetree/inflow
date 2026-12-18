@@ -744,7 +744,7 @@ fn parse_retry_after_header(value: Option<&reqwest::header::HeaderValue>) -> Opt
     None
 }
 
-fn install_crypto_provider() {
+pub(crate) fn install_crypto_provider() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -891,6 +891,69 @@ fn resolve_and_validate_fetch_target(
         }
     }
     Ok(Some((unbracketed, addrs)))
+}
+
+/// Resolve and validate a bare TCP target `(host, port)` (e.g. IMAP server) against
+/// the same SSRF / metadata / DNS-rebinding boundaries used by HTTP fetches.
+pub(crate) fn resolve_and_validate_tcp_target(
+    host: &str,
+    port: u16,
+    policy: FetchNetworkPolicy,
+) -> Result<Vec<SocketAddr>> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err(IwError::security_violation("target host must not be empty"));
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let lowered = unbracketed.trim_end_matches('.').to_ascii_lowercase();
+
+    if is_metadata_hostname(&lowered) {
+        return Err(IwError::security_violation(
+            "connecting to cloud metadata hostnames is blocked",
+        ));
+    }
+
+    if policy == FetchNetworkPolicy::PublicOnly
+        && (lowered == "localhost"
+            || lowered.ends_with(".localhost")
+            || lowered.ends_with(".local")
+            || lowered.ends_with(".internal"))
+    {
+        return Err(IwError::security_violation(
+            "connecting to local or internal hostnames is blocked",
+        ));
+    }
+
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        if !ip_allowed_for_policy(&ip, policy) {
+            return Err(IwError::security_violation(
+                "connecting to blocked link-local, metadata, or private IP addresses is denied",
+            ));
+        }
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+
+    let addrs: Vec<_> = (unbracketed, port)
+        .to_socket_addrs()
+        .map_err(|_| http_transient("network_or_timeout", "failed resolving remote host"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(http_transient(
+            "network_or_timeout",
+            "DNS resolved no addresses for target host",
+        ));
+    }
+    for addr in &addrs {
+        if !ip_allowed_for_policy(&addr.ip(), policy) {
+            return Err(IwError::security_violation(
+                "target host resolved to a blocked IP address",
+            ));
+        }
+    }
+    Ok(addrs)
 }
 
 /// Validate `url` under an explicit [`FetchNetworkPolicy`].

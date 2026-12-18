@@ -12,9 +12,10 @@ use inflow_domain::Result;
 use inflow_jobs::worker::WorkerWakeup;
 use inflow_parsing::TextChunker;
 use inflow_storage::db::Db;
+use inflow_storage::objects::ObjectStore;
 use inflow_storage::secrets::SecretFile;
 use inflow_storage::subscriptions as sub_store;
-use inflow_subscriptions::SubscriptionHttpTransport;
+use inflow_subscriptions::{ImapTransport, SubscriptionHttpTransport};
 
 use crate::core::LibraryMutatedHookSlot;
 use crate::watch::{EcoQosGuard, PowerEvent, PowerListenerHandle, PowerMonitor, PowerState};
@@ -61,9 +62,11 @@ impl SubscriptionService {
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         db: Arc<Db>,
+        objects: ObjectStore,
         chunker: TextChunker,
         secrets: Arc<SecretFile>,
         transport: Arc<dyn SubscriptionHttpTransport>,
+        imap_transport: Arc<dyn ImapTransport>,
         wakeup: WorkerWakeup,
         power_monitor: Arc<dyn PowerMonitor>,
         library_mutated_hook: LibraryMutatedHookSlot,
@@ -141,9 +144,11 @@ impl SubscriptionService {
                     let _eco = EcoQosGuard::enter();
                     run_scheduler_loop(
                         db,
+                        objects,
                         chunker,
                         secrets,
                         transport,
+                        imap_transport,
                         wakeup,
                         library_mutated_hook,
                         sched_shared,
@@ -268,9 +273,11 @@ fn compute_initial_snapshot(
 #[allow(clippy::too_many_arguments)]
 fn run_scheduler_loop(
     db: Arc<Db>,
+    objects: ObjectStore,
     chunker: TextChunker,
     secrets: Arc<SecretFile>,
     transport: Arc<dyn SubscriptionHttpTransport>,
+    imap_transport: Arc<dyn ImapTransport>,
     wakeup: WorkerWakeup,
     library_mutated_hook: LibraryMutatedHookSlot,
     shared: Arc<(Mutex<SharedState>, Condvar)>,
@@ -344,9 +351,11 @@ fn run_scheduler_loop(
         if !due_ids.is_empty() {
             execute_due_batch(
                 &db,
+                &objects,
                 chunker,
                 &secrets,
                 &transport,
+                &imap_transport,
                 &wakeup,
                 &library_mutated_hook,
                 &shared,
@@ -412,9 +421,11 @@ fn collect_due_subscriptions(
 #[allow(clippy::too_many_arguments)]
 fn execute_due_batch(
     db: &Arc<Db>,
+    objects: &ObjectStore,
     chunker: TextChunker,
     secrets: &Arc<SecretFile>,
     transport: &Arc<dyn SubscriptionHttpTransport>,
+    imap_transport: &Arc<dyn ImapTransport>,
     wakeup: &WorkerWakeup,
     library_mutated_hook: &LibraryMutatedHookSlot,
     shared: &Arc<(Mutex<SharedState>, Condvar)>,
@@ -439,8 +450,10 @@ fn execute_due_batch(
     thread::scope(|scope| {
         for _ in 0..concurrency {
             let db_ref = Arc::clone(db);
+            let objects_ref = objects.clone();
             let secrets_ref = Arc::clone(secrets);
             let transport_ref = Arc::clone(transport);
+            let imap_ref = Arc::clone(imap_transport);
             let queue_ref = &queue;
             let sum_ref = &enqueued_sum;
             let ingested_ref = &ingested_sum;
@@ -469,9 +482,11 @@ fn execute_due_batch(
                     };
                     if let Ok(res) = sync_subscription_once(
                         &db_ref,
+                        &objects_ref,
                         &chunker,
                         &secrets_ref,
                         &transport_ref,
+                        &imap_ref,
                         &sub_id,
                         trigger,
                         Utc::now(),

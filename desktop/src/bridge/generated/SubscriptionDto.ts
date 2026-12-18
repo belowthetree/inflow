@@ -2,6 +2,7 @@
 import type { CloudPolicy } from "./CloudPolicy";
 import type { SecurityLevel } from "./SecurityLevel";
 import type { SubscriptionAutoPipelineMode } from "./SubscriptionAutoPipelineMode";
+import type { SubscriptionEmailConfigDto } from "./SubscriptionEmailConfigDto";
 import type { SubscriptionFeedConfigDto } from "./SubscriptionFeedConfigDto";
 import type { SubscriptionKind } from "./SubscriptionKind";
 import type { SubscriptionRunDto } from "./SubscriptionRunDto";
@@ -10,4 +11,4 @@ import type { SubscriptionStatus } from "./SubscriptionStatus";
 /**
  * Safe public subscription DTO (secrets never included).
  */
-export type SubscriptionDto = { id: string, kind: SubscriptionKind, name: string, enabled: boolean, status: SubscriptionStatus, config: SubscriptionFeedConfigDto, credentialConfigured: boolean, pollIntervalSec: number, securityLevel: SecurityLevel, cloudPolicy: CloudPolicy, defaultCategory?: string, defaultTags: Array<string>, autoPipelineMode: SubscriptionAutoPipelineMode, maxItemsPerSync: number, ingestedCount: number, lastSyncedAt?: string, nextSyncAt?: string, consecutiveFailures: number, backoffUntil?: string, lastErrorCode?: string, lastErrorMessage?: string, latestRun?: SubscriptionRunDto, createdAt: string, updatedAt: string, };
+export type SubscriptionDto = { id: string, kind: SubscriptionKind, name: string, enabled: boolean, status: SubscriptionStatus, config?: SubscriptionFeedConfigDto, emailConfig?: SubscriptionEmailConfigDto, credentialConfigured: boolean, pollIntervalSec: number, securityLevel: SecurityLevel, cloudPolicy: CloudPolicy, defaultCategory?: string, defaultTags: Array<string>, autoPipelineMode: SubscriptionAutoPipelineMode, maxItemsPerSync: number, ingestedCount: number, lastSyncedAt?: string, nextSyncAt?: string, consecutiveFailures: number, backoffUntil?: string, lastErrorCode?: string, lastErrorMessage?: string, latestRun?: SubscriptionRunDto, createdAt: string, updatedAt: string, };

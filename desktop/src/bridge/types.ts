@@ -16,6 +16,7 @@
 export * from "./generated";
 
 import { dynamicLabelMap, t } from "../i18n";
+import type { NoParamMessageKey } from "../i18n";
 import whisperCatalogFixture from "../test/fixtures/whisper-catalog.json";
 
 import type {
@@ -28,6 +29,7 @@ import type {
   PowerProfile,
   SecurityLevel,
   StorageMode,
+  SubscriptionImapSecurity,
   SubscriptionSettings,
   WatchAutoPipelineMode,
   WatchPowerMode,
@@ -42,6 +44,7 @@ export const ITEM_TYPE_LABELS: Record<ItemType, string> = dynamicLabelMap({
   note: "type.note",
   document: "type.document",
   webpage: "type.webpage",
+  email: "type.email",
   image: "type.image",
   audio: "type.audio",
   video: "type.video",
@@ -533,6 +536,92 @@ export const DEFAULT_SUBSCRIPTION_SETTINGS: SubscriptionSettings = {
   pauseOnEnergySaver: true,
   maxConcurrentSyncs: 2,
 };
+
+/** 桌面端内置 IMAP 邮箱服务商预设（与后端 `inflow_subscriptions::EMAIL_IMAP_PRESETS` 对齐）。 */
+export interface EmailImapPresetOption {
+  id: string;
+  host: string;
+  port: number;
+  security: SubscriptionImapSecurity;
+  sendImapId: boolean;
+  labelKey: NoParamMessageKey;
+  guideKey: NoParamMessageKey;
+}
+
+export const EMAIL_IMAP_PRESETS: readonly EmailImapPresetOption[] = [
+  {
+    id: "qq",
+    host: "imap.qq.com",
+    port: 993,
+    security: "tls",
+    sendImapId: false,
+    labelKey: "settings.subscriptions.emailPreset.qq",
+    guideKey: "settings.subscriptions.emailGuide.qq",
+  },
+  {
+    id: "exmail",
+    host: "imap.exmail.qq.com",
+    port: 993,
+    security: "tls",
+    sendImapId: false,
+    labelKey: "settings.subscriptions.emailPreset.exmail",
+    guideKey: "settings.subscriptions.emailGuide.exmail",
+  },
+  {
+    id: "163",
+    host: "imap.163.com",
+    port: 993,
+    security: "tls",
+    sendImapId: true,
+    labelKey: "settings.subscriptions.emailPreset.163",
+    guideKey: "settings.subscriptions.emailGuide.163",
+  },
+  {
+    id: "126",
+    host: "imap.126.com",
+    port: 993,
+    security: "tls",
+    sendImapId: true,
+    labelKey: "settings.subscriptions.emailPreset.126",
+    guideKey: "settings.subscriptions.emailGuide.126",
+  },
+  {
+    id: "icloud",
+    host: "imap.mail.me.com",
+    port: 993,
+    security: "tls",
+    sendImapId: false,
+    labelKey: "settings.subscriptions.emailPreset.icloud",
+    guideKey: "settings.subscriptions.emailGuide.icloud",
+  },
+  {
+    id: "gmail",
+    host: "imap.gmail.com",
+    port: 993,
+    security: "tls",
+    sendImapId: false,
+    labelKey: "settings.subscriptions.emailPreset.gmail",
+    guideKey: "settings.subscriptions.emailGuide.gmail",
+  },
+  {
+    id: "fastmail",
+    host: "imap.fastmail.com",
+    port: 993,
+    security: "tls",
+    sendImapId: false,
+    labelKey: "settings.subscriptions.emailPreset.fastmail",
+    guideKey: "settings.subscriptions.emailGuide.fastmail",
+  },
+  {
+    id: "custom",
+    host: "",
+    port: 993,
+    security: "tls",
+    sendImapId: false,
+    labelKey: "settings.subscriptions.emailPreset.custom",
+    guideKey: "settings.subscriptions.emailGuide.custom",
+  },
+];
 
 /** 更新渠道（正式版 / 预发布版）。 */
 export type UpdateChannel = "stable" | "prerelease";

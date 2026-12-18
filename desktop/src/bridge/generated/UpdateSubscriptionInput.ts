@@ -3,9 +3,10 @@ import type { CloudPolicy } from "./CloudPolicy";
 import type { SecurityLevel } from "./SecurityLevel";
 import type { SubscriptionAutoPipelineMode } from "./SubscriptionAutoPipelineMode";
 import type { SubscriptionCredentialInput } from "./SubscriptionCredentialInput";
+import type { SubscriptionEmailConfigDto } from "./SubscriptionEmailConfigDto";
 import type { SubscriptionFeedConfigDto } from "./SubscriptionFeedConfigDto";
 
 /**
  * Partial update accepted by `update_subscription`.
  */
-export type UpdateSubscriptionInput = { id: string, name?: string, enabled?: boolean, config?: SubscriptionFeedConfigDto, credential?: SubscriptionCredentialInput, clearCredential?: boolean, pollIntervalSec?: number, securityLevel?: SecurityLevel, cloudPolicy?: CloudPolicy, defaultCategory?: string, clearDefaultCategory?: boolean, defaultTags?: Array<string>, autoPipelineMode?: SubscriptionAutoPipelineMode, maxItemsPerSync?: number, };
+export type UpdateSubscriptionInput = { id: string, name?: string, enabled?: boolean, config?: SubscriptionFeedConfigDto, emailConfig?: SubscriptionEmailConfigDto, credential?: SubscriptionCredentialInput, clearCredential?: boolean, pollIntervalSec?: number, securityLevel?: SecurityLevel, cloudPolicy?: CloudPolicy, defaultCategory?: string, clearDefaultCategory?: boolean, defaultTags?: Array<string>, autoPipelineMode?: SubscriptionAutoPipelineMode, maxItemsPerSync?: number, };

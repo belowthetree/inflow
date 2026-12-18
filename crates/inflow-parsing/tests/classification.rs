@@ -7,9 +7,9 @@
 
 use inflow_domain::enums::{ItemFormat, ItemType, SourceKind};
 use inflow_parsing::classification::{
-    classify_item, classify_text, CATEGORIES, CATEGORY_DOCUMENT, CATEGORY_FILE, CATEGORY_IMAGE,
-    CATEGORY_MEDIA, CATEGORY_MODEL_3D, CATEGORY_NOTE, CATEGORY_OTHER, CATEGORY_WEBPAGE, MAX_TAGS,
-    MAX_TAG_LENGTH,
+    classify_item, classify_text, CATEGORIES, CATEGORY_DOCUMENT, CATEGORY_EMAIL, CATEGORY_FILE,
+    CATEGORY_FOLDER, CATEGORY_IMAGE, CATEGORY_MEDIA, CATEGORY_MODEL_3D, CATEGORY_NOTE,
+    CATEGORY_OTHER, CATEGORY_WEBPAGE, MAX_TAGS, MAX_TAG_LENGTH,
 };
 
 fn classify(
@@ -269,6 +269,18 @@ fn media_and_web_categories_are_distinct() {
         classify(Some("x"), ItemType::Document, "", None, None, None).category,
         CATEGORY_DOCUMENT
     );
+    assert_eq!(
+        classify(
+            Some("Newsletter"),
+            ItemType::Email,
+            "text/markdown",
+            None,
+            None,
+            Some(SourceKind::Text)
+        )
+        .category,
+        CATEGORY_EMAIL
+    );
 
     // A file captured through the url channel is a web page, like the baseline.
     assert_eq!(
@@ -287,8 +299,10 @@ fn media_and_web_categories_are_distinct() {
         CATEGORY_NOTE,
         CATEGORY_DOCUMENT,
         CATEGORY_WEBPAGE,
+        CATEGORY_EMAIL,
         CATEGORY_IMAGE,
         CATEGORY_MEDIA,
+        CATEGORY_FOLDER,
         CATEGORY_MODEL_3D,
         CATEGORY_FILE,
         CATEGORY_OTHER,

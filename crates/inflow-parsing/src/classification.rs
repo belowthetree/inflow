@@ -20,6 +20,8 @@ pub const CATEGORY_NOTE: &str = "笔记";
 pub const CATEGORY_DOCUMENT: &str = "文档";
 /// Category of a captured web page.
 pub const CATEGORY_WEBPAGE: &str = "网页";
+/// Category of an ingested email message.
+pub const CATEGORY_EMAIL: &str = "邮件";
 /// Category of an image.
 pub const CATEGORY_IMAGE: &str = "图片";
 /// Category of audio and video.
@@ -34,10 +36,11 @@ pub const CATEGORY_MODEL_3D: &str = "3D 模型";
 pub const CATEGORY_OTHER: &str = "其他";
 
 /// Every category this module can produce, in display order.
-pub const CATEGORIES: [&str; 9] = [
+pub const CATEGORIES: [&str; 10] = [
     CATEGORY_NOTE,
     CATEGORY_DOCUMENT,
     CATEGORY_WEBPAGE,
+    CATEGORY_EMAIL,
     CATEGORY_IMAGE,
     CATEGORY_MEDIA,
     CATEGORY_FILE,
@@ -265,6 +268,7 @@ fn category_for(item_type: ItemType, source_kind: Option<SourceKind>) -> &'stati
     }
     match item_type {
         ItemType::Document => CATEGORY_DOCUMENT,
+        ItemType::Email => CATEGORY_EMAIL,
         ItemType::Image => CATEGORY_IMAGE,
         ItemType::Audio | ItemType::Video => CATEGORY_MEDIA,
         ItemType::File => CATEGORY_FILE,

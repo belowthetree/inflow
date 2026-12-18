@@ -208,11 +208,14 @@ pub(super) fn localize_command(mut cmd: Command, locale: Locale) -> Command {
                 .mut_subcommand("use", |s| s.about("切换当前使用的语音模型"))
         })
         .mut_subcommand("subscription", |sub| {
-            sub.about("外部订阅（RSS / Atom / JSON Feed 与 OPML）")
+            sub.about("外部订阅（RSS / Atom / JSON Feed / 邮件 IMAP 与 OPML）")
                 .mut_subcommand("list", |s| s.about("列出已配置的订阅"))
                 .mut_subcommand("discover", |s| s.about("从网页或 Feed URL 自动发现订阅源"))
                 .mut_subcommand("test", |s| s.about("探测 Feed 连通性与认证凭据"))
                 .mut_subcommand("add", |s| s.about("新增 Feed 订阅（别名：add-feed）"))
+                .mut_subcommand("add-email", |s| {
+                    s.about("新增只读邮件（IMAP）订阅（应用专用密码 / 授权码）")
+                })
                 .mut_subcommand("sync", |s| s.about("立即同步单个或全部订阅"))
                 .mut_subcommand("enable", |s| {
                     s.about("启用/恢复订阅自动轮询（别名：resume）")

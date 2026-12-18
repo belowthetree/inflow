@@ -153,4 +153,59 @@ export const enSubscriptions = {
     "Sync finished: {ingested} ingested, {deduped} deduped.",
   "settings.subscriptions.noticeSyncedAll":
     "Synced all subscriptions: {ingested} ingested, {failed} failed.",
+
+  "settings.subscriptions.tabFeed": "Feeds & News",
+  "settings.subscriptions.tabEmail": "Email (IMAP)",
+  "settings.subscriptions.emailPresetLabel": "Email provider preset",
+  "settings.subscriptions.emailPreset.qq": "QQ Mail (imap.qq.com)",
+  "settings.subscriptions.emailPreset.exmail": "Tencent Exmail (imap.exmail.qq.com)",
+  "settings.subscriptions.emailPreset.163": "NetEase 163 Mail (imap.163.com)",
+  "settings.subscriptions.emailPreset.126": "NetEase 126 Mail (imap.126.com)",
+  "settings.subscriptions.emailPreset.icloud": "iCloud Mail (imap.mail.me.com)",
+  "settings.subscriptions.emailPreset.gmail": "Gmail (2FA + App Password)",
+  "settings.subscriptions.emailPreset.fastmail": "Fastmail (imap.fastmail.com)",
+  "settings.subscriptions.emailPreset.custom": "Custom IMAP / Enterprise / Local bridge",
+  "settings.subscriptions.emailGuide.qq":
+    "Open QQ Mail Settings -> Account -> enable IMAP/SMTP, then generate a 16-char authorization code for the password field.",
+  "settings.subscriptions.emailGuide.exmail":
+    "Enable IMAP in Tencent Exmail; if WeChat login protection is active, generate a client-specific app password.",
+  "settings.subscriptions.emailGuide.163":
+    "Enable IMAP in 163 Mail Settings -> POP3/SMTP/IMAP and generate an authorization password (sends read-only IMAP ID automatically).",
+  "settings.subscriptions.emailGuide.126":
+    "Enable IMAP in 126 Mail Settings -> POP3/SMTP/IMAP and generate an authorization password (sends read-only IMAP ID automatically).",
+  "settings.subscriptions.emailGuide.icloud":
+    "Visit account.apple.com -> Sign-In and Security -> generate an App-Specific Password for IMAP.",
+  "settings.subscriptions.emailGuide.gmail":
+    "With Google 2-Step Verification enabled, create a 16-character App Password under Google Account Security.",
+  "settings.subscriptions.emailGuide.fastmail":
+    "Open Fastmail Settings -> Privacy & Security -> Integrations and create a Mail (IMAP) App Password.",
+  "settings.subscriptions.emailGuide.custom":
+    "Enter the IMAP host and port for Dovecot/Postfix, corporate mail, or a loopback mail bridge (strictly read-only EXAMINE/BODY.PEEK).",
+  "settings.subscriptions.emailHostLabel": "IMAP server host",
+  "settings.subscriptions.emailPortLabel": "Port",
+  "settings.subscriptions.emailSecurityLabel": "Transport security",
+  "settings.subscriptions.emailSecurityTls": "Implicit TLS / IMAPS (recommended, 993)",
+  "settings.subscriptions.emailSecurityStartTls": "STARTTLS explicit upgrade (143)",
+  "settings.subscriptions.emailSecurityPlaintextLocal": "Loopback plaintext only (127.0.0.1 bridge/test)",
+  "settings.subscriptions.emailSendIdLabel": "Send read-only IMAP ID after login (required for 163 / 126)",
+  "settings.subscriptions.emailUsernameLabel": "Email address / username",
+  "settings.subscriptions.emailPasswordLabel": "App password / auth code (write-only)",
+  "settings.subscriptions.emailTestNeedsCredsError":
+    "Enter both username and app password before probing the IMAP connection.",
+  "settings.subscriptions.emailHostRequiredError": "Please enter an IMAP server host.",
+  "settings.subscriptions.emailMailboxesHeading": "Mailboxes to sync (select at least one)",
+  "settings.subscriptions.emailMailboxesInputLabel": "Mailboxes (comma-separated)",
+  "settings.subscriptions.emailLookbackLabel": "Initial lookback days (1-365, default 7)",
+  "settings.subscriptions.emailInitialMaxLabel": "Initial max emails (default 30)",
+  "settings.subscriptions.emailSkipAutoSubmittedLabel": "Skip auto-replies, bounces, and bots (Auto-Submitted)",
+  "settings.subscriptions.emailAttachmentPolicyLabel": "Attachment policy",
+  "settings.subscriptions.emailAttachmentIgnore": "Record filename/size manifest only (default)",
+  "settings.subscriptions.emailAttachmentSaveDocuments": "Save safe whitelisted attachments as linked items (<=20 MB)",
+  "settings.subscriptions.emailSaveInlineImagesLabel": "Also save inline image attachments (when saving attachments)",
+  "settings.subscriptions.emailAllowedSendersLabel": "Allowed senders (comma-separated address or @domain)",
+  "settings.subscriptions.emailBlockedSendersLabel": "Blocked senders (comma-separated address or @domain)",
+  "settings.subscriptions.emailRequireListUnsubscribeLabel": "Only ingest emails containing a List-Unsubscribe header",
+  "settings.subscriptions.emailCardEndpoint": "IMAP {host}:{port} · Mailboxes: {mailboxes}",
+  "settings.subscriptions.emailTestSuccess":
+    "Connected: {title} ({mailboxes} folders discovered, {count} recent messages, {ms} ms)",
 } as const satisfies Record<keyof typeof zhSubscriptions, string>;

@@ -1,5 +1,6 @@
 //! Atomic incremental synchronization, L1/L2 deduplication, backlog-safe
-//! cursor commits, HTTP failure/backoff state transitions, and job outbox queuing.
+//! cursor commits, HTTP/IMAP failure/backoff state transitions, managed attachment
+//! capture, and job outbox queuing.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -8,13 +9,14 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use inflow_domain::enums::{
-    ActorKind, ItemFormat, ItemType, JobType, SourceKind, SubscriptionAutoPipelineMode,
-    SubscriptionKind, SubscriptionRunStatus, SubscriptionRunTrigger, SubscriptionStatus,
+    ActorKind, ItemFormat, ItemType, JobType, SourceKind, StorageMode,
+    SubscriptionAutoPipelineMode, SubscriptionKind, SubscriptionRunStatus, SubscriptionRunTrigger,
+    SubscriptionStatus,
 };
-use inflow_domain::ids::{DocumentId, ItemId, RevisionId, SourceId};
+use inflow_domain::ids::{AssetId, DocumentId, ItemId, RevisionId, SourceId};
 use inflow_domain::limits;
-use inflow_domain::models::{Document, Item, JsonMap, Revision, Source};
-use inflow_domain::validate::{normalize_category, normalize_title};
+use inflow_domain::models::{Asset, Document, Item, JsonMap, Revision, Source};
+use inflow_domain::validate::{normalize_category, normalize_mime_type, normalize_title};
 use inflow_domain::{ErrorCode, IwError, Result};
 use inflow_jobs::locks::ProcessLock;
 use inflow_jobs::queue::JobQueue;
@@ -22,6 +24,7 @@ use inflow_parsing::classification::classify_item;
 use inflow_parsing::TextChunker;
 use inflow_storage::db::Db;
 use inflow_storage::index;
+use inflow_storage::objects::ObjectStore;
 use inflow_storage::repositories;
 use inflow_storage::secrets::SecretFile;
 use inflow_storage::subscriptions::{
@@ -29,19 +32,25 @@ use inflow_storage::subscriptions::{
     SubscriptionItemStatus, SubscriptionRecord, SubscriptionRunRecord, SubscriptionSyncStatePatch,
 };
 use inflow_subscriptions::{
-    normalize_external_key, partition_pending_entries_with_updates, url_origin_key, FeedConnector,
-    FeedSubscriptionConfig, FetchBatchOutcome, FetchedEntry, SeenEntryState, SubscriptionConnector,
-    SubscriptionCredential, SubscriptionHttpTransport, SyncCursor,
+    normalize_external_key, partition_pending_entries_with_updates, url_origin_key,
+    EmailImapConfig, EmailImapConnector, FeedConnector, FeedSubscriptionConfig, FetchBatchOutcome,
+    FetchedEntry, ImapTransport, SeenEntryState, SubscriptionConnector, SubscriptionCredential,
+    SubscriptionHttpTransport, SyncCursor, SyncFetchOptions,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::core::{capture_file_patch, infer_item_type};
 use crate::webpage::subscription_full_fetch_key;
 
 pub const SUBSCRIPTION_FEED_PARSER_ID: &str = "builtin.subscription_feed";
 pub const SUBSCRIPTION_FEED_PARSER_VERSION: &str = "1";
 pub const SUBSCRIPTION_FEED_SOURCE_APP: &str = "subscription_feed";
+
+pub const SUBSCRIPTION_EMAIL_PARSER_ID: &str = "builtin.subscription_email";
+pub const SUBSCRIPTION_EMAIL_PARSER_VERSION: &str = "1";
+pub const SUBSCRIPTION_EMAIL_SOURCE_APP: &str = "subscription_email";
 
 const BACKOFF_SCHEDULE_SEC: &[u64] = &[300, 900, 3600, 21_600, 86_400];
 const PARTIAL_FOLLOWUP_SEC: i64 = 60;
@@ -57,6 +66,20 @@ pub struct SyncExecutionResult {
     pub subscription: SubscriptionRecord,
     pub run: SubscriptionRunRecord,
     pub enqueued_jobs: u32,
+}
+
+enum ParsedSyncConfig {
+    Feed(FeedSubscriptionConfig),
+    Email(EmailImapConfig),
+}
+
+struct PreparedAttachment {
+    filename: String,
+    mime_type: String,
+    size_bytes: u64,
+    object_key: String,
+    sha256: String,
+    item_type: ItemType,
 }
 
 fn acquire_subscription_sync_lock(
@@ -96,11 +119,14 @@ fn acquire_subscription_sync_lock(
 }
 
 /// Execute one complete fetch + dedup + ingest cycle for `subscription_id`.
+#[allow(clippy::too_many_arguments)]
 pub fn sync_subscription_once(
     db: &Arc<Db>,
+    objects: &ObjectStore,
     chunker: &TextChunker,
     secrets: &SecretFile,
     transport: &Arc<dyn SubscriptionHttpTransport>,
+    imap_transport: &Arc<dyn ImapTransport>,
     subscription_id: &str,
     trigger: SubscriptionRunTrigger,
     started_at: DateTime<Utc>,
@@ -125,11 +151,14 @@ pub fn sync_subscription_once(
     let config_val: Value = serde_json::from_str(&sub.config_json)
         .map_err(|e| IwError::validation("config", format!("corrupt subscription config: {e}")))?;
 
-    let feed_cfg = match sub.kind {
+    let parsed_cfg = match sub.kind {
         SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {
-            FeedSubscriptionConfig::from_value(&config_val)?
+            ParsedSyncConfig::Feed(FeedSubscriptionConfig::from_value(&config_val)?)
         }
-        SubscriptionKind::EmailImap | SubscriptionKind::WebPage => {
+        SubscriptionKind::EmailImap => {
+            ParsedSyncConfig::Email(EmailImapConfig::from_value(&config_val)?)
+        }
+        SubscriptionKind::WebPage => {
             return Err(IwError::unsupported_operation(format!(
                 "subscription kind '{}' is scheduled for a later phase",
                 sub.kind.as_str()
@@ -164,10 +193,12 @@ pub fn sync_subscription_once(
 
     let exec_result = execute_locked_sync_body(
         db,
+        objects,
         chunker,
         transport,
+        imap_transport,
         &sub,
-        &feed_cfg,
+        &parsed_cfg,
         &config_val,
         credential.as_ref(),
         &run_id,
@@ -208,18 +239,53 @@ pub fn sync_subscription_once(
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn execute_locked_sync_body(
     db: &Db,
+    objects: &ObjectStore,
     chunker: &TextChunker,
     transport: &Arc<dyn SubscriptionHttpTransport>,
+    imap_transport: &Arc<dyn ImapTransport>,
     sub: &SubscriptionRecord,
-    feed_cfg: &FeedSubscriptionConfig,
+    parsed_cfg: &ParsedSyncConfig,
     config_val: &Value,
     credential: Option<&SubscriptionCredential>,
     run_id: &str,
     mono_start: Instant,
 ) -> Result<SyncExecutionResult> {
-    let connector = FeedConnector::with_kind(Arc::clone(transport), sub.kind);
     let cursor = SyncCursor::from_raw_json(&sub.cursor_json);
-    let outcome = connector.fetch_incremental(config_val, &cursor, credential);
+    let is_initial = sub.last_synced_at.is_none();
+
+    let outcome = match parsed_cfg {
+        ParsedSyncConfig::Feed(_) => {
+            let connector = FeedConnector::with_kind(Arc::clone(transport), sub.kind);
+            connector.fetch_incremental(
+                config_val,
+                &cursor,
+                credential,
+                &SyncFetchOptions {
+                    is_initial_sync: is_initial,
+                    batch_limit: sub.max_items_per_sync,
+                    max_batch_bytes: None,
+                },
+            )
+        }
+        ParsedSyncConfig::Email(email_cfg) => {
+            let connector = EmailImapConnector::new(Arc::clone(imap_transport));
+            let batch_limit = if is_initial {
+                email_cfg.initial_max_items
+            } else {
+                sub.max_items_per_sync
+            };
+            connector.fetch_incremental(
+                config_val,
+                &cursor,
+                credential,
+                &SyncFetchOptions {
+                    is_initial_sync: is_initial,
+                    batch_limit,
+                    max_batch_bytes: None,
+                },
+            )
+        }
+    };
 
     match outcome {
         Ok(FetchBatchOutcome::NotModified) => {
@@ -269,16 +335,23 @@ fn execute_locked_sync_body(
             "remote feed returned HTTP 410 Gone",
             None,
         ),
-        Ok(FetchBatchOutcome::AuthFailed { status }) => finish_terminal_failure(
-            db,
-            sub,
-            run_id,
-            mono_start,
-            SubscriptionStatus::AuthRequired,
-            ErrorCode::SubscriptionAuthError.as_str(),
-            &format!("feed authentication failed with HTTP {status}"),
-            None,
-        ),
+        Ok(FetchBatchOutcome::AuthFailed { status }) => {
+            let msg = if sub.kind == SubscriptionKind::EmailImap {
+                "IMAP authentication rejected by mail server".to_owned()
+            } else {
+                format!("feed authentication failed with HTTP {status}")
+            };
+            finish_terminal_failure(
+                db,
+                sub,
+                run_id,
+                mono_start,
+                SubscriptionStatus::AuthRequired,
+                ErrorCode::SubscriptionAuthError.as_str(),
+                &msg,
+                None,
+            )
+        }
         Ok(FetchBatchOutcome::RateLimited { retry_after_sec }) => {
             let wait_sec = retry_after_sec.unwrap_or(600).clamp(60, 86_400);
             finish_retryable_failure(
@@ -299,23 +372,38 @@ fn execute_locked_sync_body(
             entries,
             candidate_cursor,
             permanent_redirect_url,
-        }) => process_entries_batch(
-            db,
-            chunker,
-            sub,
-            feed_cfg,
-            config_val,
-            run_id,
-            mono_start,
-            entries,
-            &candidate_cursor,
-            permanent_redirect_url.as_deref(),
-        ),
+            has_more,
+        }) => match parsed_cfg {
+            ParsedSyncConfig::Feed(feed_cfg) => process_feed_entries_batch(
+                db,
+                chunker,
+                sub,
+                feed_cfg,
+                config_val,
+                run_id,
+                mono_start,
+                entries,
+                &candidate_cursor,
+                permanent_redirect_url.as_deref(),
+            ),
+            ParsedSyncConfig::Email(email_cfg) => process_email_entries_batch(
+                db,
+                objects,
+                chunker,
+                sub,
+                email_cfg,
+                run_id,
+                mono_start,
+                entries,
+                &candidate_cursor,
+                has_more,
+            ),
+        },
     }
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn process_entries_batch(
+fn process_feed_entries_batch(
     db: &Db,
     chunker: &TextChunker,
     sub: &SubscriptionRecord,
@@ -333,8 +421,7 @@ fn process_entries_batch(
         .map(|entry| normalize_external_key(&entry.external_id))
         .collect();
 
-    // Preload seen ledger rows and check L2 active URL hits inside one read snapshot
-    // before entering the atomic write transaction.
+    // Preload seen ledger rows before entering the atomic write transaction.
     let existing_ledger =
         db.snapshot(|conn| sub_store::subscription_items_by_keys(conn, &sub.id, &keys))?;
     let mut seen_states: HashMap<String, SeenEntryState> =
@@ -352,8 +439,6 @@ fn process_entries_batch(
         seen_states.insert(k.clone(), state);
     }
 
-    // Touch last_seen_at for already-known entries appearing in the current feed payload
-    // that are not scheduled for an update in this pass.
     let seen_now = Utc::now();
     let seen_existing_keys: Vec<String> = keys
         .iter()
@@ -378,7 +463,7 @@ fn process_entries_batch(
     let updated_config_json = permanent_redirect_url
         .and_then(|new_url| rebuild_config_with_redirect(config_val, new_url));
 
-    let result = db.write(|tx| {
+    db.write(|tx| {
         let generation = index::active_generation(tx)?;
         if generation < 1 {
             return Err(IwError::internal(
@@ -397,8 +482,6 @@ fn process_entries_batch(
             }
         }
 
-        // Persist overflow from initial window as `skipped_initial` so cold-start
-        // backlog is never imported later.
         for skipped in &partition.skipped_initial {
             let ext_key = normalize_external_key(&skipped.external_id);
             sub_store::upsert_subscription_item(
@@ -422,8 +505,6 @@ fn process_entries_batch(
         let mut deduped_count: u32 = 0;
         let mut filtered_count: u32 = 0;
         let mut enqueued_jobs: u32 = 0;
-        // Track canonical URLs created inside THIS same transaction so two items inside
-        // the same batch sharing one canonical URL reuse the first item rather than cloning.
         let mut batch_url_items: HashMap<String, ItemId> = HashMap::new();
 
         for entry in &partition.to_process {
@@ -434,7 +515,6 @@ fn process_entries_batch(
                 entry.author.as_deref(),
             );
             if let Some(prev) = existing_ledger.get(&ext_key) {
-                // `follow_item_updates`: update owned `Created` item to a new revision.
                 if !passes_filters {
                     filtered_count = filtered_count.saturating_add(1);
                     let mut touched = prev.clone();
@@ -480,7 +560,6 @@ fn process_entries_batch(
                 continue;
             }
 
-            // L2 cross-subscription / prior manual capture deduplication by canonical URL.
             let existing_item_id = if let Some(url) = entry.canonical_url.as_deref() {
                 if let Some(id) = batch_url_items.get(url) {
                     Some(*id)
@@ -517,6 +596,7 @@ fn process_entries_batch(
                 generation,
                 sub,
                 entry,
+                &[],
                 seen_now,
                 &mut enqueued_jobs,
             )?;
@@ -543,8 +623,6 @@ fn process_entries_batch(
 
         let finished_at = Utc::now();
         let duration_ms = elapsed_ms(mono_start);
-        // Critical backlog-drain guarantee: ONLY advance conditional HTTP cursors
-        // (ETag / Last-Modified) once the entire pending backlog is drained (`!has_more`).
         let next_cursor_json = if partition.has_more {
             sub.cursor_json.clone()
         } else {
@@ -601,17 +679,269 @@ fn process_entries_batch(
             run: updated_run,
             enqueued_jobs,
         })
-    })?;
-
-    Ok(result)
+    })
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn process_email_entries_batch(
+    db: &Db,
+    objects: &ObjectStore,
+    chunker: &TextChunker,
+    sub: &SubscriptionRecord,
+    email_cfg: &EmailImapConfig,
+    run_id: &str,
+    mono_start: Instant,
+    entries: Vec<FetchedEntry>,
+    candidate_cursor: &SyncCursor,
+    has_more: bool,
+) -> Result<SyncExecutionResult> {
+    let fetched_count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    let keys: Vec<String> = entries
+        .iter()
+        .map(|entry| normalize_external_key(&entry.external_id))
+        .collect();
+
+    let existing_ledger =
+        db.snapshot(|conn| sub_store::subscription_items_by_keys(conn, &sub.id, &keys))?;
+
+    // Crash-safety invariant (object store before DB): persist any eligible attachments
+    // into ObjectStore before opening the atomic write transaction.
+    let mut prepared_by_key: HashMap<String, Vec<PreparedAttachment>> = HashMap::new();
+    let mut seen_in_batch = HashSet::new();
+    for entry in &entries {
+        let ext_key = normalize_external_key(&entry.external_id);
+        if existing_ledger.contains_key(&ext_key) || !seen_in_batch.insert(ext_key.clone()) {
+            continue;
+        }
+        if !email_entry_passes_filters(email_cfg, entry) || entry.attachments.is_empty() {
+            continue;
+        }
+        let email_uri = format!("email:{ext_key}");
+        let already_active = db
+            .snapshot(|conn| {
+                sub_store::find_active_item_by_source_uri(conn, SourceKind::Text, &email_uri)
+            })?
+            .is_some();
+        if already_active {
+            continue;
+        }
+        let mut prepared = Vec::with_capacity(entry.attachments.len());
+        for att in &entry.attachments {
+            let stored = objects.put_bytes(&att.bytes)?;
+            let mime = normalize_mime_type(Some(&att.mime_type), "application/octet-stream")
+                .unwrap_or_else(|_| "application/octet-stream".to_owned());
+            let item_type = infer_item_type(&mime);
+            prepared.push(PreparedAttachment {
+                filename: att.filename.clone(),
+                mime_type: mime,
+                size_bytes: stored.size_bytes(),
+                object_key: stored.key().to_owned(),
+                sha256: stored.sha256().to_owned(),
+                item_type,
+            });
+        }
+        if !prepared.is_empty() {
+            prepared_by_key.insert(ext_key, prepared);
+        }
+    }
+
+    let seen_now = Utc::now();
+    db.write(|tx| {
+        let generation = index::active_generation(tx)?;
+        if generation < 1 {
+            return Err(IwError::internal(
+                "no ready index generation is available for email ingestion",
+            ));
+        }
+
+        let mut ingested_count: u32 = 0;
+        let mut deduped_count: u32 = 0;
+        let mut filtered_count: u32 = 0;
+        let mut enqueued_jobs: u32 = 0;
+        let mut batch_seen_keys: HashSet<String> = HashSet::new();
+        let mut batch_email_items: HashMap<String, ItemId> = HashMap::new();
+
+        for entry in &entries {
+            let ext_key = normalize_external_key(&entry.external_id);
+            if !batch_seen_keys.insert(ext_key.clone()) {
+                deduped_count = deduped_count.saturating_add(1);
+                continue;
+            }
+            if let Some(prev) = existing_ledger.get(&ext_key) {
+                deduped_count = deduped_count.saturating_add(1);
+                let mut touched = prev.clone();
+                touched.last_seen_at = seen_now;
+                sub_store::upsert_subscription_item(tx, &touched)?;
+                continue;
+            }
+            if !email_entry_passes_filters(email_cfg, entry) {
+                filtered_count = filtered_count.saturating_add(1);
+                sub_store::upsert_subscription_item(
+                    tx,
+                    &SubscriptionItemRecord {
+                        id: Uuid::now_v7().hyphenated().to_string(),
+                        subscription_id: sub.id.clone(),
+                        external_key: ext_key,
+                        content_hash: entry.content_hash.clone(),
+                        item_id: None,
+                        ownership: SubscriptionItemOwnership::LinkedExisting,
+                        published_at: entry.published_at,
+                        first_seen_at: seen_now,
+                        last_seen_at: seen_now,
+                        status: SubscriptionItemStatus::Filtered,
+                    },
+                )?;
+                continue;
+            }
+
+            let email_uri = format!("email:{ext_key}");
+            let existing_item_id = if let Some(id) = batch_email_items.get(&email_uri) {
+                Some(*id)
+            } else {
+                sub_store::find_active_item_by_source_uri(tx, SourceKind::Text, &email_uri)?
+            };
+
+            if let Some(shared_item_id) = existing_item_id {
+                deduped_count = deduped_count.saturating_add(1);
+                sub_store::upsert_subscription_item(
+                    tx,
+                    &SubscriptionItemRecord {
+                        id: Uuid::now_v7().hyphenated().to_string(),
+                        subscription_id: sub.id.clone(),
+                        external_key: ext_key,
+                        content_hash: entry.content_hash.clone(),
+                        item_id: Some(shared_item_id),
+                        ownership: SubscriptionItemOwnership::LinkedExisting,
+                        published_at: entry.published_at,
+                        first_seen_at: seen_now,
+                        last_seen_at: seen_now,
+                        status: SubscriptionItemStatus::Ingested,
+                    },
+                )?;
+                continue;
+            }
+
+            let prepared = prepared_by_key
+                .get(&ext_key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let created_item_id = ingest_new_entry_in_tx(
+                tx,
+                chunker,
+                generation,
+                sub,
+                entry,
+                prepared,
+                seen_now,
+                &mut enqueued_jobs,
+            )?;
+            batch_email_items.insert(email_uri, created_item_id);
+            ingested_count = ingested_count.saturating_add(1);
+            sub_store::upsert_subscription_item(
+                tx,
+                &SubscriptionItemRecord {
+                    id: Uuid::now_v7().hyphenated().to_string(),
+                    subscription_id: sub.id.clone(),
+                    external_key: ext_key,
+                    content_hash: entry.content_hash.clone(),
+                    item_id: Some(created_item_id),
+                    ownership: SubscriptionItemOwnership::Created,
+                    published_at: entry.published_at,
+                    first_seen_at: seen_now,
+                    last_seen_at: seen_now,
+                    status: SubscriptionItemStatus::Ingested,
+                },
+            )?;
+        }
+
+        let finished_at = Utc::now();
+        let duration_ms = elapsed_ms(mono_start);
+        // `EmailImapConnector` only advances per-mailbox `lastUid` to UIDs actually included in
+        // `entries`, so committing `candidate_cursor` atomically preserves forward progress cleanly.
+        let next_cursor_json = candidate_cursor.to_json_string();
+        let next_sync_at = if has_more {
+            Some(finished_at + ChronoDuration::seconds(PARTIAL_FOLLOWUP_SEC))
+        } else {
+            Some(finished_at + ChronoDuration::seconds(i64::from(sub.poll_interval_sec)))
+        };
+        let run_status = if has_more {
+            SubscriptionRunStatus::Partial
+        } else {
+            SubscriptionRunStatus::Succeeded
+        };
+
+        let patch = SubscriptionSyncStatePatch {
+            id: sub.id.clone(),
+            status: SubscriptionStatus::Active,
+            config_json: None,
+            cursor_json: next_cursor_json,
+            last_synced_at: Some(finished_at),
+            next_sync_at,
+            consecutive_failures: 0,
+            backoff_until: None,
+            last_error_code: None,
+            last_error_message: None,
+            updated_at: finished_at,
+        };
+        let finish = FinishSubscriptionRun {
+            id: run_id.to_owned(),
+            status: run_status,
+            fetched_count,
+            ingested_count,
+            deduped_count,
+            filtered_count,
+            error_code: None,
+            error_message: None,
+            finished_at,
+            duration_ms,
+        };
+
+        sub_store::update_subscription_sync_state(tx, &patch)?;
+        sub_store::finish_subscription_run(tx, &finish)?;
+        sub_store::prune_subscription_runs(tx, &sub.id, limits::MAX_SUBSCRIPTION_RUN_HISTORY)?;
+
+        let updated_sub = sub_store::get_subscription(tx, &sub.id)?
+            .ok_or_else(|| IwError::subscription_not_found(&sub.id))?;
+        let updated_run = sub_store::get_subscription_run(tx, run_id)?
+            .ok_or_else(|| IwError::internal("finished subscription run missing"))?;
+
+        Ok(SyncExecutionResult {
+            subscription: updated_sub,
+            run: updated_run,
+            enqueued_jobs,
+        })
+    })
+}
+
+fn email_entry_passes_filters(email_cfg: &EmailImapConfig, entry: &FetchedEntry) -> bool {
+    let email_meta = entry.metadata.get("email");
+    let is_auto_submitted = email_meta
+        .and_then(|v| v.get("isAutoSubmitted"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if email_cfg.skip_auto_submitted && is_auto_submitted {
+        return false;
+    }
+    let has_list_unsubscribe = email_meta
+        .and_then(|v| v.get("hasListUnsubscribe"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    email_cfg.filters.matches_entry_with_meta(
+        &entry.title,
+        &entry.body_markdown,
+        entry.author.as_deref(),
+        has_list_unsubscribe,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn ingest_new_entry_in_tx(
     tx: &inflow_storage::vectors::WriteTransaction<'_>,
     chunker: &TextChunker,
     generation: i64,
     sub: &SubscriptionRecord,
     entry: &FetchedEntry,
+    prepared_attachments: &[PreparedAttachment],
     now: DateTime<Utc>,
     enqueued_jobs: &mut u32,
 ) -> Result<ItemId> {
@@ -623,17 +953,40 @@ fn ingest_new_entry_in_tx(
             .unwrap_or_else(|| "Untitled subscription item".to_owned())
     });
 
-    let primary_type = if entry.canonical_url.is_some() {
+    let is_email = sub.kind == SubscriptionKind::EmailImap || entry.item_type == ItemType::Email;
+    let primary_type = if is_email {
+        ItemType::Email
+    } else if entry.canonical_url.is_some() {
         ItemType::Webpage
     } else {
         ItemType::Note
     };
-    let (source_kind, source_uri) = match entry.canonical_url.as_deref() {
-        Some(url) => (SourceKind::Url, url.to_owned()),
-        None => (
+    let (source_kind, source_uri, source_app, parser_id, parser_version) = if is_email {
+        let ext_key = normalize_external_key(&entry.external_id);
+        (
             SourceKind::Text,
-            format!("subscription:{}:{item_id}", sub.id),
-        ),
+            format!("email:{ext_key}"),
+            SUBSCRIPTION_EMAIL_SOURCE_APP,
+            SUBSCRIPTION_EMAIL_PARSER_ID,
+            SUBSCRIPTION_EMAIL_PARSER_VERSION,
+        )
+    } else {
+        let uri = entry
+            .canonical_url
+            .clone()
+            .unwrap_or_else(|| format!("subscription:{}:{item_id}", sub.id));
+        let kind = if entry.canonical_url.is_some() {
+            SourceKind::Url
+        } else {
+            SourceKind::Text
+        };
+        (
+            kind,
+            uri,
+            SUBSCRIPTION_FEED_SOURCE_APP,
+            SUBSCRIPTION_FEED_PARSER_ID,
+            SUBSCRIPTION_FEED_PARSER_VERSION,
+        )
     };
 
     let classification = classify_item(
@@ -675,13 +1028,27 @@ fn ingest_new_entry_in_tx(
         Value::String(sub.name.clone()),
     );
 
+    repositories::insert_item(tx, &item)?;
+
+    if !prepared_attachments.is_empty() {
+        let saved_ids = ingest_email_child_attachments(
+            tx,
+            sub,
+            item_id,
+            prepared_attachments,
+            now,
+            enqueued_jobs,
+        )?;
+        stamp_saved_attachment_ids(&mut source_meta, &saved_ids);
+    }
+
     let source = Source::from_parts(
         SourceId::new_v7(),
         item_id,
         source_kind,
         &source_uri,
         now,
-        Some(SUBSCRIPTION_FEED_SOURCE_APP),
+        Some(source_app),
         source_meta,
     )?;
 
@@ -692,8 +1059,8 @@ fn ingest_new_entry_in_tx(
         item_id,
         1,
         &doc_text,
-        SUBSCRIPTION_FEED_PARSER_ID,
-        SUBSCRIPTION_FEED_PARSER_VERSION,
+        parser_id,
+        parser_version,
         &doc_hash,
         now,
         entry.canonical_url.as_deref(),
@@ -714,7 +1081,6 @@ fn ingest_new_entry_in_tx(
         now,
     )?;
 
-    repositories::insert_item(tx, &item)?;
     repositories::add_source(tx, &source)?;
     repositories::add_document(tx, &document, item.title())?;
     index::index_document_in_transaction(tx, chunker, &document, generation)?;
@@ -723,6 +1089,137 @@ fn ingest_new_entry_in_tx(
     enqueue_entry_jobs_in_tx(tx, item_id, 1, sub, entry, now, enqueued_jobs)?;
 
     Ok(item_id)
+}
+
+fn ingest_email_child_attachments(
+    tx: &inflow_storage::vectors::WriteTransaction<'_>,
+    sub: &SubscriptionRecord,
+    parent_email_id: ItemId,
+    prepared: &[PreparedAttachment],
+    now: DateTime<Utc>,
+    enqueued_jobs: &mut u32,
+) -> Result<Vec<ItemId>> {
+    let mut saved_ids = Vec::with_capacity(prepared.len());
+    for att in prepared {
+        let child_id = ItemId::new_v7();
+        let child_title =
+            normalize_title(&att.filename).unwrap_or_else(|_| "Email attachment".to_owned());
+        let classification = classify_item(
+            Some(&child_title),
+            att.item_type,
+            &att.mime_type,
+            Some(&att.filename),
+            None,
+            Some(SourceKind::File),
+        );
+        let category = normalize_category(sub.default_category.as_deref())
+            .ok()
+            .flatten()
+            .or_else(|| Some(classification.category.to_owned()));
+        let tags = merge_tags(&sub.default_tags, &JsonMap::new(), &classification.tags);
+
+        let child_item = Item::from_parts(
+            child_id,
+            &child_title,
+            att.item_type,
+            sub.security_level,
+            sub.cloud_policy,
+            1,
+            now,
+            now,
+            None,
+            None,
+            category.as_deref(),
+            &tags,
+            classification.format.map(|f| f.as_str()),
+        )?;
+
+        let mut child_meta = JsonMap::new();
+        child_meta.insert(
+            "parentEmailItemId".to_owned(),
+            Value::String(parent_email_id.to_string()),
+        );
+        child_meta.insert("subscriptionId".to_owned(), Value::String(sub.id.clone()));
+        child_meta.insert(
+            "subscriptionName".to_owned(),
+            Value::String(sub.name.clone()),
+        );
+
+        let child_source = Source::from_parts(
+            SourceId::new_v7(),
+            child_id,
+            SourceKind::File,
+            &format!("email:attachment:{parent_email_id}:{}", att.filename),
+            now,
+            Some(SUBSCRIPTION_EMAIL_SOURCE_APP),
+            child_meta,
+        )?;
+        let asset = Asset::from_parts(
+            AssetId::new_v7(),
+            child_id,
+            StorageMode::Managed,
+            &att.filename,
+            &att.mime_type,
+            att.size_bytes,
+            &att.sha256,
+            now,
+            Some(&att.object_key),
+        )?;
+        let revision = Revision::from_parts(
+            RevisionId::new_v7(),
+            child_id,
+            1,
+            capture_file_patch(
+                StorageMode::Managed,
+                &att.sha256,
+                Some(&att.object_key),
+                &att.filename,
+            ),
+            ActorKind::System,
+            now,
+        )?;
+
+        repositories::insert_item(tx, &child_item)?;
+        repositories::add_source(tx, &child_source)?;
+        repositories::add_asset(tx, &asset)?;
+        repositories::add_revision(tx, &revision)?;
+        JobQueue::enqueue_in(
+            tx,
+            child_id,
+            JobType::ParseDocument,
+            0,
+            limits::DEFAULT_MAX_ATTEMPTS,
+            None,
+            now,
+        )?;
+        *enqueued_jobs = enqueued_jobs.saturating_add(1);
+        saved_ids.push(child_id);
+    }
+    Ok(saved_ids)
+}
+
+fn stamp_saved_attachment_ids(source_meta: &mut JsonMap, saved_ids: &[ItemId]) {
+    let Some(Value::Object(email_obj)) = source_meta.get_mut("email") else {
+        return;
+    };
+    let Some(Value::Array(records)) = email_obj.get_mut("attachments") else {
+        return;
+    };
+    let mut id_iter = saved_ids.iter();
+    for rec in records.iter_mut() {
+        let Some(obj) = rec.as_object_mut() else {
+            continue;
+        };
+        let skipped = obj.get("skippedReason").is_some_and(|v| !v.is_null());
+        if !skipped {
+            if let Some(child_id) = id_iter.next() {
+                obj.insert(
+                    "savedItemId".to_owned(),
+                    Value::String(child_id.to_string()),
+                );
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

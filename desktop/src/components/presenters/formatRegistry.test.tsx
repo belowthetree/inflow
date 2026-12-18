@@ -41,6 +41,18 @@ describe("formatRegistry & SearchResultFeed 多格式展示", () => {
     expect(resolvePresenterKind({ sourceKind: "url" })).toBe("webpage");
     expect(
       resolvePresenterKind({
+        primaryType: "email",
+        format: "markdown",
+      }),
+    ).toBe("email");
+    expect(
+      resolvePresenterKind({
+        hasSecret: true,
+        primaryType: "email",
+      }),
+    ).toBe("secret");
+    expect(
+      resolvePresenterKind({
         primaryType: "webpage",
         sourceKind: "url",
         previewKind: "image",

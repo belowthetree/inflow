@@ -400,6 +400,7 @@
 }
 
 .hit-card-cover.fmt-image .hit-cover-icon,
+.hit-card-cover.fmt-email .hit-cover-icon,
 .hit-card-cover.fmt-markdown .hit-cover-icon,
 .hit-card-cover.fmt-folder .hit-cover-icon,
 .hit-card-cover.fmt-model3d .hit-cover-icon {

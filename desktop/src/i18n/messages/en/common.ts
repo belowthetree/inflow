@@ -21,6 +21,7 @@ export const enCommon = {
   "type.note": "Note",
   "type.document": "Document",
   "type.webpage": "Webpage",
+  "type.email": "Email",
   "type.image": "Image",
   "type.audio": "Audio",
   "type.video": "Video",

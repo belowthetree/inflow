@@ -12,6 +12,7 @@ use inflow_subscriptions::{
     FeedContentMode, FeedCursor, FetchBatchOutcome, FetchNetworkPolicy, FetchedEntry,
     HttpFetchOutcome, HttpFetchRequest, OpmlExportEntry, SeenEntryState, SubscriptionConnector,
     SubscriptionCredential, SubscriptionFilterRules, SubscriptionHttpTransport, SyncCursor,
+    SyncFetchOptions,
 };
 use serde_json::json;
 
@@ -382,6 +383,7 @@ fn partition_pending_entries_with_updates_tracks_content_hash_changes() {
         content_hash: hash.to_owned(),
         needs_full_fetch: false,
         metadata: serde_json::Map::new(),
+        attachments: Vec::new(),
     };
 
     let entries = vec![
@@ -478,7 +480,8 @@ fn connector_handles_status_variants_and_redacts_debug() {
             .fetch_incremental(
                 &json!({ "url": "https://a.example/304" }),
                 &SyncCursor::from_feed(&FeedCursor::default()),
-                None
+                None,
+                &SyncFetchOptions::default()
             )
             .unwrap(),
         FetchBatchOutcome::NotModified
@@ -488,7 +491,8 @@ fn connector_handles_status_variants_and_redacts_debug() {
             .fetch_incremental(
                 &json!({ "url": "https://a.example/410" }),
                 &SyncCursor::default(),
-                None
+                None,
+                &SyncFetchOptions::default()
             )
             .unwrap(),
         FetchBatchOutcome::Gone
@@ -498,7 +502,8 @@ fn connector_handles_status_variants_and_redacts_debug() {
             .fetch_incremental(
                 &json!({ "url": "https://a.example/429" }),
                 &SyncCursor::default(),
-                None
+                None,
+                &SyncFetchOptions::default()
             )
             .unwrap(),
         FetchBatchOutcome::RateLimited {
@@ -510,7 +515,8 @@ fn connector_handles_status_variants_and_redacts_debug() {
             .fetch_incremental(
                 &json!({ "url": "https://a.example/401" }),
                 &SyncCursor::default(),
-                None
+                None,
+                &SyncFetchOptions::default()
             )
             .unwrap(),
         FetchBatchOutcome::AuthFailed { status: 401 }

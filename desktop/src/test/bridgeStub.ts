@@ -1099,6 +1099,7 @@ export function createBridgeStub(
         enabled: input.enabled ?? true,
         status: (input.enabled ?? true) ? "active" : "paused",
         config: input.config,
+        emailConfig: input.emailConfig,
         credentialConfigured: Boolean(input.credential),
         pollIntervalSec: input.pollIntervalSec ?? 1800,
         securityLevel: input.securityLevel ?? "normal",
@@ -1124,7 +1125,7 @@ export function createBridgeStub(
         name: input.name ?? "Stub Feed",
         enabled: input.enabled ?? true,
         status: (input.enabled ?? true) ? "active" : "paused",
-        config: input.config ?? {
+        config: input.emailConfig ? undefined : (input.config ?? {
           url: "https://example.com/rss.xml",
           contentMode: "feed_content",
           allowPrivateNetwork: false,
@@ -1137,7 +1138,8 @@ export function createBridgeStub(
           },
           initialMaxItems: 20,
           followItemUpdates: false,
-        },
+        }),
+        emailConfig: input.emailConfig,
         credentialConfigured: false,
         pollIntervalSec: input.pollIntervalSec ?? 1800,
         securityLevel: input.securityLevel ?? "normal",

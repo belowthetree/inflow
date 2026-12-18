@@ -70,7 +70,7 @@ describe("SubscriptionsSettingsSection", () => {
     const createdId = subs[0].id;
     expect(subs[0].securityLevel).toBe("normal");
     expect(subs[0].cloudPolicy).toBe("cloud_allowed");
-    expect(subs[0].config.followItemUpdates).toBe(true);
+    expect(subs[0].config?.followItemUpdates).toBe(true);
 
     // Sync now -> increases ingestedCount & refreshes library
     await user.click(await screen.findByTestId(`sub-sync-${createdId}`));
@@ -153,5 +153,96 @@ describe("SubscriptionsSettingsSection", () => {
     expect(await screen.findByTestId("sub-runtime-badge")).toHaveTextContent(
       "系统省电模式",
     );
+  });
+
+  it("supports Email (IMAP) tab presets, write-only credentials, mailbox selection, privacy lock, and sync", async () => {
+    const user = userEvent.setup();
+    const mockBridge = new MockDesktopBridge({ seed: false, latencyMs: 0 });
+    const onRefresh = vi.fn();
+    const onLibraryMutated = vi.fn();
+
+    render(
+      <SubscriptionsSettingsSection
+        active
+        bridge={mockBridge}
+        onRefresh={onRefresh}
+        onLibraryMutated={onLibraryMutated}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("sub-runtime-badge");
+    await user.click(screen.getByTestId("sub-add-btn"));
+    await user.click(screen.getByTestId("sub-tab-email"));
+
+    expect(screen.getByTestId("sub-email-preset")).toHaveValue("qq");
+    expect(screen.getByTestId("sub-email-guide")).toHaveTextContent("QQ 邮箱");
+    expect(screen.getByTestId("sub-email-host")).toHaveValue("imap.qq.com");
+
+    // Switching to 163 preset updates host and enables IMAP ID
+    await user.selectOptions(screen.getByTestId("sub-email-preset"), "163");
+    expect(screen.getByTestId("sub-email-host")).toHaveValue("imap.163.com");
+    expect(screen.getByTestId("sub-email-send-id")).toBeChecked();
+
+    const appSecret = "super-secret-imap-auth-code";
+    await user.type(screen.getByTestId("sub-form-name"), "My 163 Digest");
+    await user.type(
+      screen.getByTestId("sub-email-username"),
+      "reader@163.com",
+    );
+    await user.type(screen.getByTestId("sub-email-password"), appSecret);
+
+    // Probe IMAP connection & select discovered Newsletters folder
+    await user.click(screen.getByTestId("sub-test-conn-btn"));
+    expect(await screen.findByTestId("sub-test-result")).toHaveTextContent(
+      "发现 3 个文件夹",
+    );
+    const newslettersBox = await screen.findByTestId(
+      "sub-email-mailbox-Newsletters",
+    );
+    await user.click(newslettersBox);
+    expect(screen.getByTestId("sub-email-mailboxes")).toHaveValue(
+      "INBOX, Newsletters",
+    );
+
+    // Default policy is normal + cloud_allowed; verify private lock also holds
+    expect(screen.getByTestId("sub-form-security")).toHaveValue("normal");
+    expect(screen.getByTestId("sub-form-cloud")).toHaveValue("cloud_allowed");
+    await user.selectOptions(screen.getByTestId("sub-form-security"), "private");
+    expect(screen.getByTestId("sub-form-cloud")).toHaveValue("local_only");
+    expect(screen.getByTestId("sub-form-cloud")).toBeDisabled();
+    await user.selectOptions(screen.getByTestId("sub-form-security"), "normal");
+    await user.selectOptions(
+      screen.getByTestId("sub-form-cloud"),
+      "cloud_allowed",
+    );
+
+    await user.click(screen.getByTestId("sub-form-save"));
+    expect(await screen.findByTestId("sub-notice")).toHaveTextContent(
+      "已创建订阅",
+    );
+
+    // Write-only secret must never be echoed in the rendered subscription list
+    expect(screen.getByTestId("sub-list")).not.toHaveTextContent(appSecret);
+
+    const subs = await mockBridge.listSubscriptions();
+    expect(subs).toHaveLength(1);
+    const emailSub = subs[0];
+    expect(emailSub.kind).toBe("email_imap");
+    expect(emailSub.securityLevel).toBe("normal");
+    expect(emailSub.cloudPolicy).toBe("cloud_allowed");
+    expect(emailSub.credentialConfigured).toBe(true);
+    expect(emailSub.emailConfig?.host).toBe("imap.163.com");
+    expect(emailSub.emailConfig?.sendImapId).toBe(true);
+    expect(emailSub.emailConfig?.mailboxes).toEqual(["INBOX", "Newsletters"]);
+
+    // Manual sync ingests an email item cleanly
+    await user.click(await screen.findByTestId(`sub-sync-${emailSub.id}`));
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-notice")).toHaveTextContent(
+        "新增收入 1 条",
+      );
+      expect(onLibraryMutated).toHaveBeenCalledTimes(1);
+    });
   });
 });
