@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 
 use inflow_domain::enums::{
     ActorKind, CloudPolicy, ItemFormat, JobStatus, JobType, SecurityLevel, SourceKind, StorageMode,
+    SubscriptionAutoPipelineMode,
 };
 use inflow_domain::ids::{AssetId, DocumentId, ItemId, RevisionId, SourceId};
 use inflow_domain::limits;
@@ -50,6 +51,10 @@ use inflow_storage::index;
 use inflow_storage::objects::ObjectStore;
 use inflow_storage::secrets::{validate_api_key, SecretFile};
 use inflow_storage::{repositories, vault};
+use inflow_subscriptions::{
+    url_origin_key, FetchNetworkPolicy, HttpFetchOutcome, HttpFetchRequest,
+    SubscriptionHttpTransport,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -88,6 +93,27 @@ const WEBPAGE_USER_AGENT: &str =
 
 /// Idempotency-key prefix for explicit manual re-fetch jobs triggered via `reanalyze_item`.
 pub const REANALYZE_WEBPAGE_KEY_PREFIX: &str = "fetch_webpage:reanalyze:";
+
+/// Idempotency-key prefix for full-article background upgrades triggered by RSS/Atom/JSON
+/// subscriptions (`fetch_webpage:subscription:<auto_pipeline_mode>:<item_id>:r<revision>`).
+pub const SUBSCRIPTION_FULL_FETCH_KEY_PREFIX: &str = "fetch_webpage:subscription:";
+
+pub(crate) fn subscription_full_fetch_key(
+    item_id: ItemId,
+    revision: u32,
+    mode: SubscriptionAutoPipelineMode,
+) -> String {
+    format!(
+        "{SUBSCRIPTION_FULL_FETCH_KEY_PREFIX}{}:{item_id}:r{revision}",
+        mode.as_str()
+    )
+}
+
+fn parse_subscription_fetch_mode(idempotency_key: &str) -> Option<SubscriptionAutoPipelineMode> {
+    let rest = idempotency_key.strip_prefix(SUBSCRIPTION_FULL_FETCH_KEY_PREFIX)?;
+    let mode_str = rest.split(':').next()?;
+    SubscriptionAutoPipelineMode::parse(mode_str, "auto_pipeline_mode").ok()
+}
 
 /// `app_metadata` key storing DeepSeek Web Tools (`fetch`) settings JSON.
 pub const WEB_TOOLS_SETTINGS_KEY: &str = "web_tools_settings";
@@ -149,7 +175,7 @@ pub trait WebpageTransport: Send + Sync {
 /// Production HTTP(S) transport backed by `reqwest::blocking` with SSRF checks.
 #[derive(Debug, Clone)]
 pub struct ReqwestWebpageTransport {
-    allow_private_ips: bool,
+    policy: FetchNetworkPolicy,
 }
 
 impl Default for ReqwestWebpageTransport {
@@ -163,22 +189,23 @@ impl ReqwestWebpageTransport {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            allow_private_ips: false,
+            policy: FetchNetworkPolicy::PublicOnly,
         }
     }
 
-    /// Loopback/private-network opt-in exclusively for local `TcpListener` integration tests.
+    /// Loopback/private-network opt-in exclusively for local `TcpListener` integration tests
+    /// (still resolves & pins DNS and blocks link-local, metadata, and reserved ranges).
     #[must_use]
     pub fn allowing_private_ips() -> Self {
         Self {
-            allow_private_ips: true,
+            policy: FetchNetworkPolicy::AllowPrivateNoMetadata,
         }
     }
 }
 
 impl WebpageTransport for ReqwestWebpageTransport {
     fn allows_private_ips(&self) -> bool {
-        self.allow_private_ips
+        self.policy == FetchNetworkPolicy::AllowPrivateNoMetadata
     }
 
     fn fetch(
@@ -191,7 +218,7 @@ impl WebpageTransport for ReqwestWebpageTransport {
         install_crypto_provider();
         let mut current_url = url.to_owned();
         for hop in 0..=MAX_REDIRECTS {
-            let pinned = resolve_and_validate_fetch_target(&current_url, self.allow_private_ips)?;
+            let pinned = resolve_and_validate_fetch_target(&current_url, self.policy)?;
             let mut builder = reqwest::blocking::Client::builder()
                 .user_agent(WEBPAGE_USER_AGENT)
                 .connect_timeout(PAGE_CONNECT_TIMEOUT)
@@ -315,8 +342,9 @@ impl WebpageTransport for ReqwestWebpageTransport {
         api_key: &str,
         target_url: &str,
     ) -> Result<DeepSeekFetchedPage> {
-        let endpoint = deepseek_fetch_endpoint(base_url, self.allow_private_ips)?;
-        let pinned_endpoint = resolve_and_validate_fetch_target(&endpoint, self.allow_private_ips)?;
+        let allow_private = self.allows_private_ips();
+        let endpoint = deepseek_fetch_endpoint(base_url, allow_private)?;
+        let pinned_endpoint = resolve_and_validate_fetch_target(&endpoint, self.policy)?;
 
         let normalized_target = normalize_http_url(target_url)?;
         if normalized_target.chars().count() > MAX_DEEPSEEK_URL_CHARS {
@@ -325,7 +353,7 @@ impl WebpageTransport for ReqwestWebpageTransport {
                 format!("target URL must be at most {MAX_DEEPSEEK_URL_CHARS} characters"),
             ));
         }
-        validate_fetch_target(&normalized_target, self.allow_private_ips)?;
+        validate_fetch_target_with_policy(&normalized_target, self.policy)?;
         validate_api_key(api_key)?;
 
         install_crypto_provider();
@@ -489,6 +517,233 @@ impl WebpageTransport for ReqwestWebpageTransport {
     }
 }
 
+/// Production HTTP(S) transport for external subscriptions built atop the unified SSRF layer.
+#[derive(Debug, Clone, Default)]
+pub struct ReqwestSubscriptionTransport;
+
+impl ReqwestSubscriptionTransport {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl SubscriptionHttpTransport for ReqwestSubscriptionTransport {
+    fn fetch(&self, req: HttpFetchRequest) -> Result<HttpFetchOutcome> {
+        install_crypto_provider();
+        let initial_url = normalize_http_url(&req.url)?;
+        let initial_origin = url_origin_key(&initial_url);
+        let mut current_url = initial_url;
+        let mut permanent_chain_open = true;
+        let mut permanent_redirect_url: Option<String> = None;
+
+        for hop in 0..=MAX_REDIRECTS {
+            let pinned = resolve_and_validate_fetch_target(&current_url, req.network_policy)?;
+            let mut builder = reqwest::blocking::Client::builder()
+                .user_agent(WEBPAGE_USER_AGENT)
+                .connect_timeout(PAGE_CONNECT_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none());
+            if let Some((host, addrs)) = pinned.as_ref() {
+                builder = builder.resolve_to_addrs(host, addrs);
+            }
+            let client = builder.build().map_err(|_| {
+                http_transient(
+                    "client",
+                    "cannot initialize HTTP client for subscription fetch",
+                )
+            })?;
+
+            let same_origin = url_origin_key(&current_url) == initial_origin;
+            let mut request_builder = client
+                .get(&current_url)
+                .timeout(req.timeout)
+                .header(reqwest::header::ACCEPT, &req.accept)
+                .header(reqwest::header::ACCEPT_ENCODING, "identity");
+
+            if same_origin {
+                if let Some((ref header_name, ref header_val)) = req.auth_header {
+                    let name = reqwest::header::HeaderName::from_bytes(header_name.as_bytes())
+                        .map_err(|_| {
+                            IwError::validation("credential", "invalid HTTP header name")
+                        })?;
+                    let value =
+                        reqwest::header::HeaderValue::from_str(header_val).map_err(|_| {
+                            IwError::validation("credential", "invalid HTTP header value")
+                        })?;
+                    request_builder = request_builder.header(name, value);
+                }
+                if let Some(ref etag) = req.if_none_match {
+                    request_builder = request_builder.header(reqwest::header::IF_NONE_MATCH, etag);
+                }
+                if let Some(ref last_mod) = req.if_modified_since {
+                    request_builder =
+                        request_builder.header(reqwest::header::IF_MODIFIED_SINCE, last_mod);
+                }
+            }
+
+            let mut response = request_builder
+                .send()
+                .map_err(|error| map_reqwest_error(&error))?;
+
+            let status = response.status();
+            let status_code = status.as_u16();
+            if status_code == 304 {
+                return Ok(HttpFetchOutcome::NotModified);
+            }
+            if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
+                if hop == MAX_REDIRECTS {
+                    return Err(IwError::new(
+                        ErrorCode::ModelHttpError,
+                        "subscription feed redirected too many times",
+                    )
+                    .with_detail("reason", "too_many_redirects")
+                    .with_detail("status", status_code));
+                }
+                let Some(location) = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|val| val.to_str().ok())
+                else {
+                    return Err(IwError::new(
+                        ErrorCode::ModelHttpError,
+                        "subscription redirect omitted Location header",
+                    )
+                    .with_detail("status", status_code));
+                };
+                let next_url = resolve_http_url(&current_url, location).ok_or_else(|| {
+                    IwError::security_violation("subscription redirect target uses an unsafe URL")
+                })?;
+                if matches!(status_code, 301 | 308) {
+                    if permanent_chain_open && url_origin_key(&next_url) == initial_origin {
+                        permanent_redirect_url = Some(next_url.clone());
+                    } else {
+                        // Never auto-persist cross-origin permanent redirects: doing so would
+                        // promote the new origin to the initial origin on the next sync and
+                        // replay stored HTTP credentials to the third-party host.
+                        permanent_chain_open = false;
+                        permanent_redirect_url = None;
+                    }
+                } else {
+                    permanent_chain_open = false;
+                }
+                current_url = next_url;
+                continue;
+            }
+
+            if status_code == 304 {
+                return Ok(HttpFetchOutcome::NotModified);
+            }
+            if status_code == 410 {
+                return Ok(HttpFetchOutcome::Gone);
+            }
+            if matches!(status_code, 401 | 403) {
+                return Ok(HttpFetchOutcome::AuthFailed {
+                    status: status_code,
+                });
+            }
+            if status_code == 429 {
+                let retry_after_sec =
+                    parse_retry_after_header(response.headers().get(reqwest::header::RETRY_AFTER));
+                return Ok(HttpFetchOutcome::RateLimited { retry_after_sec });
+            }
+            if !status.is_success() {
+                return Err(IwError::new(
+                    ErrorCode::ModelHttpError,
+                    format!("subscription feed returned HTTP {status_code}"),
+                )
+                .with_detail("status", status_code));
+            }
+
+            if let Some(len) = response
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|val| val.to_str().ok())
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+            {
+                if len > req.max_bytes as u64 {
+                    return Err(IwError::new(
+                        ErrorCode::InputTooLarge,
+                        "remote feed exceeds maximum allowed bytes",
+                    )
+                    .with_detail("max_input_bytes", req.max_bytes));
+                }
+            }
+
+            let content_type =
+                header_str(response.headers(), reqwest::header::CONTENT_TYPE).unwrap_or_default();
+            let etag = header_str(response.headers(), reqwest::header::ETAG);
+            let last_modified = header_str(response.headers(), reqwest::header::LAST_MODIFIED);
+
+            let mut body = Vec::new();
+            let mut chunk = [0u8; READ_CHUNK_BYTES];
+            loop {
+                let n = response.read(&mut chunk).map_err(|error| {
+                    IwError::new(
+                        ErrorCode::ModelHttpError,
+                        format!("failed reading subscription response: {error}"),
+                    )
+                    .with_detail("reason", "network_or_timeout")
+                })?;
+                if n == 0 {
+                    break;
+                }
+                if body.len().saturating_add(n) > req.max_bytes {
+                    return Err(IwError::new(
+                        ErrorCode::InputTooLarge,
+                        "remote feed exceeds maximum allowed bytes",
+                    )
+                    .with_detail("max_input_bytes", req.max_bytes));
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+
+            let safe_permanent_redirect = permanent_redirect_url
+                .filter(|redirect_url| url_origin_key(redirect_url) == initial_origin);
+            return Ok(HttpFetchOutcome::Ok {
+                final_url: current_url,
+                permanent_redirect_url: safe_permanent_redirect,
+                content_type,
+                etag,
+                last_modified,
+                body,
+            });
+        }
+
+        Err(IwError::new(
+            ErrorCode::ModelHttpError,
+            "subscription feed redirected too many times",
+        )
+        .with_detail("reason", "too_many_redirects"))
+    }
+}
+
+fn header_str(
+    headers: &reqwest::header::HeaderMap,
+    name: reqwest::header::HeaderName,
+) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|val| val.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_retry_after_header(value: Option<&reqwest::header::HeaderValue>) -> Option<u64> {
+    let raw = value?.to_str().ok()?.trim();
+    if let Ok(seconds) = raw.parse::<u64>() {
+        return Some(seconds.clamp(1, 86_400));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(raw) {
+        let delta = dt
+            .with_timezone(&chrono::Utc)
+            .signed_duration_since(utc_now())
+            .num_seconds();
+        return Some(u64::try_from(delta.clamp(1, 86_400)).unwrap_or(60));
+    }
+    None
+}
+
 fn install_crypto_provider() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
@@ -511,7 +766,7 @@ fn map_reqwest_error(_error: &reqwest::Error) -> IwError {
 /// and non-public IP literals without performing DNS resolution).
 fn validate_fetch_target_lexical(
     url: &str,
-    allow_private_ips: bool,
+    policy: FetchNetworkPolicy,
 ) -> Result<(reqwest::Url, String, bool)> {
     let normalized = normalize_http_url(url)?;
     let parsed = reqwest::Url::parse(&normalized)
@@ -538,42 +793,75 @@ fn validate_fetch_target_lexical(
         .unwrap_or(host)
         .to_owned();
 
-    if allow_private_ips {
-        return Ok((parsed, unbracketed, true));
-    }
-
     let lowered = host.trim_end_matches('.').to_ascii_lowercase();
-    if lowered == "localhost"
-        || lowered.ends_with(".localhost")
-        || lowered.ends_with(".local")
-        || lowered.ends_with(".internal")
-    {
+    if is_metadata_hostname(&lowered) {
         return Err(IwError::security_violation(
-            "fetching local or internal hostnames is blocked",
+            "fetching cloud metadata hostnames is blocked",
         ));
     }
 
-    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
-        if !is_public_ip(&ip) {
-            return Err(IwError::security_violation(
-                "fetching loopback, private or link-local IP addresses is blocked",
-            ));
+    match policy {
+        FetchNetworkPolicy::AllowPrivateNoMetadata => {
+            if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+                if !is_allowed_private_no_metadata_ip(&ip) {
+                    return Err(IwError::security_violation(
+                        "fetching link-local, metadata, or reserved IP addresses is blocked",
+                    ));
+                }
+                return Ok((parsed, unbracketed, true));
+            }
+            // NEVER skip DNS resolution or pinning for hostnames in AllowPrivateNoMetadata mode
+            // so DNS rebinding to 169.254.169.254 / link-local / CGNAT cannot slip past.
+            Ok((parsed, unbracketed, false))
         }
-        return Ok((parsed, unbracketed, true));
-    }
+        FetchNetworkPolicy::PublicOnly => {
+            if lowered == "localhost"
+                || lowered.ends_with(".localhost")
+                || lowered.ends_with(".local")
+                || lowered.ends_with(".internal")
+            {
+                return Err(IwError::security_violation(
+                    "fetching local or internal hostnames is blocked",
+                ));
+            }
 
-    Ok((parsed, unbracketed, false))
+            if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+                if !is_public_ip(&ip) {
+                    return Err(IwError::security_violation(
+                        "fetching loopback, private or link-local IP addresses is blocked",
+                    ));
+                }
+                return Ok((parsed, unbracketed, true));
+            }
+
+            Ok((parsed, unbracketed, false))
+        }
+    }
 }
 
-/// Resolve and validate `url` against private/loopback/internal hosts when
-/// `allow_private_ips` is false, returning the pinned `(host, SocketAddr)` pairs
-/// so callers can bind the HTTP client to the validated addresses and close the
-/// DNS rebinding window.
+fn is_metadata_hostname(lowered: &str) -> bool {
+    lowered == "metadata.google.internal"
+        || lowered.ends_with(".metadata.google.internal")
+        || lowered == "metadata.goog"
+        || lowered == "instance-data"
+        || lowered == "metadata.azure.com"
+}
+
+fn ip_allowed_for_policy(ip: &IpAddr, policy: FetchNetworkPolicy) -> bool {
+    match policy {
+        FetchNetworkPolicy::PublicOnly => is_public_ip(ip),
+        FetchNetworkPolicy::AllowPrivateNoMetadata => is_allowed_private_no_metadata_ip(ip),
+    }
+}
+
+/// Resolve and validate `url` against the requested [`FetchNetworkPolicy`],
+/// returning the pinned `(host, SocketAddr)` pairs so callers can bind the HTTP
+/// client to the validated addresses and close the DNS rebinding window.
 fn resolve_and_validate_fetch_target(
     url: &str,
-    allow_private_ips: bool,
+    policy: FetchNetworkPolicy,
 ) -> Result<Option<(String, Vec<SocketAddr>)>> {
-    let (parsed, unbracketed, skip_dns) = validate_fetch_target_lexical(url, allow_private_ips)?;
+    let (parsed, unbracketed, skip_dns) = validate_fetch_target_lexical(url, policy)?;
     if skip_dns {
         return Ok(None);
     }
@@ -590,19 +878,97 @@ fn resolve_and_validate_fetch_target(
         ));
     }
     for addr in &addrs {
-        if !is_public_ip(&addr.ip()) {
-            return Err(IwError::security_violation(
-                "webpage host resolved to a non-public IP address",
-            ));
+        if !ip_allowed_for_policy(&addr.ip(), policy) {
+            let msg = match policy {
+                FetchNetworkPolicy::PublicOnly => {
+                    "webpage host resolved to a non-public IP address"
+                }
+                FetchNetworkPolicy::AllowPrivateNoMetadata => {
+                    "host resolved to a blocked link-local, metadata, or reserved IP address"
+                }
+            };
+            return Err(IwError::security_violation(msg));
         }
     }
     Ok(Some((unbracketed, addrs)))
 }
 
+/// Validate `url` under an explicit [`FetchNetworkPolicy`].
+pub(crate) fn validate_fetch_target_with_policy(
+    url: &str,
+    policy: FetchNetworkPolicy,
+) -> Result<()> {
+    let _ = resolve_and_validate_fetch_target(url, policy)?;
+    Ok(())
+}
+
 /// Validate `url` and reject private/loopback/internal hosts when `allow_private_ips` is false.
 pub(crate) fn validate_fetch_target(url: &str, allow_private_ips: bool) -> Result<()> {
-    let _ = resolve_and_validate_fetch_target(url, allow_private_ips)?;
-    Ok(())
+    let policy = if allow_private_ips {
+        FetchNetworkPolicy::AllowPrivateNoMetadata
+    } else {
+        FetchNetworkPolicy::PublicOnly
+    };
+    validate_fetch_target_with_policy(url, policy)
+}
+
+fn is_allowed_private_no_metadata_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_allowed_private_no_metadata_ipv4(v4),
+        IpAddr::V6(v6) => is_allowed_private_no_metadata_ipv6(v6),
+    }
+}
+
+fn is_allowed_private_no_metadata_ipv4(v4: &Ipv4Addr) -> bool {
+    if v4.is_link_local() || v4.is_broadcast() || v4.is_multicast() || v4.is_unspecified() {
+        return false;
+    }
+    let octets = v4.octets();
+    // 0.0.0.0/8 ("this network")
+    if octets[0] == 0 {
+        return false;
+    }
+    // 100.64.0.0/10 shared CGNAT space (includes Alibaba Cloud metadata 100.100.100.200)
+    if octets[0] == 100 && (octets[1] & 0b1100_0000) == 64 {
+        return false;
+    }
+    // 192.0.0.0/24 IETF protocol assignments
+    if octets[0] == 192 && octets[1] == 0 && octets[2] == 0 {
+        return false;
+    }
+    // 198.18.0.0/15 benchmarking
+    if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
+        return false;
+    }
+    // 240.0.0.0/4 reserved future use
+    if octets[0] >= 240 {
+        return false;
+    }
+    true
+}
+
+fn is_allowed_private_no_metadata_ipv6(v6: &Ipv6Addr) -> bool {
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_allowed_private_no_metadata_ipv4(&mapped);
+    }
+    if v6.is_unspecified() || v6.is_multicast() {
+        return false;
+    }
+    let segs = v6.segments();
+    let seg0 = segs[0];
+    // Link-local fe80::/10
+    if (seg0 & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    // Deprecated site-local fec0::/10
+    if (seg0 & 0xffc0) == 0xfec0 {
+        return false;
+    }
+    // AWS IPv6 Instance Metadata Service fd00:ec2::/32
+    if seg0 == 0xfd00 && segs[1] == 0x0ec2 {
+        return false;
+    }
+    true
 }
 
 fn is_public_ip(ip: &IpAddr) -> bool {
@@ -761,9 +1127,11 @@ impl FetchWebpageHandler {
         };
         let target_url = url_source.uri().to_owned();
 
+        let subscription_mode = parse_subscription_fetch_mode(job.idempotency_key());
         let force_refetch = job
             .idempotency_key()
-            .starts_with(REANALYZE_WEBPAGE_KEY_PREFIX);
+            .starts_with(REANALYZE_WEBPAGE_KEY_PREFIX)
+            || subscription_mode.is_some();
         let has_doc_for_current = documents
             .iter()
             .any(|doc| doc.revision() == item.current_revision());
@@ -788,6 +1156,40 @@ impl FetchWebpageHandler {
             expected_revision
         };
 
+        let prepared = match self.prepare_for_fetch(&item, &target_url) {
+            Ok(prepared) => prepared,
+            Err(failure) => {
+                // Full-article subscription fetches commit revision 1 (feed summary) upfront.
+                // When the full fetch exhausts all attempts (or hits a fatal error), preserve r1
+                // and kick off embedding/pipeline so the entry stays searchable in the library.
+                let is_terminal = !failure.retryable || job.attempts() >= job.max_attempts();
+                if subscription_mode.is_some() && has_doc_for_current && is_terminal {
+                    let _ = self.ensure_derived_jobs_for_mode(
+                        job,
+                        item_id,
+                        expected_revision,
+                        subscription_mode,
+                    );
+                }
+                return Err(failure);
+            }
+        };
+        self.commit(
+            job,
+            &target_url,
+            expected_revision,
+            target_revision,
+            force_refetch,
+            subscription_mode,
+            prepared,
+        )
+    }
+
+    fn prepare_for_fetch(
+        &self,
+        item: &Item,
+        target_url: &str,
+    ) -> std::result::Result<PreparedWebpage, JobFailure> {
         let local_only_hint = match self.locale {
             Locale::ZhCn => "（该条目为仅本地处理，未使用 DeepSeek 联网抓取）",
             Locale::En => " (local-only item; DeepSeek web fetch was not used)",
@@ -837,19 +1239,19 @@ impl FetchWebpageHandler {
             }
         };
 
-        let prepared = match route {
+        match route {
             DeepSeekRoute::Use { base_url, api_key } => {
                 let page = self
                     .transport
-                    .fetch_deepseek(&base_url, &api_key, &target_url)
+                    .fetch_deepseek(&base_url, &api_key, target_url)
                     .map_err(classify_fetch_failure)?;
-                self.prepare_deepseek_payload(&target_url, page)?
+                self.prepare_deepseek_payload(target_url, page)
             }
             DeepSeekRoute::Skip { reason, hint } => {
                 let page_res = self
                     .transport
                     .fetch(
-                        &target_url,
+                        target_url,
                         PAGE_ACCEPT,
                         MAX_HTML_BYTES,
                         PAGE_REQUEST_TIMEOUT,
@@ -858,17 +1260,9 @@ impl FetchWebpageHandler {
                         classify_fetch_failure(annotate_builtin_fetch_error(err, reason, hint))
                     })?;
 
-                self.prepare_webpage_payload(&item, &target_url, page_res)?
+                self.prepare_webpage_payload(item, target_url, page_res)
             }
-        };
-        self.commit(
-            job,
-            &target_url,
-            expected_revision,
-            target_revision,
-            force_refetch,
-            prepared,
-        )
+        }
     }
 
     fn prepare_deepseek_payload(
@@ -1141,8 +1535,10 @@ impl FetchWebpageHandler {
         expected_revision: u32,
         target_revision: u32,
         force_refetch: bool,
+        subscription_mode: Option<SubscriptionAutoPipelineMode>,
         prepared: PreparedWebpage,
     ) -> JobResult {
+        let enqueue_pipeline = subscription_mode != Some(SubscriptionAutoPipelineMode::LocalOnly);
         let item_id = job.item_id().expect("validated item_id");
         let content_hash = hex_digest(&Sha256::digest(prepared.canonical_text.as_bytes()));
         let created_at = utc_now();
@@ -1173,6 +1569,7 @@ impl FetchWebpageHandler {
                         item_id,
                         target_revision,
                         force_refetch,
+                        enqueue_pipeline,
                         created_at,
                     )?;
                     return Ok(CommitOutcome::AlreadyPresent);
@@ -1254,17 +1651,19 @@ impl FetchWebpageHandler {
                         Value::String(content_hash.clone()),
                     );
                     let mut patch = JsonMap::new();
-                    patch.insert(
-                        "operation".to_owned(),
-                        Value::String("reanalyze_fetch_webpage".to_owned()),
-                    );
+                    let (operation, actor) = if subscription_mode.is_some() {
+                        ("subscription_full_fetch", ActorKind::System)
+                    } else {
+                        ("reanalyze_fetch_webpage", ActorKind::User)
+                    };
+                    patch.insert("operation".to_owned(), Value::String(operation.to_owned()));
                     patch.insert("details".to_owned(), Value::Object(details));
                     let rev = Revision::from_parts(
                         RevisionId::new_v7(),
                         item_id,
                         target_revision,
                         patch,
-                        ActorKind::User,
+                        actor,
                         created_at,
                     )?;
                     repositories::add_revision(transaction, &rev)?;
@@ -1324,6 +1723,7 @@ impl FetchWebpageHandler {
                     item_id,
                     target_revision,
                     force_reanalyze_same_rev,
+                    enqueue_pipeline,
                     created_at,
                 )?;
                 Ok(CommitOutcome::Written)
@@ -1345,7 +1745,18 @@ impl FetchWebpageHandler {
     }
 
     fn ensure_derived_jobs(&self, job: &Job, item_id: ItemId, expected_revision: u32) -> JobResult {
+        self.ensure_derived_jobs_for_mode(job, item_id, expected_revision, None)
+    }
+
+    fn ensure_derived_jobs_for_mode(
+        &self,
+        job: &Job,
+        item_id: ItemId,
+        expected_revision: u32,
+        subscription_mode: Option<SubscriptionAutoPipelineMode>,
+    ) -> JobResult {
         let now = utc_now();
+        let enqueue_pipeline = subscription_mode != Some(SubscriptionAutoPipelineMode::LocalOnly);
         let outcome = self
             .db
             .write(|transaction| {
@@ -1366,6 +1777,7 @@ impl FetchWebpageHandler {
                     item_id,
                     expected_revision,
                     false,
+                    enqueue_pipeline,
                     now,
                 )?;
                 Ok(CommitOutcome::AlreadyPresent)
@@ -1458,6 +1870,7 @@ fn enqueue_derived_for_webpage_in(
     item_id: ItemId,
     revision: u32,
     force_unique_keys: bool,
+    enqueue_pipeline: bool,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
     if !force_unique_keys {
@@ -1470,15 +1883,17 @@ fn enqueue_derived_for_webpage_in(
             None,
             now,
         )?;
-        JobQueue::enqueue_in(
-            tx,
-            item_id,
-            JobType::ProcessPipeline,
-            limits::PIPELINE_JOB_PRIORITY,
-            limits::DEFAULT_MAX_ATTEMPTS,
-            None,
-            now,
-        )?;
+        if enqueue_pipeline {
+            JobQueue::enqueue_in(
+                tx,
+                item_id,
+                JobType::ProcessPipeline,
+                limits::PIPELINE_JOB_PRIORITY,
+                limits::DEFAULT_MAX_ATTEMPTS,
+                None,
+                now,
+            )?;
+        }
         return Ok(());
     }
 
@@ -1517,7 +1932,7 @@ fn enqueue_derived_for_webpage_in(
             now,
         )?;
     }
-    if !has_active(JobType::ProcessPipeline)? {
+    if enqueue_pipeline && !has_active(JobType::ProcessPipeline)? {
         let pipeline_key = format!(
             "process_pipeline:reanalyze:{item_id}:r{revision}:{}",
             uuid::Uuid::now_v7()
@@ -1960,7 +2375,12 @@ pub fn normalize_deepseek_base_url(raw: &str, allow_private_ips: bool) -> Result
         ));
     }
     let normalized = parsed.as_str().trim_end_matches('/').to_owned();
-    validate_fetch_target_lexical(&normalized, allow_private_ips)
+    let policy = if allow_private_ips {
+        FetchNetworkPolicy::AllowPrivateNoMetadata
+    } else {
+        FetchNetworkPolicy::PublicOnly
+    };
+    validate_fetch_target_lexical(&normalized, policy)
         .map_err(|err| IwError::validation("deepseek_base_url", err.message().to_owned()))?;
     Ok(normalized)
 }
@@ -2243,5 +2663,23 @@ mod tests {
     fn allowing_private_ips_permits_loopback_for_tests_only() {
         assert!(validate_fetch_target("http://127.0.0.1:8080/page", true).is_ok());
         assert!(validate_fetch_target("http://localhost:3000/page", true).is_ok());
+        assert!(validate_fetch_target("http://192.168.1.10/feed.xml", true).is_ok());
+
+        // AllowPrivateNoMetadata MUST still reject metadata/link-local/CGNAT/reserved ranges.
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://0.0.0.0/feed",
+            "http://[fe80::1]/feed",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ] {
+            let err = validate_fetch_target_with_policy(
+                blocked,
+                FetchNetworkPolicy::AllowPrivateNoMetadata,
+            )
+            .expect_err("must still reject metadata/reserved targets");
+            assert_eq!(err.code(), ErrorCode::SecurityViolation, "{blocked}");
+        }
     }
 }

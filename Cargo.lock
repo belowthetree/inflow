@@ -1542,6 +1542,7 @@ dependencies = [
  "inflow-pipeline",
  "inflow-rag",
  "inflow-storage",
+ "inflow-subscriptions",
  "inflow-testkit",
  "libc",
  "notify",
@@ -1690,6 +1691,22 @@ dependencies = [
  "tempfile",
  "uuid",
  "windows",
+]
+
+[[package]]
+name = "inflow-subscriptions"
+version = "0.1.14"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "inflow-domain",
+ "inflow-testkit",
+ "quick-xml 0.42.0",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
 ]
 
 [[package]]

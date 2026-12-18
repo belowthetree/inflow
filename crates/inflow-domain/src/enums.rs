@@ -196,6 +196,56 @@ info_enum! {
     }
 }
 
+info_enum! {
+    /// Protocol / connector kind for an external subscription source.
+    SubscriptionKind {
+        RssAtom => "rss_atom",
+        JsonFeed => "json_feed",
+        EmailImap => "email_imap",
+        WebPage => "web_page",
+    }
+}
+
+info_enum! {
+    /// Lifecycle and health status of a configured subscription source.
+    SubscriptionStatus {
+        Active => "active",
+        Paused => "paused",
+        Error => "error",
+        AuthRequired => "auth_required",
+        Gone => "gone",
+    }
+}
+
+info_enum! {
+    /// Automatic pipeline policy applied to items ingested from a subscription.
+    SubscriptionAutoPipelineMode {
+        FollowGlobal => "follow_global",
+        LocalOnly => "local_only",
+        Always => "always",
+    }
+}
+
+info_enum! {
+    /// What initiated one recorded subscription synchronization run.
+    SubscriptionRunTrigger {
+        Schedule => "schedule",
+        Manual => "manual",
+        Wake => "wake",
+    }
+}
+
+info_enum! {
+    /// Outcome status of one recorded subscription synchronization run.
+    SubscriptionRunStatus {
+        Running => "running",
+        Succeeded => "succeeded",
+        Partial => "partial",
+        Failed => "failed",
+        SkippedPower => "skipped_power",
+    }
+}
+
 /// Static metadata for one [`JobType`].
 ///
 /// [`JOB_TYPE_SPECS`] is the single source of truth for the subject a job type
@@ -672,6 +722,11 @@ mod tests {
         assert_unique(JobStatus::ALL);
         assert_unique(JobType::ALL);
         assert_unique(JobSubjectType::ALL);
+        assert_unique(SubscriptionKind::ALL);
+        assert_unique(SubscriptionStatus::ALL);
+        assert_unique(SubscriptionAutoPipelineMode::ALL);
+        assert_unique(SubscriptionRunTrigger::ALL);
+        assert_unique(SubscriptionRunStatus::ALL);
     }
 
     #[test]

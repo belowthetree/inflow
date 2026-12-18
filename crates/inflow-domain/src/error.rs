@@ -143,6 +143,9 @@ error_codes! {
     ServiceClosed => "service_closed",
     StorageError => "storage_error",
     StorageUpdateForbidden => "storage_update_forbidden",
+    SubscriptionAuthError => "subscription_auth_error",
+    SubscriptionNotFound => "subscription_not_found",
+    SubscriptionSyncError => "subscription_sync_error",
     TextEncodingError => "text_encoding_error",
     TextTooLarge => "text_too_large",
     ToolError => "tool_error",
@@ -271,6 +274,16 @@ impl IwError {
         .with_detail("run_id", id)
     }
 
+    /// Build a `subscription_not_found` error carrying `details["subscription_id"]`.
+    pub fn subscription_not_found(id: impl fmt::Display) -> Self {
+        let id = id.to_string();
+        Self::new(
+            ErrorCode::SubscriptionNotFound,
+            format!("subscription not found: {id}"),
+        )
+        .with_detail("subscription_id", id)
+    }
+
     /// Build a `secret_not_supported` error.
     ///
     /// `detail` is the call-site explanation (the legacy code base used a
@@ -380,7 +393,7 @@ mod tests {
         }
         assert_eq!(seen.len(), ErrorCode::ALL.len());
         // Keep in sync with crates/inflow-domain/ERROR_CODES.md.
-        assert_eq!(ErrorCode::ALL.len(), 100);
+        assert_eq!(ErrorCode::ALL.len(), 103);
     }
 
     #[test]
@@ -562,6 +575,13 @@ mod tests {
         let run = IwError::agent_run_not_found("run-1");
         assert_eq!(run.code(), ErrorCode::AgentRunNotFound);
         assert_eq!(run.details()["run_id"], "run-1");
+
+        let sub = IwError::subscription_not_found("123e4567-e89b-42d3-a456-426614174000");
+        assert_eq!(sub.code(), ErrorCode::SubscriptionNotFound);
+        assert_eq!(
+            sub.details()["subscription_id"],
+            "123e4567-e89b-42d3-a456-426614174000"
+        );
     }
 
     #[test]

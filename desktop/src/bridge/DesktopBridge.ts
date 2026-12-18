@@ -29,10 +29,15 @@ import type {
   ClearSearchHistoryInput,
   ClearSearchHistoryResult,
   CloudPolicy,
+  CreateSubscriptionInput,
   DeleteItemResult,
   DeleteJobResult,
   DeleteSearchHistoryResult,
+  DeleteSubscriptionInput,
+  DeleteSubscriptionResult,
   DesktopBridgeInfo,
+  DiscoverFeedsInput,
+  DiscoveredFeedDto,
   EmbeddingDownloadCancelResult,
   EmbeddingDownloadProgress,
   EmbeddingModelsStatus,
@@ -42,16 +47,20 @@ import type {
   EmbeddingVectorStatus,
   EntitySearchInput,
   EntitySearchResult,
+  ExportOpmlResult,
   FolderEntryPageDto,
   FolderSnapshotView,
   HybridSearchInput,
   HybridSearchResult,
+  ImportOpmlInput,
+  ImportOpmlResult,
   ItemRelationSummary,
   JobCounts,
   JobDetails,
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  ListSubscriptionRunsInput,
   LocaleSettingsInput,
   LocaleSettingsView,
   MemoryClearBehaviorHistoryInput,
@@ -98,6 +107,14 @@ import type {
   SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
+  SubscriptionDto,
+  SubscriptionRunDto,
+  SubscriptionRuntimeStatus,
+  SubscriptionSettings,
+  SubscriptionSyncResult,
+  SyncAllSubscriptionsResult,
+  TestSubscriptionInput,
+  TestSubscriptionResult,
   TestWebToolsInput,
   TestWebToolsResult,
   UpdateItemInput,
@@ -105,6 +122,7 @@ import type {
   UpdateSettings,
   UpdateSettingsInput,
   UpdateStatus,
+  UpdateSubscriptionInput,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
@@ -575,6 +593,42 @@ export interface DesktopBridge {
   ): Promise<WebToolsSettings>;
   /** 使用草稿或已保存密钥测试 DeepSeek `POST /v1/tools/fetch` 连通性。 */
   testWebTools(input?: TestWebToolsInput): Promise<TestWebToolsResult>;
+  /** 读取外部订阅默认策略与节能调度配置。 */
+  getSubscriptionSettings(): Promise<SubscriptionSettings>;
+  /** 校验、持久化并热生效外部订阅默认策略与节能调度配置。 */
+  updateSubscriptionSettings(
+    settings: SubscriptionSettings,
+  ): Promise<SubscriptionSettings>;
+  /** 读取订阅调度器运行状态与电源暂停信息。 */
+  getSubscriptionRuntimeStatus(): Promise<SubscriptionRuntimeStatus>;
+  /** 列出全部外部订阅、累计收入数与最近一次同步记录。 */
+  listSubscriptions(): Promise<SubscriptionDto[]>;
+  /** 从网站链接自动发现或直接解析候选 RSS/Atom/JSON Feed。 */
+  discoverFeeds(input: DiscoverFeedsInput): Promise<DiscoveredFeedDto[]>;
+  /** 使用表单草稿配置和可选凭据探活外部订阅源。 */
+  testSubscriptionConnection(
+    input: TestSubscriptionInput,
+  ): Promise<TestSubscriptionResult>;
+  /** 新建外部订阅并加密保存可选凭据。 */
+  createSubscription(input: CreateSubscriptionInput): Promise<SubscriptionDto>;
+  /** 更新外部订阅配置、周期、云端策略或凭据。 */
+  updateSubscription(input: UpdateSubscriptionInput): Promise<SubscriptionDto>;
+  /** 删除订阅（可选同步软删除独占条目，共享与手工条目保留）。 */
+  deleteSubscription(
+    input: DeleteSubscriptionInput,
+  ): Promise<DeleteSubscriptionResult>;
+  /** 立即执行一次指定订阅的同步。 */
+  syncSubscriptionNow(id: string): Promise<SubscriptionSyncResult>;
+  /** 立即对全部已启用且处于活跃状态的订阅执行一次同步。 */
+  syncAllSubscriptions(): Promise<SyncAllSubscriptionsResult>;
+  /** 分页读取指定订阅的同步执行历史。 */
+  listSubscriptionRuns(
+    input: ListSubscriptionRunsInput,
+  ): Promise<SubscriptionRunDto[]>;
+  /** 批量导入 OPML 订阅清单（按规范 URL 去重）。 */
+  importOpml(input: ImportOpmlInput): Promise<ImportOpmlResult>;
+  /** 导出当前 Feed 订阅为 OPML 2.0 XML。 */
+  exportOpml(): Promise<ExportOpmlResult>;
   /** 读取本机应用更新偏好（渠道、自动检查、已忽略版本、镜像前缀）。 */
   getUpdateSettings(): Promise<UpdateSettings>;
   /** 校验并保存本机应用更新偏好。 */

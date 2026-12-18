@@ -50,6 +50,9 @@ pub const API_KEY_SECRET_NAME: &str = "llm_api_key";
 /// Secret slot for the optional DeepSeek Web Tools (`fetch`) API key.
 pub const WEB_TOOLS_DEEPSEEK_SECRET_NAME: &str = "web_tools_api_key:deepseek";
 
+/// Prefix of a per-subscription encrypted credential slot (`subscription_secret:<uuid>`).
+pub const SUBSCRIPTION_SECRET_PREFIX: &str = "subscription_secret:";
+
 /// Only version accepted by [`SecretFile`].
 const SECRETS_VERSION: u32 = 1;
 
@@ -70,6 +73,44 @@ pub fn provider_secret_name(provider_id: &str) -> Result<String> {
         ));
     }
     Ok(format!("{PROVIDER_SECRET_PREFIX}{provider_id}"))
+}
+
+/// Return the per-subscription storage name, rejecting non-UUID ids without
+/// echoing the invalid text.
+pub fn subscription_secret_name(subscription_id: &str) -> Result<String> {
+    let parsed = Uuid::parse_str(subscription_id.trim())
+        .map_err(|_| IwError::validation("subscription_id", "subscription_id is invalid"))?;
+    Ok(format!(
+        "{SUBSCRIPTION_SECRET_PREFIX}{}",
+        parsed.hyphenated()
+    ))
+}
+
+/// Validate a serialized subscription credential payload without echoing it.
+///
+/// Accepts compact JSON or plain secret values up to `2 * MAX_API_KEY_CHARS`
+/// while rejecting whitespace-only payloads and embedded NUL, CR or LF bytes.
+pub fn validate_subscription_secret(value: &str) -> Result<()> {
+    if value.trim().is_empty() {
+        return Err(IwError::validation(
+            "credential",
+            "subscription credential must not be whitespace",
+        ));
+    }
+    let max_chars = limits::MAX_API_KEY_CHARS * 2;
+    if value.chars().count() > max_chars {
+        return Err(IwError::validation(
+            "credential",
+            format!("subscription credential must be at most {max_chars} characters"),
+        ));
+    }
+    if value.contains(['\0', '\r', '\n']) {
+        return Err(IwError::validation(
+            "credential",
+            "subscription credential contains invalid characters",
+        ));
+    }
+    Ok(())
 }
 
 /// Validate a credential without ever including its value in an error.
@@ -180,6 +221,30 @@ impl SecretFile {
         self.named_entry_configured(WEB_TOOLS_DEEPSEEK_SECRET_NAME)
     }
 
+    /// Return one subscription's serialized encrypted credential for in-process connector use only.
+    pub fn read_subscription_secret(&self, subscription_id: &str) -> Result<Option<String>> {
+        let name = subscription_secret_name(subscription_id)?;
+        self.read_named_entry_with(&name, validate_subscription_secret)
+    }
+
+    /// Save or replace one subscription's credential without echoing it.
+    pub fn write_subscription_secret(&self, subscription_id: &str, value: &str) -> Result<()> {
+        let name = subscription_secret_name(subscription_id)?;
+        self.write_named_entry_with(name, value, validate_subscription_secret)
+    }
+
+    /// Delete one subscription's credential slot (idempotent when already absent).
+    pub fn clear_subscription_secret(&self, subscription_id: &str) -> Result<()> {
+        let name = subscription_secret_name(subscription_id)?;
+        self.clear_named_entry(&name)
+    }
+
+    /// Whether a subscription has a stored credential, without decrypting or returning it.
+    pub fn subscription_secret_configured(&self, subscription_id: &str) -> Result<bool> {
+        let name = subscription_secret_name(subscription_id)?;
+        self.named_entry_configured(&name)
+    }
+
     /// Copy the legacy `llm_api_key` entry into a provider slot when it is absent.
     ///
     /// The legacy entry is *copied*, never moved or deleted, so an older core
@@ -206,16 +271,30 @@ impl SecretFile {
     // ------------------------------------------------------------------
 
     fn read_named_entry(&self, name: &str) -> Result<Option<String>> {
+        self.read_named_entry_with(name, validate_api_key)
+    }
+
+    fn read_named_entry_with<F>(&self, name: &str, validator: F) -> Result<Option<String>>
+    where
+        F: Fn(&str) -> Result<()>,
+    {
         let _guard = self.lock();
         let payload = self.read_payload()?;
         match payload.entries.get(name) {
             None => Ok(None),
-            Some(entry) => self.decode_entry(entry).map(Some),
+            Some(entry) => self.decode_entry_with(entry, validator).map(Some),
         }
     }
 
     fn write_named_entry(&self, name: String, value: &str) -> Result<()> {
-        validate_api_key(value)?;
+        self.write_named_entry_with(name, value, validate_api_key)
+    }
+
+    fn write_named_entry_with<F>(&self, name: String, value: &str, validator: F) -> Result<()>
+    where
+        F: FnOnce(&str) -> Result<()>,
+    {
+        validator(value)?;
         let entry = self.encode_entry(value)?;
 
         let _guard = self.lock();
@@ -264,7 +343,10 @@ impl SecretFile {
 
     /// Decrypt and validate one entry; refuses anything not protected by the
     /// active platform store.
-    fn decode_entry(&self, entry: &SecretEntry) -> Result<String> {
+    fn decode_entry_with<F>(&self, entry: &SecretEntry, validator: F) -> Result<String>
+    where
+        F: FnOnce(&str) -> Result<()>,
+    {
         let expected_kind = self.store.kind();
         if expected_kind == SecretStoreKind::Unavailable || entry.kind != expected_kind.as_str() {
             return Err(IwError::new(
@@ -277,7 +359,7 @@ impl SecretFile {
             .map_err(|_| invalid_entry())?;
         let plaintext = self.store.unprotect(&raw)?;
         let value = String::from_utf8(plaintext).map_err(|_| invalid_entry())?;
-        validate_api_key(&value).map_err(|_| invalid_entry())?;
+        validator(&value).map_err(|_| invalid_entry())?;
         Ok(value)
     }
 

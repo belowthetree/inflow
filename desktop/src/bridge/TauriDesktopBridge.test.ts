@@ -1497,6 +1497,123 @@ describe("TauriDesktopBridge", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(5, "reconcile_watched_now", {});
   });
 
+  it("外部订阅命令按同名 command 与 camelCase 参数转发", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ enabled: true })
+      .mockResolvedValueOnce({ enabled: false })
+      .mockResolvedValueOnce({ running: true })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ id: "sub-1" })
+      .mockResolvedValueOnce({ id: "sub-1", name: "Renamed" })
+      .mockResolvedValueOnce({ id: "sub-1", deletedExclusiveItems: 1, retainedSharedItems: 0 })
+      .mockResolvedValueOnce({ enqueuedJobs: 1 })
+      .mockResolvedValueOnce({ results: [], totalIngested: 0, failedCount: 0 })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ createdCount: 1, skippedDuplicateCount: 0, createdIds: ["sub-2"] })
+      .mockResolvedValueOnce({ opmlXml: "<opml/>", exportedCount: 1 });
+
+    const bridge = new TauriDesktopBridge();
+    await bridge.getSubscriptionSettings();
+    await bridge.updateSubscriptionSettings({
+      enabled: false,
+      defaultPollIntervalSec: 1800,
+      defaultMaxItemsPerSync: 20,
+      defaultAutoPipelineMode: "follow_global",
+      defaultSecurityLevel: "normal",
+      defaultCloudPolicy: "cloud_allowed",
+      pauseOnBattery: false,
+      pauseOnEnergySaver: true,
+      maxConcurrentSyncs: 2,
+    });
+    await bridge.getSubscriptionRuntimeStatus();
+    await bridge.listSubscriptions();
+    await bridge.discoverFeeds({
+      url: "https://example.com",
+      allowPrivateNetwork: false,
+    });
+    await bridge.testSubscriptionConnection({
+      kind: "rss_atom",
+      config: {
+        url: "https://example.com/feed.xml",
+        contentMode: "feed_content",
+        allowPrivateNetwork: false,
+        filters: {
+          includeKeywords: [],
+          excludeKeywords: [],
+          allowedSenders: [],
+          blockedSenders: [],
+          requireListUnsubscribe: false,
+        },
+        initialMaxItems: 20,
+        followItemUpdates: false,
+      },
+    });
+    await bridge.createSubscription({
+      kind: "rss_atom",
+      name: "Feed",
+      config: {
+        url: "https://example.com/feed.xml",
+        contentMode: "feed_content",
+        allowPrivateNetwork: false,
+        filters: {
+          includeKeywords: [],
+          excludeKeywords: [],
+          allowedSenders: [],
+          blockedSenders: [],
+          requireListUnsubscribe: false,
+        },
+        initialMaxItems: 20,
+        followItemUpdates: false,
+      },
+      defaultTags: [],
+    });
+    await bridge.updateSubscription({ id: "sub-1", name: "Renamed" });
+    await bridge.deleteSubscription({ id: "sub-1", deleteIngestedItems: true });
+    await bridge.syncSubscriptionNow("sub-1");
+    await bridge.syncAllSubscriptions();
+    await bridge.listSubscriptionRuns({ subscriptionId: "sub-1", limit: 10 });
+    await bridge.importOpml({
+      opmlXml: "<opml/>",
+      allowPrivateNetwork: false,
+    });
+    await bridge.exportOpml();
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "get_subscription_settings", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "update_subscription_settings", {
+      settings: expect.objectContaining({ enabled: false }),
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "get_subscription_runtime_status", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "list_subscriptions", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "discover_feeds", {
+      input: { url: "https://example.com", allowPrivateNetwork: false },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(6, "test_subscription_connection", {
+      input: expect.objectContaining({ kind: "rss_atom" }),
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(7, "create_subscription", {
+      input: expect.objectContaining({ name: "Feed" }),
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(8, "update_subscription", {
+      input: { id: "sub-1", name: "Renamed" },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(9, "delete_subscription", {
+      input: { id: "sub-1", deleteIngestedItems: true },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(10, "sync_subscription_now", {
+      id: "sub-1",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(11, "sync_all_subscriptions", {});
+    expect(invokeMock).toHaveBeenNthCalledWith(12, "list_subscription_runs", {
+      input: { subscriptionId: "sub-1", limit: 10 },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(13, "import_opml", {
+      input: { opmlXml: "<opml/>", allowPrivateNetwork: false },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(14, "export_opml", {});
+  });
+
   it("reanalyzeItem 通过 reanalyze_item 转发 { itemId } 并透传稳定错误码", async () => {
     const result = {
       item: { id: "item-1", title: "测试条目" },

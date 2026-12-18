@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use inflow_core::{ErrorCode, IwCore, Locale};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// Environment variable `inflow-parsing` reads for the pdfium dynamic library.
 const PDFIUM_DLL_ENV: &str = "IW_PDFIUM_DLL";
@@ -88,6 +88,14 @@ pub fn run() {
             // setup on purpose: there is no Python sidecar fallback.
             let embedded = Arc::new(IwCore::open(None)?);
             embedded.set_runtime_locale(initial_locale);
+            let app_for_library = app.handle().clone();
+            embedded.set_library_mutated_hook(Arc::new(move || {
+                let _ = app_for_library.emit_to(
+                    crate::tray::MAIN_WINDOW_LABEL,
+                    crate::capture_overlay::EVENT_LIBRARY_MUTATED,
+                    (),
+                );
+            }));
             // A failed worker start (for example another instance holds the
             // `jobs.worker` lock) is surfaced cleanly instead of running without
             // a worker or unwinding a panic out of Tauri setup.
@@ -313,6 +321,20 @@ pub fn run() {
             commands::watch::get_watch_status,
             commands::watch::set_item_watch_mode,
             commands::watch::reconcile_watched_now,
+            commands::subscriptions::get_subscription_settings,
+            commands::subscriptions::update_subscription_settings,
+            commands::subscriptions::get_subscription_runtime_status,
+            commands::subscriptions::list_subscriptions,
+            commands::subscriptions::discover_feeds,
+            commands::subscriptions::test_subscription_connection,
+            commands::subscriptions::create_subscription,
+            commands::subscriptions::update_subscription,
+            commands::subscriptions::delete_subscription,
+            commands::subscriptions::sync_subscription_now,
+            commands::subscriptions::sync_all_subscriptions,
+            commands::subscriptions::list_subscription_runs,
+            commands::subscriptions::import_opml,
+            commands::subscriptions::export_opml,
             commands::window::pick_files,
             commands::window::pick_folder,
             commands::window::open_main_window,

@@ -51,12 +51,12 @@ function setLocale(resolved: "zh-CN" | "en") {
 }
 
 describe("errorText catalogs and resolution", () => {
-  it("covers all 100 core ErrorCode variants plus 5 bridge-only transport codes", () => {
+  it("covers all 103 core ErrorCode variants plus 5 bridge-only transport codes", () => {
     const coreCodes = readCoreErrorCodes();
-    expect(coreCodes).toHaveLength(100);
+    expect(coreCodes).toHaveLength(103);
 
     const expected = [...new Set([...coreCodes, ...BRIDGE_ONLY_CODES])].sort();
-    expect(expected).toHaveLength(105);
+    expect(expected).toHaveLength(108);
     expect(Object.keys(ERROR_CODE_KEYS).sort()).toEqual(expected);
 
     for (const code of expected) {

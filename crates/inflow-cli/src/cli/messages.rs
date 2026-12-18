@@ -207,6 +207,24 @@ pub(super) fn localize_command(mut cmd: Command, locale: Locale) -> Command {
                 .mut_subcommand("import", |s| s.about("导入本地语音模型文件"))
                 .mut_subcommand("use", |s| s.about("切换当前使用的语音模型"))
         })
+        .mut_subcommand("subscription", |sub| {
+            sub.about("外部订阅（RSS / Atom / JSON Feed 与 OPML）")
+                .mut_subcommand("list", |s| s.about("列出已配置的订阅"))
+                .mut_subcommand("discover", |s| s.about("从网页或 Feed URL 自动发现订阅源"))
+                .mut_subcommand("test", |s| s.about("探测 Feed 连通性与认证凭据"))
+                .mut_subcommand("add", |s| s.about("新增 Feed 订阅（别名：add-feed）"))
+                .mut_subcommand("sync", |s| s.about("立即同步单个或全部订阅"))
+                .mut_subcommand("enable", |s| {
+                    s.about("启用/恢复订阅自动轮询（别名：resume）")
+                })
+                .mut_subcommand("disable", |s| s.about("暂停订阅自动轮询（别名：pause）"))
+                .mut_subcommand("remove", |s| s.about("删除订阅（可选软删除独占条目）"))
+                .mut_subcommand("runs", |s| s.about("查看订阅最近同步记录"))
+                .mut_subcommand("import-opml", |s| {
+                    s.about("从 OPML XML 文件导入订阅（传 '-' 从标准输入读取）")
+                })
+                .mut_subcommand("export-opml", |s| s.about("导出已配置订阅为 OPML 2.0 XML"))
+        })
         .mut_subcommand("mcp", |sub| {
             sub.about("MCP 服务器集成")
                 .mut_subcommand("serve", |s| s.about("启动 MCP stdio 服务器"))

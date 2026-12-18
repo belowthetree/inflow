@@ -622,4 +622,137 @@
   line-height: 1.5;
 }
 
+/* ---------- 设置 → 外部订阅分区 ---------- */
+
+.sub-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sub-runtime-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sub-toolbar,
+.sub-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sub-subcard,
+.sub-defaults-card,
+.sub-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sub-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sub-discovered-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sub-discovered-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 2px;
+  padding: 8px 12px;
+}
+
+.sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sub-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sub-item-url {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.sub-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sub-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+.sub-status-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.sub-status-error,
+.sub-status-auth_required,
+.sub-status-gone,
+.sub-danger-btn {
+  color: var(--danger);
+}
+
+.sub-delete-confirm,
+.sub-runs-box {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-muted);
+  font-size: 12px;
+}
+
+.sub-runs-box ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sub-runs-box li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+
 

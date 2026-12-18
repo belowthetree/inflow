@@ -16,6 +16,7 @@ inflow-parsing = { path = "../inflow-parsing" }
 inflow-pipeline = { path = "../inflow-pipeline" }
 inflow-rag = { path = "../inflow-rag" }
 inflow-storage = { path = "../inflow-storage" }
+inflow-subscriptions = { path = "../inflow-subscriptions" }
 chrono.workspace = true
 image.workspace = true
 base64.workspace = true

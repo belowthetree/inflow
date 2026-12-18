@@ -36,6 +36,7 @@ import { MemorySettingsSection } from "./settings/MemorySettingsSection";
 import { ModelWebToolsSettingsSection } from "./settings/ModelWebToolsSettingsSection";
 import { QuickCaptureSettingsSection } from "./settings/QuickCaptureSettingsSection";
 import { QuickSearchSettingsSection } from "./settings/QuickSearchSettingsSection";
+import { SubscriptionsSettingsSection } from "./settings/SubscriptionsSettingsSection";
 import { WatchSettingsSection } from "./settings/WatchSettingsSection";
 import { useWhisperModelForm } from "./settings/useWhisperModelForm";
 
@@ -112,6 +113,7 @@ export interface SettingsDialogProps {
   onPickFiles: () => Promise<string[]>;
   onClose: () => void;
   onRefresh: () => void;
+  onLibraryMutated?: () => void;
   /** 打开时定位到的分区；省略时回到模型提供商。 */
   initialSection?: SettingsSection;
   /** 打开「数据与引擎」时定位到的子分区（例如由向量进度胶囊跳入）。 */
@@ -125,6 +127,7 @@ export type SettingsSection =
   | "data_engine"
   | "pipeline"
   | "watch"
+  | "subscriptions"
   | "memory"
   | "general"
   | "quick_search"
@@ -166,6 +169,15 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
     },
     get description() {
       return translate("settings.dialog.section.watch.description");
+    },
+  },
+  {
+    id: "subscriptions",
+    get label() {
+      return translate("settings.dialog.section.subscriptions.label");
+    },
+    get description() {
+      return translate("settings.dialog.section.subscriptions.description");
     },
   },
   {
@@ -229,6 +241,7 @@ export function SettingsDialog({
   onPickFiles,
   onClose,
   onRefresh,
+  onLibraryMutated,
   initialSection,
   initialDataEngineFocus,
   mock = false,
@@ -412,6 +425,15 @@ export function SettingsDialog({
                 active={section === "watch"}
                 bridge={bridge}
                 mock={mock}
+                onClose={onClose}
+              />
+
+              <SubscriptionsSettingsSection
+                active={section === "subscriptions"}
+                bridge={bridge}
+                mock={mock}
+                onRefresh={onRefresh}
+                onLibraryMutated={onLibraryMutated}
                 onClose={onClose}
               />
 

@@ -122,6 +122,8 @@ export const zhCatalog = {
   "catalog.source.browser_extension": "浏览器扩展",
   "catalog.source.os_context_menu": "系统右键菜单",
   "catalog.source.macos_service": "系统服务",
+  "catalog.source.subscription_feed": "RSS 订阅",
+  "catalog.source.subscription_email": "邮件订阅",
 
   // ---- Canonical built-in categories (9) ----
   "catalog.category.note": "笔记",

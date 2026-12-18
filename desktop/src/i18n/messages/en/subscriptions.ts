@@ -1,0 +1,156 @@
+import type { zhSubscriptions } from "../zh-CN/subscriptions";
+
+export const enSubscriptions = {
+  "settings.dialog.section.subscriptions.label": "Subscriptions",
+  "settings.dialog.section.subscriptions.description": "Auto-ingest RSS / Atom / JSON Feed & OPML",
+
+  "settings.subscriptions.title": "Subscriptions Center",
+  "settings.subscriptions.subtitle":
+    "Subscribe to external blogs, newsletters, and feeds (RSS / Atom / JSON Feed / OPML) to automatically ingest and index new entries.",
+  "settings.subscriptions.refreshButton": "Refresh",
+  "settings.subscriptions.syncAllButton": "Sync all now",
+  "settings.subscriptions.syncingAll": "Syncing...",
+  "settings.subscriptions.addButton": "Add subscription",
+  "settings.subscriptions.importOpmlButton": "Import OPML",
+  "settings.subscriptions.exportOpmlButton": "Export OPML",
+
+  "settings.subscriptions.runtimeRunning": "Scheduler running",
+  "settings.subscriptions.runtimeStopped": "Background scheduler stopped",
+  "settings.subscriptions.runtimeDisabled": "Automatic background polling disabled",
+  "settings.subscriptions.runtimePowerPaused": "Paused for power saving ({reason})",
+  "settings.subscriptions.powerReasonEnergySaver": "Energy saver active",
+  "settings.subscriptions.powerReasonBattery": "On battery power",
+  "settings.subscriptions.runtimeCounts":
+    "{total} total · {enabled} active · {active} syncing now",
+  "settings.subscriptions.runtimeNextDue": "Next scheduled sync: {time}",
+  "settings.subscriptions.runtimeNoDue": "No scheduled sync pending",
+
+  "settings.subscriptions.listHeading": "Subscriptions ({count})",
+  "settings.subscriptions.emptyList":
+    "No subscriptions yet. Click \"Add subscription\" and enter a site or feed URL to auto-discover sources.",
+  "settings.subscriptions.ingestedCount": "{count} ingested",
+  "settings.subscriptions.pollEveryMinutes": "Every {minutes} min",
+  "settings.subscriptions.lastSyncedAt": "Last synced: {time}",
+  "settings.subscriptions.neverSynced": "Never synced",
+  "settings.subscriptions.credentialSavedBadge": "Auth configured",
+  "settings.subscriptions.privateLocalBadge": "Private · Local only",
+  "settings.subscriptions.normalCloudBadge": "Default · Cloud allowed",
+  "settings.subscriptions.normalLocalBadge": "Normal · Local only",
+
+  "settings.subscriptions.kind.rss_atom": "RSS / Atom",
+  "settings.subscriptions.kind.json_feed": "JSON Feed",
+  "settings.subscriptions.kind.email_imap": "IMAP Email",
+  "settings.subscriptions.kind.web_page": "Web Watch",
+
+  "settings.subscriptions.status.active": "Active",
+  "settings.subscriptions.status.paused": "Paused",
+  "settings.subscriptions.status.error": "Sync error",
+  "settings.subscriptions.status.auth_required": "Auth required",
+  "settings.subscriptions.status.gone": "Gone (410)",
+
+  "settings.subscriptions.action.syncNow": "Sync now",
+  "settings.subscriptions.action.syncing": "Syncing...",
+  "settings.subscriptions.action.pause": "Pause",
+  "settings.subscriptions.action.resume": "Resume",
+  "settings.subscriptions.action.edit": "Edit",
+  "settings.subscriptions.action.runs": "Run history",
+  "settings.subscriptions.action.hideRuns": "Hide history",
+  "settings.subscriptions.action.delete": "Delete",
+
+  "settings.subscriptions.deleteConfirmPrompt": "Delete subscription \"{name}\"?",
+  "settings.subscriptions.deleteItemsCheckbox":
+    "Also soft-delete items exclusively owned by this subscription (shared and manually captured items are always preserved)",
+  "settings.subscriptions.deleteConfirmBtn": "Confirm delete",
+  "settings.subscriptions.cancelBtn": "Cancel",
+
+  "settings.subscriptions.runsHeading": "Recent sync runs",
+  "settings.subscriptions.runsEmpty": "No sync runs recorded yet.",
+  "settings.subscriptions.runStats":
+    "Fetched {fetched} · Ingested {ingested} · Deduped {deduped} · Filtered {filtered}",
+  "settings.subscriptions.runStatus.running": "Running",
+  "settings.subscriptions.runStatus.succeeded": "Succeeded",
+  "settings.subscriptions.runStatus.partial": "Partial batch",
+  "settings.subscriptions.runStatus.failed": "Failed",
+  "settings.subscriptions.runStatus.skipped_power": "Skipped (power)",
+
+  "settings.subscriptions.formCreateTitle": "New subscription",
+  "settings.subscriptions.formEditTitle": "Edit subscription",
+  "settings.subscriptions.urlLabel": "Website or Feed URL",
+  "settings.subscriptions.urlPlaceholder": "https://example.com or https://example.com/feed.xml",
+  "settings.subscriptions.discoverBtn": "Discover feeds",
+  "settings.subscriptions.discovering": "Discovering...",
+  "settings.subscriptions.discoveredHeading": "Discovered feeds (click to apply)",
+  "settings.subscriptions.nameLabel": "Subscription name",
+  "settings.subscriptions.namePlaceholder": "e.g. Rust Weekly / Engineering Blog",
+  "settings.subscriptions.kindLabel": "Source kind",
+  "settings.subscriptions.contentModeLabel": "Article content mode",
+  "settings.subscriptions.contentModeFeed": "Use feed summary / content (fast, recommended)",
+  "settings.subscriptions.contentModeFull": "Fetch full webpage article (keeps summary fallback)",
+  "settings.subscriptions.pollIntervalLabel": "Poll interval (seconds, min 300)",
+  "settings.subscriptions.maxItemsLabel": "Max new items per sync (1–200)",
+  "settings.subscriptions.allowPrivateLabel":
+    "Allow private / self-hosted network sources (e.g. FreshRSS; cloud metadata endpoints stay blocked)",
+  "settings.subscriptions.followUpdatesLabel":
+    "Track upstream content updates for already-ingested items (create new revisions)",
+  "settings.subscriptions.autoPipelineLabel": "Automatic pipeline",
+  "settings.subscriptions.autoPipelineFollow": "Follow global pipeline settings",
+  "settings.subscriptions.autoPipelineLocal": "Local search & vectors only (skip remote models)",
+  "settings.subscriptions.autoPipelineAlways": "Always run full pipeline",
+  "settings.subscriptions.securityLabel": "Item security level",
+  "settings.subscriptions.securityNormal": "Normal",
+  "settings.subscriptions.securityPrivate": "Private",
+  "settings.subscriptions.cloudLabel": "Item cloud policy",
+  "settings.subscriptions.cloudAllowed": "Cloud allowed (default)",
+  "settings.subscriptions.cloudLocalOnly": "Local only (never send to remote models)",
+  "settings.subscriptions.privateLocalHint":
+    "Private items are automatically locked to Local only.",
+  "settings.subscriptions.categoryLabel": "Default category (optional)",
+  "settings.subscriptions.tagsLabel": "Default tags (comma-separated, optional)",
+  "settings.subscriptions.includeKeywordsLabel": "Include keywords (comma-separated)",
+  "settings.subscriptions.excludeKeywordsLabel": "Exclude keywords (comma-separated)",
+  "settings.subscriptions.authKindLabel": "Optional HTTP authentication (write-only)",
+  "settings.subscriptions.authNone": "No authentication",
+  "settings.subscriptions.authBearer": "Bearer / custom header token",
+  "settings.subscriptions.authBasic": "HTTP Basic (username & password)",
+  "settings.subscriptions.authHeaderNameLabel": "Custom header name (default Authorization)",
+  "settings.subscriptions.authTokenLabel": "Bearer token (write-only)",
+  "settings.subscriptions.authUsernameLabel": "Username",
+  "settings.subscriptions.authPasswordLabel": "Password / app password",
+  "settings.subscriptions.authClearSavedLabel": "Clear saved credentials",
+  "settings.subscriptions.testBtn": "Test connection",
+  "settings.subscriptions.testing": "Testing...",
+  "settings.subscriptions.saveSubBtn": "Save subscription",
+  "settings.subscriptions.testSuccess":
+    "Connected: {title} ({count} sample entries, {ms} ms)",
+
+  "settings.subscriptions.opmlImportTitle": "Import OPML XML",
+  "settings.subscriptions.opmlTextareaPlaceholder": "Paste OPML 1.0 / 2.0 XML here...",
+  "settings.subscriptions.opmlAllowPrivateLabel": "Allow self-hosted private network feeds",
+  "settings.subscriptions.opmlImportSubmit": "Import",
+  "settings.subscriptions.opmlImporting": "Importing...",
+  "settings.subscriptions.opmlImportDone":
+    "OPML imported: {created} created, {skipped} duplicate(s) skipped.",
+  "settings.subscriptions.opmlExportTitle": "Exported OPML 2.0 XML ({count} subscriptions)",
+  "settings.subscriptions.opmlDownloadBtn": "Download .opml",
+  "settings.subscriptions.closeBtn": "Close",
+
+  "settings.subscriptions.defaultsHeading": "Scheduler & default item policies",
+  "settings.subscriptions.defaultsEnableTitle": "Enable automatic background polling",
+  "settings.subscriptions.defaultsEnableDesc":
+    "Periodically check enabled subscriptions and ingest new entries into your library.",
+  "settings.subscriptions.defaultsPollLabel": "Default poll interval (seconds)",
+  "settings.subscriptions.defaultsMaxItemsLabel": "Default max items per sync",
+  "settings.subscriptions.defaultsPauseBatteryLabel": "Pause background sync while on battery power",
+  "settings.subscriptions.defaultsPauseSaverLabel": "Pause background sync while Energy Saver is active",
+  "settings.subscriptions.defaultsSaveBtn": "Save scheduler settings",
+
+  "settings.subscriptions.noticeSavedDefaults": "Saved global subscription settings.",
+  "settings.subscriptions.noticeCreated": "Subscription created and scheduled.",
+  "settings.subscriptions.noticeUpdated": "Subscription updated.",
+  "settings.subscriptions.noticeDeleted":
+    "Subscription deleted ({deleted} exclusive items removed, {retained} shared items kept).",
+  "settings.subscriptions.noticeSynced":
+    "Sync finished: {ingested} ingested, {deduped} deduped.",
+  "settings.subscriptions.noticeSyncedAll":
+    "Synced all subscriptions: {ingested} ingested, {failed} failed.",
+} as const satisfies Record<keyof typeof zhSubscriptions, string>;

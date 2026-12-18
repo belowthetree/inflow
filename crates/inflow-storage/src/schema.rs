@@ -24,7 +24,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 14;
+pub const SCHEMA_VERSION: i32 = 15;
 
 /// Maximum Unicode scalar / SQLite length accepted by `narratives.purpose`
 /// (matches `inflow-pipeline`'s `max_purpose_chars` option upper bound).
@@ -571,6 +571,101 @@ pub(crate) const ITEM_LINKS_DDL: &str = "
         ON item_links(parent_item_id, ordinal);
     CREATE INDEX IF NOT EXISTS idx_item_links_child
         ON item_links(child_item_id);
+";
+
+/// External subscription feeds, per-item deduplication/ownership ledger, and
+/// sync run audit history, introduced in schema v15.
+pub(crate) const SUBSCRIPTIONS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS subscriptions (
+        id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active',
+        config_json TEXT NOT NULL DEFAULT '{}',
+        cursor_json TEXT NOT NULL DEFAULT '{}',
+        poll_interval_sec INTEGER NOT NULL DEFAULT 1800,
+        security_level TEXT NOT NULL DEFAULT 'normal',
+        cloud_policy TEXT NOT NULL DEFAULT 'cloud_allowed',
+        default_category TEXT,
+        default_tags_json TEXT NOT NULL DEFAULT '[]',
+        auto_pipeline_mode TEXT NOT NULL DEFAULT 'follow_global',
+        max_items_per_sync INTEGER NOT NULL DEFAULT 20,
+        last_synced_at INTEGER,
+        next_sync_at INTEGER,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        backoff_until INTEGER,
+        last_error_code TEXT,
+        last_error_message TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (kind IN ('rss_atom', 'json_feed', 'email_imap', 'web_page')),
+        CHECK (length(trim(name)) BETWEEN 1 AND 200),
+        CHECK (enabled IN (0, 1)),
+        CHECK (status IN ('active', 'paused', 'error', 'auth_required', 'gone')),
+        CHECK (json_valid(config_json)),
+        CHECK (json_valid(cursor_json)),
+        CHECK (poll_interval_sec >= 300),
+        CHECK (security_level IN ('normal', 'private')),
+        CHECK (cloud_policy IN ('local_only', 'cloud_allowed')),
+        CHECK (NOT (security_level = 'private' AND cloud_policy = 'cloud_allowed')),
+        CHECK (json_valid(default_tags_json)),
+        CHECK (auto_pipeline_mode IN ('follow_global', 'local_only', 'always')),
+        CHECK (max_items_per_sync BETWEEN 1 AND 200),
+        CHECK (consecutive_failures >= 0)
+    );
+    CREATE INDEX IF NOT EXISTS idx_subscriptions_schedule
+        ON subscriptions(enabled, status, next_sync_at);
+
+    CREATE TABLE IF NOT EXISTS subscription_items (
+        id TEXT PRIMARY KEY NOT NULL,
+        subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+        external_key TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        ownership TEXT NOT NULL DEFAULT 'created',
+        published_at INTEGER,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ingested',
+        UNIQUE (subscription_id, external_key),
+        CHECK (length(id) = 36),
+        CHECK (length(subscription_id) = 36),
+        CHECK (length(external_key) BETWEEN 1 AND 512),
+        CHECK (length(content_hash) = 64),
+        CHECK (item_id IS NULL OR length(item_id) = 36),
+        CHECK (ownership IN ('created', 'linked_existing')),
+        CHECK (status IN ('ingested', 'filtered', 'deleted_by_user', 'skipped_initial'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_subscription_items_item
+        ON subscription_items(item_id) WHERE item_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_subscription_items_seen
+        ON subscription_items(subscription_id, last_seen_at DESC);
+
+    CREATE TABLE IF NOT EXISTS subscription_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+        trigger TEXT NOT NULL,
+        status TEXT NOT NULL,
+        fetched_count INTEGER NOT NULL DEFAULT 0,
+        ingested_count INTEGER NOT NULL DEFAULT 0,
+        deduped_count INTEGER NOT NULL DEFAULT 0,
+        filtered_count INTEGER NOT NULL DEFAULT 0,
+        error_code TEXT,
+        error_message TEXT,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        duration_ms INTEGER,
+        CHECK (length(id) = 36),
+        CHECK (length(subscription_id) = 36),
+        CHECK (trigger IN ('schedule', 'manual', 'wake')),
+        CHECK (status IN ('running', 'succeeded', 'partial', 'failed', 'skipped_power')),
+        CHECK (fetched_count >= 0 AND ingested_count >= 0 AND deduped_count >= 0 AND filtered_count >= 0),
+        CHECK (duration_ms IS NULL OR duration_ms >= 0)
+    );
+    CREATE INDEX IF NOT EXISTS idx_subscription_runs_sub
+        ON subscription_runs(subscription_id, started_at DESC);
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -1338,6 +1433,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     ITEM_SNAPSHOTS_DDL,
     WATCH_TARGETS_DDL,
     ITEM_LINKS_DDL,
+    SUBSCRIPTIONS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1389,4 +1485,7 @@ pub const TABLES: &[&str] = &[
     "item_snapshots",
     "watch_targets",
     "item_links",
+    "subscriptions",
+    "subscription_items",
+    "subscription_runs",
 ];

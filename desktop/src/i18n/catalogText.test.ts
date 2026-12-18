@@ -139,12 +139,26 @@ describe("catalogText display and normalization", () => {
       "browser_extension",
       "os_context_menu",
       "macos_service",
+      "subscription_feed",
+      "subscription_email",
     ];
     for (const labelKind of kinds) {
-      const en = displaySourceLabel({ label: "占位", labelKind }, "en");
+      const en = displaySourceLabel({ label: "", labelKind }, "en");
       expect(en.length).toBeGreaterThan(0);
       expect(CJK_RE.test(en)).toBe(false);
     }
+    expect(
+      displaySourceLabel(
+        { label: "RSS 订阅", labelKind: "subscription_feed" },
+        "en",
+      ),
+    ).toBe("RSS feed");
+    expect(
+      displaySourceLabel(
+        { label: "Rust Blog Weekly", labelKind: "subscription_feed" },
+        "en",
+      ),
+    ).toBe("Rust Blog Weekly");
     // A real file literally named "本地文件" has no labelKind and must stay untouched.
     expect(displaySourceLabel({ label: "本地文件" }, "en")).toBe("本地文件");
     expect(displaySourceLabel({ label: "example.com" }, "en")).toBe("example.com");

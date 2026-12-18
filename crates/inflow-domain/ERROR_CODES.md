@@ -152,6 +152,9 @@
 | `service_closed` | `ServiceClosed` | `src/infoworld/domain/errors.py:102` | 保留：inflow-domain / inflow-storage M1 复用 |
 | `storage_error` | `StorageError` | `src/infoworld/domain/errors.py:194` | 保留：inflow-domain / inflow-storage M1 复用 |
 | `storage_update_forbidden` | `StorageUpdateForbidden` | `src/infoworld/api/application.py:808` | 保留：inflow-core M1.5+ 复用 |
+| `subscription_auth_error` | `SubscriptionAuthError` | `docs/subscription-design.md` | 新增：订阅鉴权失效 |
+| `subscription_not_found` | `SubscriptionNotFound` | `docs/subscription-design.md` | 新增：订阅不存在 |
+| `subscription_sync_error` | `SubscriptionSyncError` | `docs/subscription-design.md` | 新增：订阅同步/解析异常 |
 | `text_encoding_error` | `TextEncodingError` | `src/infoworld/parsing/text.py:40` | 保留：inflow-parsing M3 复用 |
 | `text_too_large` | `TextTooLarge` | `src/infoworld/parsing/errors.py:54` | 保留：inflow-parsing M3 复用 |
 | `tool_error` | `ToolError` | `src/infoworld/agent/service.py:568` | 保留：inflow-agent M5 复用 |

@@ -104,6 +104,7 @@ use inflow_storage::paths::{prepare_data_dir, resolve_data_dir, DataDirResolutio
 use inflow_storage::repositories::{self, ListQuery};
 use inflow_storage::search::{search_chunks, tokenize_search_query};
 use inflow_storage::secrets::SecretFile;
+use inflow_storage::subscriptions as sub_store;
 use inflow_storage::vault::{self, Vault};
 use inflow_storage::watch::{
     self as watch_store, UpsertWatchTarget, WatchDriveKind, WatchMode, WatchStatus,
@@ -342,6 +343,10 @@ impl WorkerFileLock {
     fn clear(&mut self) {}
 }
 
+/// Host callback invoked after subscription syncs mutate library items
+/// (e.g. emitting `library:mutated` to the desktop frontend).
+pub(crate) type LibraryMutatedHookSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
 /// The use-case facade over `inflow-storage`.
 ///
 /// The fields stay private: the only way to change data is through the use-case
@@ -373,8 +378,16 @@ pub struct IwCore {
     runtime_locale: Arc<AtomicU8>,
     /// Execution hook bridging `WorkerPool` EcoQoS/interactive-yield with `WatchService`.
     watch_hook: Arc<WatchJobHook>,
+    /// Optional host callback invoked when subscriptions ingest or delete items.
+    library_mutated_hook: LibraryMutatedHookSlot,
     /// Replaceable HTTP(S) transport for `fetch_webpage` background jobs.
     webpage_transport: Arc<dyn crate::webpage::WebpageTransport>,
+    /// Replaceable HTTP(S) transport for external subscriptions.
+    subscription_transport: Arc<dyn inflow_subscriptions::SubscriptionHttpTransport>,
+    /// Injectable OS power monitor shared by watch & subscription schedulers.
+    power_monitor: Arc<dyn PowerMonitor>,
+    /// Power-aware periodic subscription poller. Declared **before** `worker`.
+    subscription_service: Mutex<Option<crate::subscriptions::SubscriptionService>>,
     /// External file & folder watch service. Declared **before** `worker` so
     /// the fallback drop order stops the watcher before joining worker threads.
     watcher: Mutex<Option<WatchService>>,
@@ -459,7 +472,11 @@ impl IwCore {
             last_interactive_ms,
             runtime_locale,
             watch_hook,
+            library_mutated_hook: Arc::new(Mutex::new(None)),
             webpage_transport: Arc::new(crate::webpage::ReqwestWebpageTransport::new()),
+            subscription_transport: Arc::new(crate::webpage::ReqwestSubscriptionTransport::new()),
+            power_monitor: Arc::new(SystemPowerMonitor::new()),
+            subscription_service: Mutex::new(None),
             watcher: Mutex::new(None),
             worker: Mutex::new(None),
         };
@@ -591,6 +608,10 @@ impl IwCore {
         &self.secrets
     }
 
+    pub(crate) fn secrets_handle(&self) -> Arc<SecretFile> {
+        Arc::clone(&self.secrets)
+    }
+
     /// HTTP(S) webpage + DeepSeek Web Tools transport (test-replaceable via `CoreBuilder`).
     pub(crate) fn webpage_transport(&self) -> &dyn crate::webpage::WebpageTransport {
         self.webpage_transport.as_ref()
@@ -626,6 +647,76 @@ impl IwCore {
     ) -> Self {
         self.webpage_transport = transport;
         self
+    }
+
+    /// Override the subscription HTTP transport (used by loopback integration tests).
+    #[must_use]
+    pub fn with_subscription_transport(
+        mut self,
+        transport: Arc<dyn inflow_subscriptions::SubscriptionHttpTransport>,
+    ) -> Self {
+        self.subscription_transport = transport;
+        self
+    }
+
+    /// Override the OS power monitor shared by background schedulers (for tests).
+    #[must_use]
+    pub fn with_power_monitor(mut self, monitor: Arc<dyn PowerMonitor>) -> Self {
+        self.power_monitor = monitor;
+        self
+    }
+
+    /// Register a host callback invoked when external subscriptions ingest or
+    /// delete library items (so the desktop host can notify open windows).
+    pub fn set_library_mutated_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .library_mutated_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
+    pub(crate) fn library_mutated_hook(&self) -> LibraryMutatedHookSlot {
+        Arc::clone(&self.library_mutated_hook)
+    }
+
+    pub(crate) fn notify_library_mutated(&self) {
+        let hook = self
+            .library_mutated_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(Arc::clone);
+        if let Some(callback) = hook {
+            callback();
+        }
+    }
+
+    pub(crate) fn subscription_transport(
+        &self,
+    ) -> &Arc<dyn inflow_subscriptions::SubscriptionHttpTransport> {
+        &self.subscription_transport
+    }
+
+    pub(crate) fn power_monitor(&self) -> &Arc<dyn PowerMonitor> {
+        &self.power_monitor
+    }
+
+    pub(crate) fn worker_wakeup(&self) -> &inflow_jobs::worker::WorkerWakeup {
+        &self.worker_wakeup
+    }
+
+    pub(crate) fn notify_subscriptions_mutated(&self) {
+        if let Some(svc) = self.lock_subscription_service().as_ref() {
+            svc.on_mutated();
+        }
+    }
+
+    pub(crate) fn lock_subscription_service(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<crate::subscriptions::SubscriptionService>> {
+        self.subscription_service
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The agent composition runtime (tool ports, audit store, run registry).
@@ -1511,7 +1602,7 @@ impl IwCore {
             lock.record_owner(pool.owner_id());
         }
 
-        let power_monitor: Arc<dyn PowerMonitor> = Arc::new(SystemPowerMonitor::new());
+        let power_monitor = Arc::clone(&self.power_monitor);
         let watch_service = match WatchService::start(
             Arc::clone(&self.db),
             self.objects.clone(),
@@ -1531,6 +1622,21 @@ impl IwCore {
                 return Err(error);
             }
         };
+        let subscription_service = match self.start_subscription_service() {
+            Ok(service) => service,
+            Err(error) => {
+                let mut ws = watch_service;
+                ws.stop();
+                self.watch_hook.detach_watch_sender();
+                let _ = pool.stop();
+                if let Some(ref mut lock) = file_lock {
+                    lock.clear();
+                }
+                drop(file_lock);
+                return Err(error);
+            }
+        };
+        *self.lock_subscription_service() = Some(subscription_service);
         *self.lock_watcher() = Some(watch_service);
         *guard = Some(RunningWorker { pool, file_lock });
         Ok(())
@@ -1544,6 +1650,9 @@ impl IwCore {
     /// A panicked worker thread or a failed lock release, after the pool has
     /// already been shut down.
     pub fn stop_worker(&self) -> Result<()> {
+        if let Some(mut sub_svc) = self.lock_subscription_service().take() {
+            sub_svc.stop();
+        }
         self.watch_hook.detach_watch_sender();
         if let Some(mut watcher) = self.lock_watcher().take() {
             watcher.stop();
@@ -2216,33 +2325,9 @@ impl IwCore {
         let parsed = ItemId::parse(item_id, "item_id")?;
         let canonical = parsed.to_string();
         self.db.write(|transaction| {
-            let item = repositories::get_item(transaction, parsed, false)?
-                .ok_or_else(|| IwError::item_not_found(parsed))?;
-            let created_at = item.created_at();
             let now = utc_now();
-            // A stepped-back wall clock must not place `updated_at` before
-            // `created_at`; the delete marker itself stays the sampled `now`.
-            let deleted = item
-                .with_timestamps(created_at, now.max(created_at))?
-                .with_deleted_at(Some(now));
-            if !repositories::update_item(transaction, &deleted)? {
+            if !soft_delete_item_in_tx(transaction, parsed, now)? {
                 return Err(IwError::item_not_found(parsed));
-            }
-            watch_store::disable_watch_target(transaction, parsed, now)?;
-            store::delete_pipeline_relations_for_item(transaction, parsed)?;
-            for mut narrative in store::narratives_for_item(transaction, parsed)? {
-                if narrative.origin != NARRATIVE_ORIGIN_AGENT {
-                    continue;
-                }
-                narrative.item_ids.retain(|id| id != &canonical);
-                if narrative.item_ids.is_empty() {
-                    store::delete_narrative(transaction, &narrative.id)?;
-                } else {
-                    narrative.status = NARRATIVE_STATUS_STALE.to_owned();
-                    narrative.revision = narrative.revision.saturating_add(1);
-                    narrative.updated_at = now;
-                    store::update_narrative(transaction, &narrative)?;
-                }
             }
             Ok(DeleteItemResult { item_id: canonical })
         })?;
@@ -3606,6 +3691,42 @@ pub(crate) fn item_detail_json(detail: &ItemDetail) -> Value {
     Value::Object(fields)
 }
 
+pub(crate) fn soft_delete_item_in_tx(
+    transaction: &inflow_storage::vectors::WriteTransaction<'_>,
+    parsed: ItemId,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<bool> {
+    let Some(item) = repositories::get_item(transaction, parsed, false)? else {
+        return Ok(false);
+    };
+    let created_at = item.created_at();
+    let deleted = item
+        .with_timestamps(created_at, now.max(created_at))?
+        .with_deleted_at(Some(now));
+    if !repositories::update_item(transaction, &deleted)? {
+        return Ok(false);
+    }
+    let canonical = parsed.to_string();
+    watch_store::disable_watch_target(transaction, parsed, now)?;
+    sub_store::mark_subscription_items_deleted_for_item(transaction, parsed, now)?;
+    store::delete_pipeline_relations_for_item(transaction, parsed)?;
+    for mut narrative in store::narratives_for_item(transaction, parsed)? {
+        if narrative.origin != NARRATIVE_ORIGIN_AGENT {
+            continue;
+        }
+        narrative.item_ids.retain(|id| id != &canonical);
+        if narrative.item_ids.is_empty() {
+            store::delete_narrative(transaction, &narrative.id)?;
+        } else {
+            narrative.status = NARRATIVE_STATUS_STALE.to_owned();
+            narrative.revision = narrative.revision.saturating_add(1);
+            narrative.updated_at = now;
+            store::update_narrative(transaction, &narrative)?;
+        }
+    }
+    Ok(true)
+}
+
 /// Describe where the item came from, exactly like the legacy desktop mapping.
 ///
 /// `label_kind` is populated only for built-in placeholder labels and known
@@ -3621,38 +3742,65 @@ fn item_source(detail: &ItemDetail) -> ItemSource {
         };
     };
 
-    let location = Some(source.uri().to_owned())
-        .filter(|uri| !uri.is_empty() && !uri.starts_with("inline-image:"));
-    let (label, label_kind) = match source.kind() {
-        SourceKind::File => match detail
-            .assets()
-            .first()
-            .map(|asset| asset.original_name().to_owned())
-            .or_else(|| location.as_deref().and_then(file_name))
-        {
-            Some(name) => (name, None),
-            None => (FILE_SOURCE_LABEL.to_owned(), Some("file".to_owned())),
-        },
-        SourceKind::Folder => match location.as_deref().and_then(file_name) {
-            Some(name) => (name, None),
-            None => (FOLDER_SOURCE_LABEL.to_owned(), Some("folder".to_owned())),
-        },
-        SourceKind::Url => match location.as_deref().and_then(url_host) {
-            Some(host) => (host, None),
-            None => (URL_SOURCE_LABEL.to_owned(), Some("url".to_owned())),
-        },
-        SourceKind::Text => match source.source_app() {
-            Some("selection_popup") => ("划词添加".to_owned(), Some("selection_popup".to_owned())),
-            Some("browser_extension") => (
-                "浏览器扩展".to_owned(),
-                Some("browser_extension".to_owned()),
-            ),
-            Some("os_context_menu") => (
-                "系统右键菜单".to_owned(),
-                Some("os_context_menu".to_owned()),
-            ),
-            Some("macos_service") => ("系统服务".to_owned(), Some("macos_service".to_owned())),
-            _ => (TEXT_SOURCE_LABEL.to_owned(), Some("manual".to_owned())),
+    let location = Some(source.uri().to_owned()).filter(|uri| {
+        !uri.is_empty()
+            && !uri.starts_with("inline-image:")
+            && !uri.starts_with("email:")
+            && !uri.starts_with("subscription:")
+    });
+    let sub_name = source
+        .metadata()
+        .get("subscriptionName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (label, label_kind) = match source.source_app() {
+        Some("subscription_feed") => (
+            sub_name
+                .map(str::to_owned)
+                .or_else(|| location.as_deref().and_then(url_host))
+                .unwrap_or_else(|| "RSS 订阅".to_owned()),
+            Some("subscription_feed".to_owned()),
+        ),
+        Some("subscription_email") => (
+            sub_name
+                .map(str::to_owned)
+                .unwrap_or_else(|| "邮件订阅".to_owned()),
+            Some("subscription_email".to_owned()),
+        ),
+        _ => match source.kind() {
+            SourceKind::File => match detail
+                .assets()
+                .first()
+                .map(|asset| asset.original_name().to_owned())
+                .or_else(|| location.as_deref().and_then(file_name))
+            {
+                Some(name) => (name, None),
+                None => (FILE_SOURCE_LABEL.to_owned(), Some("file".to_owned())),
+            },
+            SourceKind::Folder => match location.as_deref().and_then(file_name) {
+                Some(name) => (name, None),
+                None => (FOLDER_SOURCE_LABEL.to_owned(), Some("folder".to_owned())),
+            },
+            SourceKind::Url => match location.as_deref().and_then(url_host) {
+                Some(host) => (host, None),
+                None => (URL_SOURCE_LABEL.to_owned(), Some("url".to_owned())),
+            },
+            SourceKind::Text => match source.source_app() {
+                Some("selection_popup") => {
+                    ("划词添加".to_owned(), Some("selection_popup".to_owned()))
+                }
+                Some("browser_extension") => (
+                    "浏览器扩展".to_owned(),
+                    Some("browser_extension".to_owned()),
+                ),
+                Some("os_context_menu") => (
+                    "系统右键菜单".to_owned(),
+                    Some("os_context_menu".to_owned()),
+                ),
+                Some("macos_service") => ("系统服务".to_owned(), Some("macos_service".to_owned())),
+                _ => (TEXT_SOURCE_LABEL.to_owned(), Some("manual".to_owned())),
+            },
         },
     };
     ItemSource {

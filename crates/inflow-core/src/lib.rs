@@ -35,6 +35,7 @@ mod pipeline;
 mod pipeline_model;
 pub mod presentation;
 mod rag;
+pub mod subscriptions;
 pub mod text;
 pub mod watch;
 pub mod webpage;
@@ -43,7 +44,11 @@ mod wire;
 pub use crate::asset_preview::VisionPreviewResult;
 pub use crate::core::IwCore;
 pub use crate::image_capture::transcode_tiff_to_png;
-pub use crate::watch::{PowerProfile, WatchAutoPipelineMode, WatchPowerMode, WatchSettings};
+pub use crate::subscriptions::{SubscriptionSettings, SUBSCRIPTION_SETTINGS_KEY};
+pub use crate::watch::{
+    PowerEvent, PowerListenerHandle, PowerMonitor, PowerProfile, PowerState, WatchAutoPipelineMode,
+    WatchPowerMode, WatchSettings,
+};
 pub use inflow_agent::AgentMode;
 pub use inflow_domain::enums::{CloudPolicy, ItemType, SecurityLevel, StorageMode};
 pub use inflow_domain::limits::{MAX_IMAGE_INPUT_BYTES, MAX_TEXT_CHARS};

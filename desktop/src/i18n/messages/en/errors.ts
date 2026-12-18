@@ -158,6 +158,12 @@ export const enErrors = {
   "error.code.storage_error": "Local storage operation failed.",
   "error.code.storage_update_forbidden":
     "Changing the data directory is not allowed in the current state.",
+  "error.code.subscription_auth_error":
+    "Subscription authentication failed. Check your credentials.",
+  "error.code.subscription_not_found":
+    "The requested subscription was not found.",
+  "error.code.subscription_sync_error":
+    "Subscription synchronization failed. Please try again.",
   "error.code.text_encoding_error": "Invalid text encoding; unable to decode.",
   "error.code.text_too_large": "Text exceeds the maximum allowed length.",
   "error.code.tool_error": "Tool execution failed.",

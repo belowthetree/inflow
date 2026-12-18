@@ -98,7 +98,8 @@ pub fn exit_code_for(error: &IwError) -> ExitCode {
         | ErrorCode::AgentSessionNotFound
         | ErrorCode::AgentRunNotFound
         | ErrorCode::MemoryNotFound
-        | ErrorCode::MemorySnapshotNotFound => ExitCode::NotFound,
+        | ErrorCode::MemorySnapshotNotFound
+        | ErrorCode::SubscriptionNotFound => ExitCode::NotFound,
         ErrorCode::ValidationError
         | ErrorCode::InvalidQuery
         | ErrorCode::InvalidUrl

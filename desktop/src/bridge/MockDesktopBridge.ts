@@ -43,10 +43,15 @@ import type {
   CloudPolicy,
   ContextMenuSettings,
   ContextMenuSettingsInput,
+  CreateSubscriptionInput,
   DeleteItemResult,
   DeleteJobResult,
   DeleteSearchHistoryResult,
+  DeleteSubscriptionInput,
+  DeleteSubscriptionResult,
   DesktopBridgeInfo,
+  DiscoverFeedsInput,
+  DiscoveredFeedDto,
   EmbeddingDownloadCancelResult,
   EmbeddingDownloadProgress,
   EmbeddingModelInfo,
@@ -59,18 +64,22 @@ import type {
   EntitySearchHit,
   EntitySearchInput,
   EntitySearchResult,
+  ExportOpmlResult,
   FolderEntryDto,
   FolderEntryPageDto,
   FolderSnapshotView,
   HybridSearchHit,
   HybridSearchInput,
   HybridSearchResult,
+  ImportOpmlInput,
+  ImportOpmlResult,
   ItemRelationSummary,
   JobCounts,
   JobDetails,
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  ListSubscriptionRunsInput,
   LocaleSettingsInput,
   LocaleSettingsView,
   MemoryClearBehaviorHistoryInput,
@@ -123,6 +132,14 @@ import type {
   SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
+  SubscriptionDto,
+  SubscriptionRunDto,
+  SubscriptionRuntimeStatus,
+  SubscriptionSettings,
+  SubscriptionSyncResult,
+  SyncAllSubscriptionsResult,
+  TestSubscriptionInput,
+  TestSubscriptionResult,
   TestWebToolsInput,
   TestWebToolsResult,
   UpdateItemInput,
@@ -130,6 +147,7 @@ import type {
   UpdateSettings,
   UpdateSettingsInput,
   UpdateStatus,
+  UpdateSubscriptionInput,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
@@ -144,6 +162,7 @@ import {
   DEFAULT_PARSING_STATUS,
   DEFAULT_SELECTION_EXCLUDED_APPS,
   DEFAULT_SELECTION_HOTKEY,
+  DEFAULT_SUBSCRIPTION_SETTINGS,
   DEFAULT_WATCH_SETTINGS,
   DEFAULT_WEB_TOOLS_SETTINGS,
   DEFAULT_WHISPER_MODEL_STATUS,
@@ -371,6 +390,13 @@ export class MockDesktopBridge implements DesktopBridge {
   private parsingSettings: ParsingSettings = { ...DEFAULT_PARSING_SETTINGS };
   private webToolsSettings: WebToolsSettings = { ...DEFAULT_WEB_TOOLS_SETTINGS };
   private webToolsApiKey: string | null = null;
+  private subscriptionSettings: SubscriptionSettings = {
+    ...DEFAULT_SUBSCRIPTION_SETTINGS,
+  };
+  private subscriptions: SubscriptionDto[] = [];
+  private subscriptionRuns = new Map<string, SubscriptionRunDto[]>();
+  private subscriptionExclusiveItems = new Map<string, Set<string>>();
+  private subscriptionCredentials = new Set<string>();
   private watchSettings: WatchSettings = {
     ...DEFAULT_WATCH_SETTINGS,
     extraIgnorePatterns: [...DEFAULT_WATCH_SETTINGS.extraIgnorePatterns],
@@ -3870,6 +3896,451 @@ export class MockDesktopBridge implements DesktopBridge {
       fetchedTitle: "Mock DeepSeek Fetch Preview",
       contentChars: 1280,
       latencyMs: 18,
+    };
+  }
+
+  async getSubscriptionSettings(): Promise<SubscriptionSettings> {
+    await this.wait();
+    return { ...this.subscriptionSettings };
+  }
+
+  async updateSubscriptionSettings(
+    settings: SubscriptionSettings,
+  ): Promise<SubscriptionSettings> {
+    await this.wait();
+    if (
+      settings.defaultSecurityLevel === "private" &&
+      settings.defaultCloudPolicy === "cloud_allowed"
+    ) {
+      throw new DesktopBridgeError(
+        "private 级别默认策略必须保持 local_only。",
+        "validation_error",
+        { field: "defaultCloudPolicy" },
+      );
+    }
+    this.subscriptionSettings = { ...settings };
+    return { ...this.subscriptionSettings };
+  }
+
+  async getSubscriptionRuntimeStatus(): Promise<SubscriptionRuntimeStatus> {
+    await this.wait();
+    const enabledCount = this.subscriptions.filter(
+      (s) => s.enabled && s.status === "active",
+    ).length;
+    return {
+      running: true,
+      enabled: this.subscriptionSettings.enabled,
+      pausedByPower: false,
+      activeSyncs: 0,
+      totalSubscriptions: this.subscriptions.length,
+      enabledSubscriptions: enabledCount,
+      nextDueAt: this.subscriptions[0]?.nextSyncAt,
+    };
+  }
+
+  async listSubscriptions(): Promise<SubscriptionDto[]> {
+    await this.wait();
+    return this.subscriptions.map((sub) => ({ ...sub }));
+  }
+
+  async discoverFeeds(input: DiscoverFeedsInput): Promise<DiscoveredFeedDto[]> {
+    await this.wait();
+    const raw = input.url.trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new DesktopBridgeError("请输入有效的 HTTP/HTTPS 地址。", "invalid_url", {
+        field: "url",
+      });
+    }
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      throw new DesktopBridgeError("只支持 HTTP/HTTPS 订阅地址。", "security_violation", {
+        field: "url",
+      });
+    }
+    if (!input.allowPrivateNetwork && /^(127\.0\.0\.1|localhost|0\.0\.0\.0)$/i.test(parsed.hostname)) {
+      throw new DesktopBridgeError("已拦截私网或本机回环地址。", "security_violation", {
+        field: "url",
+      });
+    }
+    const base = `${parsed.protocol}//${parsed.host}`;
+    return [
+      {
+        feedUrl: raw.endsWith(".xml") || raw.endsWith(".json") ? raw : `${base}/feed.xml`,
+        kind: raw.endsWith(".json") ? "json_feed" : "rss_atom",
+        title: `${parsed.hostname} Updates`,
+        siteUrl: base,
+        sampleEntries: [
+          {
+            title: "Latest Architecture Dispatch",
+            url: `${base}/posts/latest`,
+            publishedAt: new Date().toISOString(),
+          },
+        ],
+      },
+    ];
+  }
+
+  async testSubscriptionConnection(
+    input: TestSubscriptionInput,
+  ): Promise<TestSubscriptionResult> {
+    await this.wait();
+    let parsed: URL;
+    try {
+      parsed = new URL(input.config.url.trim());
+    } catch {
+      throw new DesktopBridgeError("订阅源地址无效。", "invalid_url", {
+        field: "url",
+      });
+    }
+    return {
+      ok: true,
+      resolvedTitle: `${parsed.hostname} Feed`,
+      resolvedKind: input.kind,
+      sampleCount: 3,
+      mailboxes: [],
+      latencyMs: 21,
+    };
+  }
+
+  async createSubscription(
+    input: CreateSubscriptionInput,
+  ): Promise<SubscriptionDto> {
+    await this.wait();
+    const name = input.name.trim();
+    if (!name) {
+      throw new DesktopBridgeError("订阅名称不能为空。", "validation_error", {
+        field: "name",
+      });
+    }
+    const securityLevel =
+      input.securityLevel ?? this.subscriptionSettings.defaultSecurityLevel;
+    const cloudPolicy =
+      input.cloudPolicy ??
+      (securityLevel === "private"
+        ? "local_only"
+        : this.subscriptionSettings.defaultCloudPolicy);
+    if (securityLevel === "private" && cloudPolicy === "cloud_allowed") {
+      throw new DesktopBridgeError(
+        "private 级订阅条目必须保持 local_only。",
+        "validation_error",
+        { field: "cloudPolicy" },
+      );
+    }
+    const now = new Date().toISOString();
+    const id = this.nextId();
+    const enabled = input.enabled ?? true;
+    const hasCred = Boolean(input.credential);
+    if (hasCred) {
+      this.subscriptionCredentials.add(id);
+    }
+    const created: SubscriptionDto = {
+      id,
+      kind: input.kind,
+      name,
+      enabled,
+      status: enabled ? "active" : "paused",
+      config: { ...input.config },
+      credentialConfigured: hasCred,
+      pollIntervalSec:
+        input.pollIntervalSec ?? this.subscriptionSettings.defaultPollIntervalSec,
+      securityLevel,
+      cloudPolicy,
+      defaultCategory: input.defaultCategory,
+      defaultTags: [...(input.defaultTags ?? [])],
+      autoPipelineMode:
+        input.autoPipelineMode ?? this.subscriptionSettings.defaultAutoPipelineMode,
+      maxItemsPerSync:
+        input.maxItemsPerSync ?? this.subscriptionSettings.defaultMaxItemsPerSync,
+      ingestedCount: 0,
+      nextSyncAt: enabled ? now : undefined,
+      consecutiveFailures: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.subscriptions.unshift(created);
+    this.subscriptionRuns.set(id, []);
+    this.subscriptionExclusiveItems.set(id, new Set());
+    if (input.syncImmediately && enabled) {
+      const synced = await this.syncSubscriptionNow(id);
+      return synced.subscription;
+    }
+    return { ...created };
+  }
+
+  async updateSubscription(
+    input: UpdateSubscriptionInput,
+  ): Promise<SubscriptionDto> {
+    await this.wait();
+    const idx = this.subscriptions.findIndex((s) => s.id === input.id);
+    if (idx < 0) {
+      throw new DesktopBridgeError("订阅不存在。", "subscription_not_found");
+    }
+    const current = this.subscriptions[idx];
+    const nextSec = input.securityLevel ?? current.securityLevel;
+    const nextCloud =
+      input.cloudPolicy ??
+      (input.securityLevel === "private" ? "local_only" : current.cloudPolicy);
+    if (nextSec === "private" && nextCloud === "cloud_allowed") {
+      throw new DesktopBridgeError(
+        "private 级订阅条目必须保持 local_only。",
+        "validation_error",
+        { field: "cloudPolicy" },
+      );
+    }
+    if (input.clearCredential) {
+      this.subscriptionCredentials.delete(current.id);
+    } else if (input.credential) {
+      this.subscriptionCredentials.add(current.id);
+    }
+    const enabled = input.enabled ?? current.enabled;
+    const updated: SubscriptionDto = {
+      ...current,
+      name: input.name !== undefined ? input.name.trim() : current.name,
+      enabled,
+      status: enabled ? "active" : "paused",
+      config: input.config ?? current.config,
+      credentialConfigured: this.subscriptionCredentials.has(current.id),
+      pollIntervalSec: input.pollIntervalSec ?? current.pollIntervalSec,
+      securityLevel: nextSec,
+      cloudPolicy: nextCloud,
+      defaultCategory: input.clearDefaultCategory
+        ? undefined
+        : input.defaultCategory !== undefined
+          ? input.defaultCategory
+          : current.defaultCategory,
+      defaultTags: input.defaultTags ?? current.defaultTags,
+      autoPipelineMode: input.autoPipelineMode ?? current.autoPipelineMode,
+      maxItemsPerSync: input.maxItemsPerSync ?? current.maxItemsPerSync,
+      updatedAt: new Date().toISOString(),
+    };
+    this.subscriptions[idx] = updated;
+    return { ...updated };
+  }
+
+  async deleteSubscription(
+    input: DeleteSubscriptionInput,
+  ): Promise<DeleteSubscriptionResult> {
+    await this.wait();
+    const idx = this.subscriptions.findIndex((s) => s.id === input.id);
+    if (idx < 0) {
+      throw new DesktopBridgeError("订阅不存在。", "subscription_not_found");
+    }
+    const exclusiveSet =
+      this.subscriptionExclusiveItems.get(input.id) ?? new Set<string>();
+    let deletedExclusiveItems = 0;
+    if (input.deleteIngestedItems && exclusiveSet.size > 0) {
+      const before = this.items.length;
+      this.items = this.items.filter((item) => !exclusiveSet.has(item.id));
+      deletedExclusiveItems = before - this.items.length;
+    }
+    this.subscriptions.splice(idx, 1);
+    this.subscriptionRuns.delete(input.id);
+    this.subscriptionExclusiveItems.delete(input.id);
+    this.subscriptionCredentials.delete(input.id);
+    return {
+      id: input.id,
+      deletedExclusiveItems,
+      retainedSharedItems: 0,
+    };
+  }
+
+  async syncSubscriptionNow(id: string): Promise<SubscriptionSyncResult> {
+    await this.wait();
+    const idx = this.subscriptions.findIndex((s) => s.id === id);
+    if (idx < 0) {
+      throw new DesktopBridgeError("订阅不存在。", "subscription_not_found");
+    }
+    const sub = this.subscriptions[idx];
+    const now = new Date().toISOString();
+    const itemId = this.nextId();
+    const articleUrl = `${sub.config.url.replace(/\/+$/, "")}#${itemId}`;
+    const existingShared = this.items.some(
+      (it) => it.source.location === articleUrl && !it.deletedAt,
+    );
+    let ingestedCount = 0;
+    let dedupedCount = 0;
+    if (existingShared) {
+      dedupedCount = 1;
+    } else {
+      ingestedCount = 1;
+      const newItem: LibraryItem = {
+        id: itemId,
+        primaryType: "webpage",
+        title: `${sub.name} — 新文章摘要`,
+        content: `来自 ${sub.name} (${sub.config.url}) 的示例订阅文章摘要。`,
+        summary: `来自 ${sub.name} 的自动收入摘要。`,
+        securityLevel: sub.securityLevel,
+        cloudPolicy: sub.cloudPolicy,
+        category: sub.defaultCategory ?? "资讯",
+        format: "markdown",
+        tags: [...sub.defaultTags],
+        source: {
+          kind: "url",
+          label: sub.name,
+          labelKind: "subscription_feed",
+          location: articleUrl,
+        },
+        hasSecret: false,
+        saveMode: "inline",
+        createdAt: now,
+        updatedAt: now,
+        revision: 1,
+      };
+      this.items.unshift(newItem);
+      const set = this.subscriptionExclusiveItems.get(id) ?? new Set<string>();
+      set.add(itemId);
+      this.subscriptionExclusiveItems.set(id, set);
+    }
+
+    const run: SubscriptionRunDto = {
+      id: this.nextId(),
+      subscriptionId: id,
+      trigger: "manual",
+      status: "succeeded",
+      fetchedCount: 1,
+      ingestedCount,
+      dedupedCount,
+      filteredCount: 0,
+      startedAt: now,
+      finishedAt: now,
+      durationMs: 18,
+    };
+    const runs = this.subscriptionRuns.get(id) ?? [];
+    runs.unshift(run);
+    this.subscriptionRuns.set(id, runs.slice(0, 50));
+
+    const updated: SubscriptionDto = {
+      ...sub,
+      status: "active",
+      ingestedCount: sub.ingestedCount + ingestedCount,
+      lastSyncedAt: now,
+      consecutiveFailures: 0,
+      latestRun: run,
+      updatedAt: now,
+    };
+    this.subscriptions[idx] = updated;
+    return {
+      subscription: { ...updated },
+      run,
+      enqueuedJobs: ingestedCount,
+    };
+  }
+
+  async syncAllSubscriptions(): Promise<SyncAllSubscriptionsResult> {
+    await this.wait();
+    const active = this.subscriptions.filter(
+      (s) => s.enabled && s.status === "active",
+    );
+    const results: SubscriptionSyncResult[] = [];
+    let totalIngested = 0;
+    for (const sub of active) {
+      const res = await this.syncSubscriptionNow(sub.id);
+      results.push(res);
+      totalIngested += res.run.ingestedCount;
+    }
+    return {
+      results,
+      totalIngested,
+      failedCount: 0,
+    };
+  }
+
+  async listSubscriptionRuns(
+    input: ListSubscriptionRunsInput,
+  ): Promise<SubscriptionRunDto[]> {
+    await this.wait();
+    const runs = this.subscriptionRuns.get(input.subscriptionId);
+    if (!runs) {
+      throw new DesktopBridgeError("订阅不存在。", "subscription_not_found");
+    }
+    const offset = input.offset ?? 0;
+    const limit = input.limit ?? 20;
+    return runs.slice(offset, offset + limit);
+  }
+
+  async importOpml(input: ImportOpmlInput): Promise<ImportOpmlResult> {
+    await this.wait();
+    const matches = [
+      ...input.opmlXml.matchAll(/<outline\b([^>]*?)\/?>/gi),
+    ];
+    const existingUrls = new Set(
+      this.subscriptions.map((s) => s.config.url.toLowerCase()),
+    );
+    const createdIds: string[] = [];
+    let skippedDuplicateCount = 0;
+
+    for (const match of matches) {
+      const attrs = match[1];
+      const xmlUrl = attrs.match(/\bxmlUrl\s*=\s*"([^"]+)"/i)?.[1]?.trim();
+      if (!xmlUrl) continue;
+      if (existingUrls.has(xmlUrl.toLowerCase())) {
+        skippedDuplicateCount += 1;
+        continue;
+      }
+      existingUrls.add(xmlUrl.toLowerCase());
+      const title =
+        attrs.match(/\btitle\s*=\s*"([^"]+)"/i)?.[1]?.trim() ||
+        attrs.match(/\btext\s*=\s*"([^"]+)"/i)?.[1]?.trim() ||
+        xmlUrl;
+      const created = await this.createSubscription({
+        kind: "rss_atom",
+        name: title,
+        config: {
+          url: xmlUrl,
+          contentMode: input.defaultContentMode ?? "feed_content",
+          allowPrivateNetwork: input.allowPrivateNetwork,
+          filters: {
+            includeKeywords: [],
+            excludeKeywords: [],
+            allowedSenders: [],
+            blockedSenders: [],
+            requireListUnsubscribe: false,
+          },
+          initialMaxItems: 20,
+          followItemUpdates: false,
+        },
+        pollIntervalSec: input.pollIntervalSec,
+        securityLevel: input.securityLevel,
+        cloudPolicy: input.cloudPolicy,
+        autoPipelineMode: input.autoPipelineMode,
+        defaultTags: [],
+      });
+      createdIds.push(created.id);
+    }
+
+    return {
+      createdCount: createdIds.length,
+      skippedDuplicateCount,
+      createdIds,
+    };
+  }
+
+  async exportOpml(): Promise<ExportOpmlResult> {
+    await this.wait();
+    const esc = (raw: string) =>
+      raw
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const lines = this.subscriptions.map(
+      (sub) =>
+        `    <outline type="rss" text="${esc(sub.name)}" title="${esc(sub.name)}" xmlUrl="${esc(sub.config.url)}" />`,
+    );
+    const opmlXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<opml version="2.0">',
+      "  <head><title>inflow Subscriptions</title></head>",
+      "  <body>",
+      ...lines,
+      "  </body>",
+      "</opml>",
+    ].join("\n");
+    return {
+      opmlXml,
+      exportedCount: this.subscriptions.length,
     };
   }
 

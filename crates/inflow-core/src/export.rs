@@ -24,18 +24,20 @@ use crate::dto::{
     AssetPreviewMeta, BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureFolderInput,
     CaptureFolderResult, CapturePathResult, CaptureSecretInput, CaptureSecretResult,
     CaptureTextInput, CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary,
-    ClearJobsResult, ClearSearchHistoryInput, ClearSearchHistoryResult, DeleteItemResult,
-    DeleteJobResult, DeleteSearchHistoryResult, EmbeddingDownloadCancelResult,
-    EmbeddingDownloadProgress, EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage,
-    EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
-    EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
-    EntitySearchResult, FolderAnalysisDto, FolderCardSummary, FolderDiffDto, FolderEntryDto,
-    FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto, FolderHealth,
-    FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto, FolderSnapshotView,
-    FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit, HybridSearchInput,
-    HybridSearchResult, ItemRelationSummary, ItemWatchStatus, JobCounts, JobDetails, JobStatus,
-    LibraryItem, LinkedWebpageSummary, ListFolderEntriesInput, Locale, LocalePreference,
-    LocaleSettingsInput, LocaleSettingsView, MemoryClearBehaviorHistoryInput,
+    ClearJobsResult, ClearSearchHistoryInput, ClearSearchHistoryResult, CreateSubscriptionInput,
+    DeleteItemResult, DeleteJobResult, DeleteSearchHistoryResult, DeleteSubscriptionInput,
+    DeleteSubscriptionResult, DiscoverFeedsInput, DiscoveredEntryPreviewDto, DiscoveredFeedDto,
+    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
+    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
+    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit,
+    EntitySearchInput, EntitySearchResult, ExportOpmlResult, FolderAnalysisDto, FolderCardSummary,
+    FolderDiffDto, FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto,
+    FolderFormatBreakdownDto, FolderHealth, FolderLargestFileDto, FolderPreviewImageDto,
+    FolderRecommendedFileDto, FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto,
+    HybridSearchHit, HybridSearchInput, HybridSearchResult, ImportOpmlInput, ImportOpmlResult,
+    ItemRelationSummary, ItemWatchStatus, JobCounts, JobDetails, JobStatus, LibraryItem,
+    LinkedWebpageSummary, ListFolderEntriesInput, ListSubscriptionRunsInput, Locale,
+    LocalePreference, LocaleSettingsInput, LocaleSettingsView, MemoryClearBehaviorHistoryInput,
     MemoryClearBehaviorHistoryResult, MemoryConfirmationInput, MemoryConfirmationResult,
     MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary, MemoryFeedbackInput,
     MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList, ModelListInput, ModelProbe,
@@ -49,8 +51,13 @@ use crate::dto::{
     PromoteFolderFileResult, ReanalyzeItemResult, RecordSearchHistoryInput, RelocateFolderInput,
     RescanFolderResult, RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters,
     SearchHistoryKind, SearchHistoryPage, SearchItemsResult, SetItemWatchModeInput,
-    SnapshotPreviewMeta, StorageSettings, StorageSource, TestWebToolsInput, TestWebToolsResult,
-    UpdateItemInput, UpdateSecretInput, UpdateWebToolsSettingsInput, WatchAutoPipelineMode,
+    SnapshotPreviewMeta, StorageSettings, StorageSource, SubscriptionAutoPipelineMode,
+    SubscriptionCredentialInput, SubscriptionDto, SubscriptionFeedConfigDto,
+    SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionKind, SubscriptionRunDto,
+    SubscriptionRunStatus, SubscriptionRunTrigger, SubscriptionRuntimeStatus, SubscriptionSettings,
+    SubscriptionStatus, SubscriptionSyncResult, SyncAllSubscriptionsResult, TestSubscriptionInput,
+    TestSubscriptionResult, TestWebToolsInput, TestWebToolsResult, UpdateItemInput,
+    UpdateSecretInput, UpdateSubscriptionInput, UpdateWebToolsSettingsInput, WatchAutoPipelineMode,
     WatchPowerMode, WatchReconcileResult, WatchRuntimeStatus, WatchSettings, WebToolsSettings,
     WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
     WhisperModelProfileInfo, WhisperModelStatus,
@@ -235,6 +242,35 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     AiOutputLanguage::export_all(&config)?;
     LocaleSettingsView::export_all(&config)?;
     LocaleSettingsInput::export_all(&config)?;
+    // External subscriptions.
+    SubscriptionKind::export_all(&config)?;
+    SubscriptionStatus::export_all(&config)?;
+    SubscriptionAutoPipelineMode::export_all(&config)?;
+    SubscriptionRunTrigger::export_all(&config)?;
+    SubscriptionRunStatus::export_all(&config)?;
+    SubscriptionFeedContentMode::export_all(&config)?;
+    SubscriptionFilterRulesDto::export_all(&config)?;
+    SubscriptionFeedConfigDto::export_all(&config)?;
+    SubscriptionCredentialInput::export_all(&config)?;
+    SubscriptionSettings::export_all(&config)?;
+    DiscoverFeedsInput::export_all(&config)?;
+    DiscoveredEntryPreviewDto::export_all(&config)?;
+    DiscoveredFeedDto::export_all(&config)?;
+    TestSubscriptionInput::export_all(&config)?;
+    TestSubscriptionResult::export_all(&config)?;
+    CreateSubscriptionInput::export_all(&config)?;
+    UpdateSubscriptionInput::export_all(&config)?;
+    DeleteSubscriptionInput::export_all(&config)?;
+    DeleteSubscriptionResult::export_all(&config)?;
+    SubscriptionRunDto::export_all(&config)?;
+    SubscriptionDto::export_all(&config)?;
+    SubscriptionSyncResult::export_all(&config)?;
+    SyncAllSubscriptionsResult::export_all(&config)?;
+    SubscriptionRuntimeStatus::export_all(&config)?;
+    ListSubscriptionRunsInput::export_all(&config)?;
+    ImportOpmlInput::export_all(&config)?;
+    ImportOpmlResult::export_all(&config)?;
+    ExportOpmlResult::export_all(&config)?;
     write_index(output)
 }
 

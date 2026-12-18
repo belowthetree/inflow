@@ -310,12 +310,26 @@ const SOURCE_KIND_KEYS: Readonly<Record<string, NoParamMessageKey>> = {
   browser_extension: "catalog.source.browser_extension",
   os_context_menu: "catalog.source.os_context_menu",
   macos_service: "catalog.source.macos_service",
+  subscription_feed: "catalog.source.subscription_feed",
+  subscription_email: "catalog.source.subscription_email",
 };
 
 export function displaySourceLabel(
   source: Pick<ItemSource, "label" | "labelKind">,
   locale: Locale = getLocale(),
 ): string {
+  const trimmed = source.label.trim();
+  if (
+    (source.labelKind === "subscription_feed" ||
+      source.labelKind === "subscription_email") &&
+    trimmed.length > 0 &&
+    // i18n-allow: core fallback placeholder label
+    trimmed !== "RSS 订阅" &&
+    // i18n-allow: core fallback placeholder label
+    trimmed !== "邮件订阅"
+  ) {
+    return trimmed;
+  }
   const key = source.labelKind ? SOURCE_KIND_KEYS[source.labelKind] : undefined;
   return key ? lookup(locale, key) : source.label;
 }

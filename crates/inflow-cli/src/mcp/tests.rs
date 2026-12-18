@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use inflow_core::IwCore;
+use inflow_core::{CloudPolicy, IwCore, SecurityLevel};
 use inflow_testkit::TempDataDir;
 use serde_json::{json, Value};
 
@@ -898,7 +898,7 @@ const UNKNOWN_ID: &str = "00000000-0000-0000-0000-000000000000";
 
 #[test]
 fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
-    assert_eq!(INFO_TOOL_NAMES.len(), 15);
+    assert_eq!(INFO_TOOL_NAMES.len(), 16);
     for name in [
         "info_job_details",
         "info_pipeline_settings_get",
@@ -909,6 +909,7 @@ fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
         "info_entity_search",
         "info_folder_entries",
         "info_view_image",
+        "info_subscriptions_list",
     ] {
         assert!(INFO_TOOL_NAMES.contains(&name), "missing {name}");
     }
@@ -949,6 +950,7 @@ fn new_read_tools_are_registered_and_deny_reads_when_disabled() {
                 ..InfoViewImageInput::default()
             })
             .structured,
+        no_read.info_subscriptions_list(),
     ] {
         assert_eq!(error_code(&payload), "read_not_allowed");
     }
@@ -1583,4 +1585,112 @@ fn info_view_image_serves_bounded_jpeg_and_blocks_local_only_and_secret() {
     });
     assert!(denied_secret.image.is_none());
     assert_eq!(error_code(&denied_secret.structured), "security_violation");
+}
+
+#[test]
+fn info_subscriptions_list_returns_metadata_and_redacts_secrets_and_privacy_config() {
+    let fixture = fixture();
+    let token = "super-secret-sub-token-xyz";
+    let secret_url = "https://private-intranet.example.com/secret-weekly.xml";
+    let include_kw = "classified-project";
+    let exclude_kw = "internal-noise";
+    let category = "SensitiveCategory";
+    let tag = "sensitive-tag";
+
+    let config: inflow_core::dto::SubscriptionFeedConfigDto = serde_json::from_value(json!({
+        "url": secret_url,
+        "allowPrivateNetwork": true,
+        "filters": {
+            "includeKeywords": [include_kw],
+            "excludeKeywords": [exclude_kw],
+        }
+    }))
+    .expect("feed config");
+    let created = fixture
+        .core
+        .create_subscription(inflow_core::dto::CreateSubscriptionInput {
+            kind: inflow_core::dto::SubscriptionKind::RssAtom,
+            name: "Weekly Dispatch".to_owned(),
+            config,
+            credential: Some(inflow_core::dto::SubscriptionCredentialInput::HttpBearer {
+                header_name: None,
+                token: token.to_owned(),
+            }),
+            poll_interval_sec: Some(900),
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            default_category: Some(category.to_owned()),
+            default_tags: vec![tag.to_owned()],
+            auto_pipeline_mode: Some(inflow_core::dto::SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: Some(25),
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create subscription");
+
+    let tools = McpTools::new(&fixture.core, McpPolicy::default());
+    let payload = tools.info_subscriptions_list();
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert_eq!(payload["count"], 1);
+    assert_eq!(payload["runtime"]["total_subscriptions"], 1);
+    let sub_obj = payload["subscriptions"][0]
+        .as_object()
+        .expect("subscription summary object");
+    assert_eq!(sub_obj["id"], created.id);
+    assert_eq!(sub_obj["name"], "Weekly Dispatch");
+    assert_eq!(sub_obj["kind"], "rss_atom");
+    assert_eq!(sub_obj["enabled"], true);
+    assert_eq!(sub_obj["status"], "active");
+    assert_eq!(sub_obj["ingested_count"], 0);
+    assert_eq!(sub_obj["consecutive_failures"], 0);
+
+    for forbidden_key in [
+        "config",
+        "url",
+        "filters",
+        "includeKeywords",
+        "excludeKeywords",
+        "securityLevel",
+        "security_level",
+        "cloudPolicy",
+        "cloud_policy",
+        "defaultCategory",
+        "default_category",
+        "defaultTags",
+        "default_tags",
+        "autoPipelineMode",
+        "auto_pipeline_mode",
+        "pollIntervalSec",
+        "poll_interval_sec",
+        "maxItemsPerSync",
+        "max_items_per_sync",
+        "credentialConfigured",
+        "credential_configured",
+        "lastErrorMessage",
+        "last_error_message",
+        "latestRun",
+        "latest_run",
+    ] {
+        assert!(
+            !sub_obj.contains_key(forbidden_key),
+            "MCP subscription summary must not expose `{forbidden_key}`: {sub_obj:?}"
+        );
+    }
+
+    let encoded = serde_json::to_string(&payload).expect("serialize");
+    for sensitive in [
+        token,
+        secret_url,
+        include_kw,
+        exclude_kw,
+        category,
+        tag,
+        "local_only",
+        "private",
+    ] {
+        assert!(
+            !encoded.contains(sensitive),
+            "MCP subscription output must never expose `{sensitive}`: {encoded}"
+        );
+    }
 }

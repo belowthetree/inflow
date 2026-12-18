@@ -23,6 +23,7 @@ pub mod memory;
 pub mod models;
 pub mod pipeline;
 pub mod settings;
+pub mod subscriptions;
 pub mod updater;
 pub mod watch;
 pub mod whisper;

@@ -33,10 +33,15 @@ import type {
   ContextMenuSettings,
   ContextMenuSettingsInput,
   CoreCommandErrorPayload,
+  CreateSubscriptionInput,
   DeleteItemResult,
   DeleteJobResult,
   DeleteSearchHistoryResult,
+  DeleteSubscriptionInput,
+  DeleteSubscriptionResult,
   DesktopBridgeInfo,
+  DiscoverFeedsInput,
+  DiscoveredFeedDto,
   EmbeddingDownloadCancelResult,
   EmbeddingDownloadProgress,
   EmbeddingModelsStatus,
@@ -46,16 +51,20 @@ import type {
   EmbeddingVectorStatus,
   EntitySearchInput,
   EntitySearchResult,
+  ExportOpmlResult,
   FolderEntryPageDto,
   FolderSnapshotView,
   HybridSearchInput,
   HybridSearchResult,
+  ImportOpmlInput,
+  ImportOpmlResult,
   ItemRelationSummary,
   JobCounts,
   JobDetails,
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  ListSubscriptionRunsInput,
   LocaleSettingsInput,
   LocaleSettingsView,
   MemoryClearBehaviorHistoryInput,
@@ -102,6 +111,14 @@ import type {
   SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
+  SubscriptionDto,
+  SubscriptionRunDto,
+  SubscriptionRuntimeStatus,
+  SubscriptionSettings,
+  SubscriptionSyncResult,
+  SyncAllSubscriptionsResult,
+  TestSubscriptionInput,
+  TestSubscriptionResult,
   TestWebToolsInput,
   TestWebToolsResult,
   UpdateItemInput,
@@ -109,6 +126,7 @@ import type {
   UpdateSettings,
   UpdateSettingsInput,
   UpdateStatus,
+  UpdateSubscriptionInput,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
   WatchRuntimeStatus,
@@ -805,6 +823,82 @@ export class TauriDesktopBridge implements DesktopBridge {
     return this.call<TestWebToolsResult>("test_web_tools", {
       input: input ?? {},
     });
+  }
+
+  async getSubscriptionSettings(): Promise<SubscriptionSettings> {
+    return this.call<SubscriptionSettings>("get_subscription_settings");
+  }
+
+  async updateSubscriptionSettings(
+    settings: SubscriptionSettings,
+  ): Promise<SubscriptionSettings> {
+    return this.call<SubscriptionSettings>("update_subscription_settings", {
+      settings,
+    });
+  }
+
+  async getSubscriptionRuntimeStatus(): Promise<SubscriptionRuntimeStatus> {
+    return this.call<SubscriptionRuntimeStatus>(
+      "get_subscription_runtime_status",
+    );
+  }
+
+  async listSubscriptions(): Promise<SubscriptionDto[]> {
+    return this.call<SubscriptionDto[]>("list_subscriptions");
+  }
+
+  async discoverFeeds(input: DiscoverFeedsInput): Promise<DiscoveredFeedDto[]> {
+    return this.call<DiscoveredFeedDto[]>("discover_feeds", { input });
+  }
+
+  async testSubscriptionConnection(
+    input: TestSubscriptionInput,
+  ): Promise<TestSubscriptionResult> {
+    return this.call<TestSubscriptionResult>("test_subscription_connection", {
+      input,
+    });
+  }
+
+  async createSubscription(
+    input: CreateSubscriptionInput,
+  ): Promise<SubscriptionDto> {
+    return this.call<SubscriptionDto>("create_subscription", { input });
+  }
+
+  async updateSubscription(
+    input: UpdateSubscriptionInput,
+  ): Promise<SubscriptionDto> {
+    return this.call<SubscriptionDto>("update_subscription", { input });
+  }
+
+  async deleteSubscription(
+    input: DeleteSubscriptionInput,
+  ): Promise<DeleteSubscriptionResult> {
+    return this.call<DeleteSubscriptionResult>("delete_subscription", {
+      input,
+    });
+  }
+
+  async syncSubscriptionNow(id: string): Promise<SubscriptionSyncResult> {
+    return this.call<SubscriptionSyncResult>("sync_subscription_now", { id });
+  }
+
+  async syncAllSubscriptions(): Promise<SyncAllSubscriptionsResult> {
+    return this.call<SyncAllSubscriptionsResult>("sync_all_subscriptions");
+  }
+
+  async listSubscriptionRuns(
+    input: ListSubscriptionRunsInput,
+  ): Promise<SubscriptionRunDto[]> {
+    return this.call<SubscriptionRunDto[]>("list_subscription_runs", { input });
+  }
+
+  async importOpml(input: ImportOpmlInput): Promise<ImportOpmlResult> {
+    return this.call<ImportOpmlResult>("import_opml", { input });
+  }
+
+  async exportOpml(): Promise<ExportOpmlResult> {
+    return this.call<ExportOpmlResult>("export_opml");
   }
 
   async getUpdateSettings(): Promise<UpdateSettings> {

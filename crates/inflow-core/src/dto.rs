@@ -2744,3 +2744,537 @@ pub struct LocaleSettingsInput {
     #[ts(optional)]
     pub ai_output_language: Option<AiOutputLanguage>,
 }
+
+// ---------------------------------------------------------------------------
+// External Subscriptions (RSS / Atom / JSON Feed / OPML)
+// ---------------------------------------------------------------------------
+
+pub use crate::subscriptions::SubscriptionSettings;
+pub use inflow_domain::enums::{
+    SubscriptionAutoPipelineMode, SubscriptionKind, SubscriptionRunStatus, SubscriptionRunTrigger,
+    SubscriptionStatus,
+};
+
+/// Feed article extraction strategy surfaced over IPC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionFeedContentMode {
+    #[default]
+    FeedContent,
+    FullArticle,
+}
+
+impl From<SubscriptionFeedContentMode> for inflow_subscriptions::FeedContentMode {
+    fn from(value: SubscriptionFeedContentMode) -> Self {
+        match value {
+            SubscriptionFeedContentMode::FeedContent => Self::FeedContent,
+            SubscriptionFeedContentMode::FullArticle => Self::FullArticle,
+        }
+    }
+}
+
+impl From<inflow_subscriptions::FeedContentMode> for SubscriptionFeedContentMode {
+    fn from(value: inflow_subscriptions::FeedContentMode) -> Self {
+        match value {
+            inflow_subscriptions::FeedContentMode::FeedContent => Self::FeedContent,
+            inflow_subscriptions::FeedContentMode::FullArticle => Self::FullArticle,
+        }
+    }
+}
+
+/// Include/exclude keyword and sender rules persisted on a subscription.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubscriptionFilterRulesDto {
+    pub include_keywords: Vec<String>,
+    pub exclude_keywords: Vec<String>,
+    pub allowed_senders: Vec<String>,
+    pub blocked_senders: Vec<String>,
+    pub require_list_unsubscribe: bool,
+}
+
+impl From<inflow_subscriptions::SubscriptionFilterRules> for SubscriptionFilterRulesDto {
+    fn from(value: inflow_subscriptions::SubscriptionFilterRules) -> Self {
+        Self {
+            include_keywords: value.include_keywords,
+            exclude_keywords: value.exclude_keywords,
+            allowed_senders: value.allowed_senders,
+            blocked_senders: value.blocked_senders,
+            require_list_unsubscribe: value.require_list_unsubscribe,
+        }
+    }
+}
+
+impl From<SubscriptionFilterRulesDto> for inflow_subscriptions::SubscriptionFilterRules {
+    fn from(value: SubscriptionFilterRulesDto) -> Self {
+        Self {
+            include_keywords: value.include_keywords,
+            exclude_keywords: value.exclude_keywords,
+            allowed_senders: value.allowed_senders,
+            blocked_senders: value.blocked_senders,
+            require_list_unsubscribe: value.require_list_unsubscribe,
+        }
+    }
+}
+
+const fn default_sub_initial_items_dto() -> u32 {
+    inflow_domain::limits::DEFAULT_SUBSCRIPTION_INITIAL_ITEMS
+}
+
+/// Normalized feed connector configuration stored cleanly without secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionFeedConfigDto {
+    pub url: String,
+    #[serde(default)]
+    pub content_mode: SubscriptionFeedContentMode,
+    #[serde(default)]
+    pub allow_private_network: bool,
+    #[serde(default)]
+    pub filters: SubscriptionFilterRulesDto,
+    #[serde(default = "default_sub_initial_items_dto")]
+    pub initial_max_items: u32,
+    #[serde(default)]
+    pub follow_item_updates: bool,
+}
+
+impl From<inflow_subscriptions::FeedSubscriptionConfig> for SubscriptionFeedConfigDto {
+    fn from(value: inflow_subscriptions::FeedSubscriptionConfig) -> Self {
+        Self {
+            url: value.url,
+            content_mode: value.content_mode.into(),
+            allow_private_network: value.allow_private_network,
+            filters: value.filters.into(),
+            initial_max_items: value.initial_max_items,
+            follow_item_updates: value.follow_item_updates,
+        }
+    }
+}
+
+impl From<SubscriptionFeedConfigDto> for inflow_subscriptions::FeedSubscriptionConfig {
+    fn from(value: SubscriptionFeedConfigDto) -> Self {
+        Self {
+            url: value.url,
+            content_mode: value.content_mode.into(),
+            allow_private_network: value.allow_private_network,
+            filters: value.filters.into(),
+            initial_max_items: value.initial_max_items,
+            follow_item_updates: value.follow_item_updates,
+        }
+    }
+}
+
+/// Write-only HTTP authentication credential supplied when creating, editing,
+/// discovering, or testing a subscription. Deliberately NEVER derives `Debug`
+/// or `Serialize` so tokens/passwords cannot leak over logs or read DTOs.
+#[derive(Clone, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SubscriptionCredentialInput {
+    HttpBearer {
+        #[serde(default)]
+        #[ts(optional)]
+        header_name: Option<String>,
+        token: String,
+    },
+    HttpBasic {
+        username: String,
+        password: String,
+    },
+}
+
+impl From<SubscriptionCredentialInput> for inflow_subscriptions::SubscriptionCredential {
+    fn from(value: SubscriptionCredentialInput) -> Self {
+        match value {
+            SubscriptionCredentialInput::HttpBearer { header_name, token } => {
+                Self::HttpBearer { header_name, token }
+            }
+            SubscriptionCredentialInput::HttpBasic { username, password } => {
+                Self::HttpBasic { username, password }
+            }
+        }
+    }
+}
+
+/// Input accepted by `discover_feeds`.
+#[derive(Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverFeedsInput {
+    pub url: String,
+    #[serde(default)]
+    pub allow_private_network: bool,
+    #[serde(default)]
+    #[ts(optional)]
+    pub credential: Option<SubscriptionCredentialInput>,
+}
+
+impl std::fmt::Debug for DiscoverFeedsInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscoverFeedsInput")
+            .field("url", &self.url)
+            .field("allow_private_network", &self.allow_private_network)
+            .field(
+                "credential",
+                &self.credential.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
+}
+
+/// Preview entry shown when discovering feeds from a website URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredEntryPreviewDto {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub published_at: Option<String>,
+}
+
+/// Discovered candidate feed returned by `discover_feeds`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredFeedDto {
+    pub feed_url: String,
+    pub kind: SubscriptionKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_url: Option<String>,
+    pub sample_entries: Vec<DiscoveredEntryPreviewDto>,
+}
+
+/// Probe request accepted by `test_subscription_connection`.
+#[derive(Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TestSubscriptionInput {
+    pub kind: SubscriptionKind,
+    pub config: SubscriptionFeedConfigDto,
+    #[serde(default)]
+    #[ts(optional)]
+    pub credential: Option<SubscriptionCredentialInput>,
+}
+
+impl std::fmt::Debug for TestSubscriptionInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestSubscriptionInput")
+            .field("kind", &self.kind)
+            .field("config", &self.config)
+            .field(
+                "credential",
+                &self.credential.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
+}
+
+/// Outcome returned by `test_subscription_connection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TestSubscriptionResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolved_title: Option<String>,
+    pub resolved_kind: SubscriptionKind,
+    pub sample_count: u32,
+    pub mailboxes: Vec<String>,
+    pub latency_ms: u32,
+}
+
+/// Input accepted by `create_subscription`.
+#[derive(Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSubscriptionInput {
+    pub kind: SubscriptionKind,
+    pub name: String,
+    pub config: SubscriptionFeedConfigDto,
+    #[serde(default)]
+    #[ts(optional)]
+    pub credential: Option<SubscriptionCredentialInput>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub poll_interval_sec: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub security_level: Option<SecurityLevel>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub default_category: Option<String>,
+    #[serde(default)]
+    pub default_tags: Vec<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub auto_pipeline_mode: Option<SubscriptionAutoPipelineMode>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_items_per_sync: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub sync_immediately: Option<bool>,
+}
+
+impl std::fmt::Debug for CreateSubscriptionInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateSubscriptionInput")
+            .field("kind", &self.kind)
+            .field("name", &self.name)
+            .field("config", &self.config)
+            .field(
+                "credential",
+                &self.credential.as_ref().map(|_| "[redacted]"),
+            )
+            .field("poll_interval_sec", &self.poll_interval_sec)
+            .field("security_level", &self.security_level)
+            .field("cloud_policy", &self.cloud_policy)
+            .finish()
+    }
+}
+
+/// Partial update accepted by `update_subscription`.
+#[derive(Clone, Default, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSubscriptionInput {
+    pub id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub config: Option<SubscriptionFeedConfigDto>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub credential: Option<SubscriptionCredentialInput>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub clear_credential: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub poll_interval_sec: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub security_level: Option<SecurityLevel>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub default_category: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub clear_default_category: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub default_tags: Option<Vec<String>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub auto_pipeline_mode: Option<SubscriptionAutoPipelineMode>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_items_per_sync: Option<u32>,
+}
+
+impl std::fmt::Debug for UpdateSubscriptionInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateSubscriptionInput")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field(
+                "credential",
+                &self.credential.as_ref().map(|_| "[redacted]"),
+            )
+            .field("clear_credential", &self.clear_credential)
+            .finish()
+    }
+}
+
+/// Request payload accepted by `delete_subscription`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSubscriptionInput {
+    pub id: String,
+    #[serde(default)]
+    pub delete_ingested_items: bool,
+}
+
+/// Deletion outcome returned by `delete_subscription`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSubscriptionResult {
+    pub id: String,
+    pub deleted_exclusive_items: u32,
+    pub retained_shared_items: u32,
+}
+
+/// Audit record for one sync attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionRunDto {
+    pub id: String,
+    pub subscription_id: String,
+    pub trigger: SubscriptionRunTrigger,
+    pub status: SubscriptionRunStatus,
+    pub fetched_count: u32,
+    pub ingested_count: u32,
+    pub deduped_count: u32,
+    pub filtered_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_message: Option<String>,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_ms: Option<u32>,
+}
+
+/// Safe public subscription DTO (secrets never included).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionDto {
+    pub id: String,
+    pub kind: SubscriptionKind,
+    pub name: String,
+    pub enabled: bool,
+    pub status: SubscriptionStatus,
+    pub config: SubscriptionFeedConfigDto,
+    pub credential_configured: bool,
+    pub poll_interval_sec: u32,
+    pub security_level: SecurityLevel,
+    pub cloud_policy: CloudPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_category: Option<String>,
+    pub default_tags: Vec<String>,
+    pub auto_pipeline_mode: SubscriptionAutoPipelineMode,
+    pub max_items_per_sync: u32,
+    pub ingested_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_synced_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_sync_at: Option<String>,
+    pub consecutive_failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub backoff_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_run: Option<SubscriptionRunDto>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Immediate outcome of `sync_subscription_now`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionSyncResult {
+    pub subscription: SubscriptionDto,
+    pub run: SubscriptionRunDto,
+    pub enqueued_jobs: u32,
+}
+
+/// Aggregate result returned by `sync_all_subscriptions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncAllSubscriptionsResult {
+    pub results: Vec<SubscriptionSyncResult>,
+    pub total_ingested: u32,
+    pub failed_count: u32,
+}
+
+/// Live runtime scheduler snapshot for the Subscriptions UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionRuntimeStatus {
+    pub running: bool,
+    pub enabled: bool,
+    pub paused_by_power: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub power_pause_reason: Option<String>,
+    pub active_syncs: u32,
+    pub total_subscriptions: u32,
+    pub enabled_subscriptions: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_due_at: Option<String>,
+}
+
+/// Pagination request for `list_subscription_runs`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSubscriptionRunsInput {
+    pub subscription_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub offset: Option<u32>,
+}
+
+/// OPML XML import request accepted by `import_opml`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOpmlInput {
+    pub opml_xml: String,
+    #[serde(default)]
+    pub allow_private_network: bool,
+    #[serde(default)]
+    #[ts(optional)]
+    pub default_content_mode: Option<SubscriptionFeedContentMode>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub poll_interval_sec: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub security_level: Option<SecurityLevel>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub auto_pipeline_mode: Option<SubscriptionAutoPipelineMode>,
+}
+
+/// Outcome returned by `import_opml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOpmlResult {
+    pub created_count: u32,
+    pub skipped_duplicate_count: u32,
+    pub created_ids: Vec<String>,
+}
+
+/// Outcome returned by `export_opml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportOpmlResult {
+    pub opml_xml: String,
+    pub exported_count: u32,
+}

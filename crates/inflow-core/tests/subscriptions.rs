@@ -1,0 +1,1604 @@
+//! Live HTTP(S) end-to-end tests for external subscriptions:
+//! RSS 2.0 / Atom 1.0 / JSON Feed 1.1 ingest, conditional caching & redirects,
+//! SSRF & metadata isolation, `full_article` worker upgrade & fallback,
+//! backlog drain without cursor advancement, soft-delete & L2 dedup ownership,
+//! and OPML / power-aware scheduler gating.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use inflow_core::dto::{
+    CaptureUrlInput, CreateSubscriptionInput, DeleteSubscriptionInput, DiscoverFeedsInput,
+    ImportOpmlInput, ListSubscriptionRunsInput, SubscriptionCredentialInput,
+    SubscriptionFeedConfigDto, SubscriptionFeedContentMode, SubscriptionFilterRulesDto,
+    SubscriptionKind, SubscriptionRunStatus, SubscriptionSettings, SubscriptionStatus,
+    TestSubscriptionInput, UpdateSubscriptionInput,
+};
+use inflow_core::webpage::ReqwestWebpageTransport;
+use inflow_core::{IwCore, PowerEvent, PowerListenerHandle, PowerMonitor, PowerState};
+use inflow_domain::enums::{CloudPolicy, JobStatus, JobType, SecurityLevel};
+use inflow_domain::ErrorCode;
+use inflow_testkit::TempDataDir;
+
+#[derive(Clone, Debug)]
+struct CapturedRequest {
+    path: String,
+    headers: HashMap<String, String>,
+}
+
+struct SubTestServer {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl SubTestServer {
+    fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&CapturedRequest) -> (u16, Vec<(&'static str, String)>, Vec<u8>)
+            + Send
+            + Sync
+            + 'static,
+    {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind test HTTP server");
+        listener
+            .set_nonblocking(true)
+            .expect("non-blocking test listener");
+        let addr = listener.local_addr().expect("listener addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let handler = Arc::new(handler);
+
+        let handle = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let handler = Arc::clone(&handler);
+                        thread::spawn(move || {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = [0u8; 4096];
+                            let mut received = Vec::new();
+                            let mut header_end_pos = None;
+                            while let Ok(n) = stream.read(&mut buf) {
+                                if n == 0 {
+                                    break;
+                                }
+                                received.extend_from_slice(&buf[..n]);
+                                if let Some(pos) =
+                                    received.windows(4).position(|w| w == b"\r\n\r\n")
+                                {
+                                    header_end_pos = Some(pos);
+                                    break;
+                                }
+                                if received.len() >= 65_536 {
+                                    break;
+                                }
+                            }
+                            let h_end = header_end_pos.unwrap_or(received.len());
+                            let head_str = String::from_utf8_lossy(&received[..h_end]);
+                            let mut lines = head_str.lines();
+                            let req_line = lines.next().unwrap_or("");
+                            let mut parts = req_line.split_whitespace();
+                            let _method = parts.next().unwrap_or("GET");
+                            let path = parts.next().unwrap_or("/").to_owned();
+                            let mut headers = HashMap::new();
+                            for line in lines {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    headers
+                                        .insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                                }
+                            }
+                            let req = CapturedRequest { path, headers };
+                            let (status, resp_headers, body) = handler(&req);
+                            let reason = match status {
+                                200 => "OK",
+                                301 => "Moved Permanently",
+                                302 => "Found",
+                                304 => "Not Modified",
+                                308 => "Permanent Redirect",
+                                401 => "Unauthorized",
+                                403 => "Forbidden",
+                                404 => "Not Found",
+                                410 => "Gone",
+                                429 => "Too Many Requests",
+                                500 => "Internal Server Error",
+                                _ => "Status",
+                            };
+                            let mut head = format!(
+                                "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                                body.len()
+                            );
+                            for (name, value) in resp_headers {
+                                head.push_str(&format!("{name}: {value}\r\n"));
+                            }
+                            head.push_str("\r\n");
+                            let _ = stream.write_all(head.as_bytes());
+                            let _ = stream.write_all(&body);
+                            let _ = stream.flush();
+                        });
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            addr,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+}
+
+impl Drop for SubTestServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn default_feed_cfg(url: String, allow_private: bool) -> SubscriptionFeedConfigDto {
+    SubscriptionFeedConfigDto {
+        url,
+        content_mode: SubscriptionFeedContentMode::FeedContent,
+        allow_private_network: allow_private,
+        filters: SubscriptionFilterRulesDto::default(),
+        initial_max_items: 20,
+        follow_item_updates: false,
+    }
+}
+
+fn open_test_core() -> (TempDataDir, IwCore) {
+    let dir = TempDataDir::new();
+    let core = IwCore::open(Some(dir.path())).expect("open IwCore");
+    (dir, core)
+}
+
+#[test]
+fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
+    let rss_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel>
+      <title>Engineering RSS</title>
+      <item>
+        <guid>rss-1</guid>
+        <title>Distributed Consensus Notes</title>
+        <link>__BASE__/posts/consensus</link>
+        <description><![CDATA[<p>Raft quorum safety and log compaction details.</p>]]></description>
+        <pubDate>Wed, 01 Apr 2026 09:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+    let atom_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <title>Systems Atom</title>
+      <entry>
+        <id>atom-1</id>
+        <title>Storage Engine B-Trees</title>
+        <link rel="alternate" href="__BASE__/posts/btrees" />
+        <updated>2026-04-02T10:00:00Z</updated>
+        <content type="html">&lt;p&gt;Page splits and write-ahead recovery checkpoints.&lt;/p&gt;</content>
+      </entry>
+    </feed>"#;
+    let json_feed = r#"{
+      "version": "https://jsonfeed.org/version/1.1",
+      "title": "Compiler JSON",
+      "items": [{
+        "id": "jf-1",
+        "url": "__BASE__/posts/llvm-ir",
+        "title": "SSA Form Explained",
+        "content_text": "Dominance frontiers and phi node placement.",
+        "date_published": "2026-04-03T11:00:00Z"
+      }]
+    }"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        match req.path.as_str() {
+            "/rss.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                rss_xml.replace("__BASE__", &base).into_bytes(),
+            ),
+            "/atom.xml" => (
+                200,
+                vec![("Content-Type", "application/atom+xml".to_owned())],
+                atom_xml.replace("__BASE__", &base).into_bytes(),
+            ),
+            "/feed.json" => (
+                200,
+                vec![("Content-Type", "application/feed+json".to_owned())],
+                json_feed.replace("__BASE__", &base).into_bytes(),
+            ),
+            _ => (404, Vec::new(), b"not found".to_vec()),
+        }
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let (_dir, core) = open_test_core();
+
+    // private + cloud_allowed must be rejected upfront.
+    let err = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Bad Privacy".to_owned(),
+            config: default_feed_cfg(server.url("/rss.xml"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .expect_err("private + cloud_allowed must be rejected");
+    assert_eq!(err.code(), ErrorCode::ValidationError);
+
+    let sub_rss = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Engineering Digest".to_owned(),
+            config: default_feed_cfg(server.url("/rss.xml"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: vec!["distributed".to_owned()],
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .expect("create RSS subscription");
+    assert_eq!(sub_rss.security_level, SecurityLevel::Normal);
+    assert_eq!(sub_rss.cloud_policy, CloudPolicy::CloudAllowed);
+
+    let sub_atom = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Systems Atom".to_owned(),
+            config: default_feed_cfg(server.url("/atom.xml"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .expect("create Atom subscription");
+    assert_eq!(sub_atom.security_level, SecurityLevel::Private);
+    assert_eq!(sub_atom.cloud_policy, CloudPolicy::LocalOnly);
+
+    let sub_jf = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::JsonFeed,
+            name: "Compiler JSON".to_owned(),
+            config: default_feed_cfg(server.url("/feed.json"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .expect("create JSON Feed subscription");
+
+    let all_res = core.sync_all_subscriptions().expect("sync all");
+    assert_eq!(all_res.total_ingested, 3);
+    assert_eq!(all_res.failed_count, 0);
+
+    // Search via FTS and verify source attribution and tags.
+    let hits = core.search("compaction", 10).expect("search ingested RSS");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Distributed Consensus Notes");
+    assert_eq!(hits[0].source.label, "Engineering Digest");
+    assert_eq!(
+        hits[0].source.label_kind.as_deref(),
+        Some("subscription_feed")
+    );
+    assert!(hits[0].tags.iter().any(|t| t == "distributed"));
+
+    assert_eq!(core.search("checkpoints", 10).unwrap().len(), 1);
+    assert_eq!(core.search("phi node", 10).unwrap().len(), 1);
+
+    let listed = core.list_subscriptions().expect("list subscriptions");
+    assert_eq!(listed.len(), 3);
+    assert!(listed.iter().all(|s| s.ingested_count == 1));
+    let _ = sub_jf;
+}
+
+#[test]
+fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
+    let seen_port_a_auth = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let seen_port_b_auth = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let auth_a_ref = Arc::clone(&seen_port_a_auth);
+    let auth_b_ref = Arc::clone(&seen_port_b_auth);
+
+    let target_feed = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Target</title>
+      <item><guid>xo-1</guid><title>Cross Origin Item</title><link>http://127.0.0.1/ok</link></item>
+    </channel></rss>"#;
+    let target_bytes = target_feed.as_bytes().to_vec();
+    let target_bytes_b = target_bytes.clone();
+
+    let server_b = SubTestServer::start(move |req| {
+        auth_b_ref
+            .lock()
+            .unwrap()
+            .push(req.headers.get("authorization").cloned());
+        match req.path.as_str() {
+            "/secret-feed.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                target_bytes_b.clone(),
+            ),
+            _ => (404, Vec::new(), Vec::new()),
+        }
+    });
+
+    let server_b_url = server_b.url("/secret-feed.xml");
+    let server_a = SubTestServer::start(move |req| {
+        let auth = req.headers.get("authorization").cloned();
+        let inm = req.headers.get("if-none-match").cloned();
+        match req.path.as_str() {
+            "/etag" => {
+                if inm.as_deref() == Some("\"v1\"") {
+                    (304, Vec::new(), Vec::new())
+                } else {
+                    (
+                        200,
+                        vec![
+                            ("Content-Type", "application/rss+xml".to_owned()),
+                            ("ETag", "\"v1\"".to_owned()),
+                        ],
+                        br#"<rss version="2.0"><channel><title>ETag Feed</title><item><guid>e1</guid><title>One</title></item></channel></rss>"#.to_vec(),
+                    )
+                }
+            }
+            "/perm-old" => (
+                301,
+                vec![("Location", "/perm-new".to_owned())],
+                Vec::new(),
+            ),
+            "/perm-new" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                br#"<rss version="2.0"><channel><title>Moved Feed</title><item><guid>m1</guid><title>Moved</title></item></channel></rss>"#.to_vec(),
+            ),
+            "/rate-limited" => (
+                429,
+                vec![("Retry-After", "120".to_owned())],
+                Vec::new(),
+            ),
+            "/gone" => (410, Vec::new(), Vec::new()),
+            "/auth-fail" => (401, Vec::new(), Vec::new()),
+            "/cross-redirect" => {
+                auth_a_ref.lock().unwrap().push(auth);
+                (302, vec![("Location", server_b_url.clone())], Vec::new())
+            }
+            "/cross-perm-301" => {
+                auth_a_ref.lock().unwrap().push(auth);
+                (301, vec![("Location", server_b_url.clone())], Vec::new())
+            }
+            "/cross-perm-308" => {
+                auth_a_ref.lock().unwrap().push(auth);
+                (308, vec![("Location", server_b_url.clone())], Vec::new())
+            }
+            _ => (404, Vec::new(), Vec::new()),
+        }
+    });
+
+    let (_dir, core) = open_test_core();
+
+    // 1. ETag -> 304 Not Modified
+    let sub_etag = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "ETag Sub".to_owned(),
+            config: default_feed_cfg(server_a.url("/etag"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    let r1 = core.sync_subscription_now(&sub_etag.id).unwrap();
+    assert_eq!(r1.run.ingested_count, 1);
+    let r2 = core.sync_subscription_now(&sub_etag.id).unwrap();
+    assert_eq!(r2.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(r2.run.fetched_count, 0);
+
+    // 2. 301 permanent redirect rewrites persisted config.url
+    let sub_301 = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Moved Sub".to_owned(),
+            config: default_feed_cfg(server_a.url("/perm-old"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    let r301 = core.sync_subscription_now(&sub_301.id).unwrap();
+    assert_eq!(r301.subscription.config.url, server_a.url("/perm-new"));
+
+    // 3. 429 sets backoff_until + Failed
+    let sub_429 = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "RL Sub".to_owned(),
+            config: default_feed_cfg(server_a.url("/rate-limited"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    let r429 = core.sync_subscription_now(&sub_429.id).unwrap();
+    assert_eq!(r429.run.status, SubscriptionRunStatus::Failed);
+    assert!(r429.subscription.backoff_until.is_some());
+
+    // 4. 410 -> Gone
+    let sub_410 = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Gone Sub".to_owned(),
+            config: default_feed_cfg(server_a.url("/gone"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    let r410 = core.sync_subscription_now(&sub_410.id).unwrap();
+    assert_eq!(r410.subscription.status, SubscriptionStatus::Gone);
+
+    // 5. 401 -> AuthRequired (does NOT leak credential in DTO or logs)
+    let sub_401 = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Auth Sub".to_owned(),
+            config: default_feed_cfg(server_a.url("/auth-fail"), true),
+            credential: Some(SubscriptionCredentialInput::HttpBearer {
+                header_name: None,
+                token: "super-secret-bearer".to_owned(),
+            }),
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    assert!(sub_401.credential_configured);
+    let r401 = core.sync_subscription_now(&sub_401.id).unwrap();
+    assert_eq!(r401.subscription.status, SubscriptionStatus::AuthRequired);
+
+    // 6. Cross-origin redirect strips Authorization header
+    let sub_xo = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "CrossOrigin Sub".to_owned(),
+            config: default_feed_cfg(server_a.url("/cross-redirect"), true),
+            credential: Some(SubscriptionCredentialInput::HttpBearer {
+                header_name: None,
+                token: "origin-secret-token".to_owned(),
+            }),
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    let rxo = core.sync_subscription_now(&sub_xo.id).unwrap();
+    assert_eq!(rxo.run.ingested_count, 1);
+    assert_eq!(
+        seen_port_a_auth.lock().unwrap().as_slice(),
+        &[Some("Bearer origin-secret-token".to_owned())]
+    );
+    assert_eq!(seen_port_b_auth.lock().unwrap().as_slice(), &[None]);
+
+    // 7. Cross-origin 301 & 308 MUST NOT persist target URL or replay credentials on later syncs
+    for path in ["/cross-perm-301", "/cross-perm-308"] {
+        seen_port_a_auth.lock().unwrap().clear();
+        seen_port_b_auth.lock().unwrap().clear();
+        let start_url = server_a.url(path);
+        let sub_xperm = core
+            .create_subscription(CreateSubscriptionInput {
+                kind: SubscriptionKind::RssAtom,
+                name: format!("CrossPerm {path}"),
+                config: default_feed_cfg(start_url.clone(), true),
+                credential: Some(SubscriptionCredentialInput::HttpBearer {
+                    header_name: None,
+                    token: "cross-perm-secret".to_owned(),
+                }),
+                poll_interval_sec: None,
+                security_level: None,
+                cloud_policy: None,
+                default_category: None,
+                default_tags: Vec::new(),
+                auto_pipeline_mode: None,
+                max_items_per_sync: None,
+                enabled: None,
+                sync_immediately: None,
+            })
+            .unwrap();
+        let first = core.sync_subscription_now(&sub_xperm.id).unwrap();
+        assert_eq!(first.run.status, SubscriptionRunStatus::Succeeded);
+        assert_eq!(first.run.fetched_count, 1);
+        assert_eq!(
+            first.subscription.config.url, start_url,
+            "cross-origin permanent redirect must NOT overwrite configured URL ({path})"
+        );
+        let second = core.sync_subscription_now(&sub_xperm.id).unwrap();
+        assert_eq!(second.subscription.config.url, start_url);
+        assert_eq!(
+            seen_port_a_auth.lock().unwrap().as_slice(),
+            &[
+                Some("Bearer cross-perm-secret".to_owned()),
+                Some("Bearer cross-perm-secret".to_owned())
+            ]
+        );
+        assert_eq!(
+            seen_port_b_auth.lock().unwrap().as_slice(),
+            &[None, None],
+            "target host must NEVER receive stored credentials across syncs ({path})"
+        );
+    }
+
+    let runs = core
+        .list_subscription_runs(ListSubscriptionRunsInput {
+            subscription_id: sub_etag.id,
+            limit: None,
+            offset: None,
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 2);
+}
+
+#[test]
+fn ssrf_public_only_vs_allow_private_no_metadata_and_redirect_blocking() {
+    let server = SubTestServer::start(|req| match req.path.as_str() {
+        "/rss.xml" => (
+            200,
+            vec![("Content-Type", "application/rss+xml".to_owned())],
+            br#"<rss version="2.0"><channel><title>Local</title></channel></rss>"#.to_vec(),
+        ),
+        "/redirect-to-imds" => (
+            302,
+            vec![(
+                "Location",
+                "http://169.254.169.254/latest/meta-data/".to_owned(),
+            )],
+            Vec::new(),
+        ),
+        _ => (404, Vec::new(), Vec::new()),
+    });
+
+    let (_dir, core) = open_test_core();
+
+    // PublicOnly blocks loopback discovery & connection probes
+    let err_pub = core
+        .discover_feeds(DiscoverFeedsInput {
+            url: server.url("/rss.xml"),
+            allow_private_network: false,
+            credential: None,
+        })
+        .expect_err("PublicOnly must block loopback");
+    assert_eq!(err_pub.code(), ErrorCode::SecurityViolation);
+
+    // AllowPrivateNoMetadata allows loopback
+    let ok_priv = core
+        .test_subscription_connection(TestSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            config: default_feed_cfg(server.url("/rss.xml"), true),
+            credential: None,
+        })
+        .expect("AllowPrivateNoMetadata permits loopback server");
+    assert!(ok_priv.ok);
+
+    // AllowPrivateNoMetadata MUST still reject metadata, link-local, CGNAT, and reserved hosts
+    for blocked in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://100.100.100.200/latest/meta-data/",
+        "http://0.0.0.0/rss.xml",
+        "http://[fe80::1]/rss.xml",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+    ] {
+        let err = core
+            .test_subscription_connection(TestSubscriptionInput {
+                kind: SubscriptionKind::RssAtom,
+                config: default_feed_cfg(blocked.to_owned(), true),
+                credential: None,
+            })
+            .expect_err("AllowPrivateNoMetadata must reject metadata target");
+        assert_eq!(err.code(), ErrorCode::SecurityViolation, "{blocked}");
+    }
+
+    // Even when starting on an allowed loopback URL, redirecting to IMDS is blocked
+    let redir_sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "IMDS Redirect".to_owned(),
+            config: default_feed_cfg(server.url("/redirect-to-imds"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    let res = core.sync_subscription_now(&redir_sub.id).unwrap();
+    assert_eq!(res.run.status, SubscriptionRunStatus::Failed);
+    assert_eq!(
+        res.run.error_code.as_deref(),
+        Some(ErrorCode::SecurityViolation.as_str())
+    );
+}
+
+#[test]
+fn full_article_success_upgrades_to_r2_and_failure_retains_r1_summary() {
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        match req.path.as_str() {
+            "/full-feed.xml" => {
+                let xml = format!(
+                    r#"<?xml version="1.0" encoding="utf-8"?>
+                    <rss version="2.0"><channel><title>Full Mode Feed</title>
+                      <item>
+                        <guid>full-ok</guid>
+                        <title>Article Success</title>
+                        <link>{base}/page-ok</link>
+                        <description>Short feed teaser for success case.</description>
+                        <pubDate>Wed, 01 Apr 2026 08:00:00 +0000</pubDate>
+                      </item>
+                      <item>
+                        <guid>full-fail</guid>
+                        <title>Article Fallback</title>
+                        <link>{base}/page-missing</link>
+                        <description>Feed summary alpha retained on 404 failure.</description>
+                        <pubDate>Thu, 02 Apr 2026 08:00:00 +0000</pubDate>
+                      </item>
+                    </channel></rss>"#
+                );
+                (
+                    200,
+                    vec![("Content-Type", "application/rss+xml".to_owned())],
+                    xml.into_bytes(),
+                )
+            }
+            "/page-ok" => (
+                200,
+                vec![("Content-Type", "text/html; charset=utf-8".to_owned())],
+                br#"<!doctype html><html><head><title>Article Success</title></head><body><article><h1>Full Extracted Heading</h1><p>This comprehensive full-article paragraph proves revision 2 extraction worked end to end.</p></article></body></html>"#.to_vec(),
+            ),
+            _ => (404, Vec::new(), b"not found".to_vec()),
+        }
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let dir = TempDataDir::new();
+    let core = IwCore::open(Some(dir.path()))
+        .expect("open core")
+        .with_webpage_transport(Arc::new(ReqwestWebpageTransport::allowing_private_ips()));
+
+    let mut cfg = default_feed_cfg(server.url("/full-feed.xml"), true);
+    cfg.content_mode = SubscriptionFeedContentMode::FullArticle;
+
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Full Mode Journal".to_owned(),
+            config: cfg,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+
+    let sync_res = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(sync_res.run.ingested_count, 2);
+    assert_eq!(sync_res.enqueued_jobs, 2);
+
+    // Process FetchWebpage -> EmbedDocument -> ProcessPipeline for both entries.
+    let jobs = core.process_jobs(20).expect("run worker jobs");
+    let ok_hits = core.search("comprehensive full-article", 5).unwrap();
+    assert_eq!(ok_hits.len(), 1);
+    let ok_item = core.get_item(&ok_hits[0].id).unwrap().unwrap();
+    assert_eq!(ok_item.revision, 2);
+    assert!(jobs.iter().any(|j| {
+        j.item_id().map(|id| id.to_string()) == Some(ok_item.id.clone())
+            && j.job_type() == JobType::FetchWebpage
+            && j.status() == JobStatus::Succeeded
+    }));
+    assert!(jobs.iter().any(|j| {
+        j.item_id().map(|id| id.to_string()) == Some(ok_item.id.clone())
+            && j.job_type() == JobType::EmbedDocument
+            && j.status() == JobStatus::Succeeded
+    }));
+
+    // Failure case retains revision 1 feed summary AND runs derived jobs on r1.
+    let fallback_hits = core.search("Feed summary alpha retained", 5).unwrap();
+    assert_eq!(fallback_hits.len(), 1);
+    let fb_item = core.get_item(&fallback_hits[0].id).unwrap().unwrap();
+    assert_eq!(fb_item.revision, 1);
+    assert!(fb_item.content.contains("Feed summary alpha retained"));
+    assert!(jobs.iter().any(|j| {
+        j.item_id().map(|id| id.to_string()) == Some(fb_item.id.clone())
+            && j.job_type() == JobType::FetchWebpage
+            && j.status() == JobStatus::Failed
+    }));
+    assert!(jobs.iter().any(|j| {
+        j.item_id().map(|id| id.to_string()) == Some(fb_item.id.clone())
+            && j.job_type() == JobType::EmbedDocument
+            && j.status() == JobStatus::Succeeded
+    }));
+    assert!(jobs.iter().any(|j| {
+        j.item_id().map(|id| id.to_string()) == Some(fb_item.id.clone())
+            && j.job_type() == JobType::ProcessPipeline
+            && j.status() == JobStatus::Succeeded
+    }));
+}
+
+#[test]
+fn large_backlog_drains_oldest_first_without_advancing_etag_until_finished() {
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_ref = Arc::clone(&phase);
+
+    let build_xml = |count: usize| -> Vec<u8> {
+        let weekdays = ["Wed", "Thu", "Fri", "Sat", "Sun", "Mon", "Tue"];
+        let mut items = String::new();
+        // Publish newest-first like typical feeds
+        for idx in (1..=count).rev() {
+            let wd = weekdays[idx - 1];
+            items.push_str(&format!(
+                "<item><guid>bg-{idx}</guid><title>Backlog Item {idx}</title><link>https://backlog.example/{idx}</link><description>Entry {idx}</description><pubDate>{wd}, 0{idx} Apr 2026 08:00:00 +0000</pubDate></item>"
+            ));
+        }
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>Backlog Feed</title>{items}</channel></rss>"#
+        )
+        .into_bytes()
+    };
+
+    let server = SubTestServer::start(move |req| {
+        let p = phase_ref.load(Ordering::SeqCst);
+        let inm = req.headers.get("if-none-match").cloned();
+        if p == 1 {
+            (
+                200,
+                vec![
+                    ("Content-Type", "application/rss+xml".to_owned()),
+                    ("ETag", "\"seed\"".to_owned()),
+                ],
+                build_xml(1),
+            )
+        } else {
+            if inm.as_deref() == Some("\"v2\"") {
+                return (304, Vec::new(), Vec::new());
+            }
+            (
+                200,
+                vec![
+                    ("Content-Type", "application/rss+xml".to_owned()),
+                    ("ETag", "\"v2\"".to_owned()),
+                ],
+                build_xml(6),
+            )
+        }
+    });
+
+    let (_dir, core) = open_test_core();
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Backlog Feed".to_owned(),
+            config: default_feed_cfg(server.url("/rss.xml"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: Some(2),
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+
+    // Seed initial sync (bg-1)
+    let r_seed = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(r_seed.run.ingested_count, 1);
+
+    // 5 unseen entries (bg-2..bg-6) with max_items_per_sync = 2 -> 3 passes
+    phase.store(2, Ordering::SeqCst);
+
+    let pass1 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(pass1.run.status, SubscriptionRunStatus::Partial);
+    assert_eq!(pass1.run.ingested_count, 2);
+
+    let pass2 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(pass2.run.status, SubscriptionRunStatus::Partial);
+    assert_eq!(pass2.run.ingested_count, 2);
+
+    let pass3 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(pass3.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(pass3.run.ingested_count, 1);
+
+    // Only AFTER backlog drains does client send ETag "v2" and observe 304.
+    let pass4 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(pass4.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(pass4.run.fetched_count, 0);
+    assert_eq!(pass4.subscription.ingested_count, 6);
+}
+
+#[test]
+fn soft_delete_non_resurrection_cross_sub_dedup_and_ownership_deletion() {
+    let server = SubTestServer::start(|req| {
+        match req.path.as_str() {
+        "/feed-a.xml" => (
+            200,
+            vec![("Content-Type", "application/rss+xml".to_owned())],
+            br#"<rss version="2.0"><channel><title>Feed A</title>
+                <item><guid>a-shared</guid><title>Shared URL Post</title><link>https://shared.example/post-1?utm_source=a</link><description>Shared body</description></item>
+                <item><guid>a-only</guid><title>Exclusive From A</title><link>https://only-a.example/item</link><description>Only A body</description></item>
+            </channel></rss>"#.to_vec(),
+        ),
+        "/feed-b.xml" => (
+            200,
+            vec![("Content-Type", "application/rss+xml".to_owned())],
+            br#"<rss version="2.0"><channel><title>Feed B</title>
+                <item><guid>b-shared</guid><title>Shared URL Post Reblog</title><link>https://shared.example/post-1?fbclid=xyz</link><description>Shared body b</description></item>
+                <item><guid>b-manual-shared</guid><title>Manual Capture Overlap</title><link>https://manual.example/bookmark</link><description>Overlap</description></item>
+                <item><guid>b-only</guid><title>Exclusive From B</title><link>https://only-b.example/item</link><description>Only B body</description></item>
+            </channel></rss>"#.to_vec(),
+        ),
+        _ => (404, Vec::new(), Vec::new()),
+    }
+    });
+
+    let (_dir, core) = open_test_core();
+
+    // User manually captures https://manual.example/bookmark first
+    let manual = core
+        .capture_url(CaptureUrlInput {
+            url: "https://manual.example/bookmark".to_owned(),
+            title: Some("Manual Bookmark".to_owned()),
+            security_level: None,
+            cloud_policy: None,
+            source_app: None,
+            metadata: None,
+            enqueue_fetch: false,
+        })
+        .unwrap();
+
+    let sub_a = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Feed A".to_owned(),
+            config: default_feed_cfg(server.url("/feed-a.xml"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    let res_a = core.sync_subscription_now(&sub_a.id).unwrap();
+    assert_eq!(res_a.run.ingested_count, 2);
+
+    // Sync B: two items share canonical URLs with Feed A and Manual Bookmark -> deduped; 1 exclusive created.
+    let sub_b = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Feed B".to_owned(),
+            config: default_feed_cfg(server.url("/feed-b.xml"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+    let res_b = core.sync_subscription_now(&sub_b.id).unwrap();
+    assert_eq!(res_b.run.deduped_count, 2);
+    assert_eq!(res_b.run.ingested_count, 1);
+
+    // Delete Feed A's exclusive item via desktop_delete_item -> future sync does NOT resurrect it
+    let only_a_id = core.search("Exclusive From A", 5).unwrap()[0].id.clone();
+    core.desktop_delete_item(&only_a_id).unwrap();
+    assert!(core.get_item(&only_a_id).unwrap().is_none());
+
+    let res_a_again = core.sync_subscription_now(&sub_a.id).unwrap();
+    assert_eq!(res_a_again.run.ingested_count, 0);
+    assert!(core.get_item(&only_a_id).unwrap().is_none());
+
+    // Delete Feed B with delete_ingested_items = true -> deletes ONLY b-only, retains shared + manual!
+    let shared_a_id = core.search("Shared URL Post", 5).unwrap()[0].id.clone();
+    let del_b = core
+        .delete_subscription(DeleteSubscriptionInput {
+            id: sub_b.id,
+            delete_ingested_items: true,
+        })
+        .unwrap();
+    assert_eq!(del_b.deleted_exclusive_items, 1);
+    assert_eq!(del_b.retained_shared_items, 2);
+
+    assert!(core.get_item(&shared_a_id).unwrap().is_some());
+    assert!(core.get_item(&manual.item.id).unwrap().is_some());
+    assert!(core.search("Exclusive From B", 5).unwrap().is_empty());
+}
+
+struct MockPowerMonitor {
+    state: Mutex<PowerState>,
+    sender: Mutex<Option<mpsc::Sender<PowerEvent>>>,
+}
+
+impl MockPowerMonitor {
+    fn new(initial: PowerState) -> Self {
+        Self {
+            state: Mutex::new(initial),
+            sender: Mutex::new(None),
+        }
+    }
+
+    fn set_state(&self, next: PowerState) {
+        *self.state.lock().unwrap() = next;
+        if let Some(tx) = self.sender.lock().unwrap().as_ref() {
+            let _ = tx.send(PowerEvent::StatusChanged(next));
+        }
+    }
+}
+
+impl PowerMonitor for MockPowerMonitor {
+    fn current_state(&self) -> PowerState {
+        *self.state.lock().unwrap()
+    }
+
+    fn subscribe(&self, sender: mpsc::Sender<PowerEvent>) -> Option<PowerListenerHandle> {
+        *self.sender.lock().unwrap() = Some(sender);
+        Some(PowerListenerHandle::new(|| {}))
+    }
+}
+
+#[test]
+fn opml_roundtrip_and_scheduler_power_gating() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_ref = Arc::clone(&hits);
+    let server = SubTestServer::start(move |req| {
+        if req.path == "/power.xml" {
+            hits_ref.fetch_add(1, Ordering::SeqCst);
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                br#"<rss version="2.0"><channel><title>Power Feed</title><item><guid>p1</guid><title>Power Entry</title></item></channel></rss>"#.to_vec(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+
+    let dir = TempDataDir::new();
+    let monitor = Arc::new(MockPowerMonitor::new(PowerState {
+        on_ac: false,
+        battery_percent: Some(25),
+        energy_saver: true,
+    }));
+    let core = IwCore::open(Some(dir.path()))
+        .expect("open core")
+        .with_power_monitor(Arc::clone(&monitor) as Arc<dyn PowerMonitor>);
+
+    // Verify OPML import & duplicate skipping + export
+    let opml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+        <opml version="2.0"><body>
+          <outline text="Tech">
+            <outline text="Power Feed" xmlUrl="{}" />
+            <outline text="Second Feed" xmlUrl="{}" />
+          </outline>
+        </body></opml>"#,
+        server.url("/power.xml"),
+        server.url("/second.xml"),
+    );
+    let imp1 = core
+        .import_opml(ImportOpmlInput {
+            opml_xml: opml.clone(),
+            allow_private_network: true,
+            default_content_mode: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            auto_pipeline_mode: None,
+        })
+        .unwrap();
+    assert_eq!(imp1.created_count, 2);
+    assert_eq!(imp1.skipped_duplicate_count, 0);
+
+    let imp2 = core
+        .import_opml(ImportOpmlInput {
+            opml_xml: opml,
+            allow_private_network: true,
+            default_content_mode: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            auto_pipeline_mode: None,
+        })
+        .unwrap();
+    assert_eq!(imp2.created_count, 0);
+    assert_eq!(imp2.skipped_duplicate_count, 2);
+
+    let exported = core.export_opml().unwrap();
+    assert_eq!(exported.exported_count, 2);
+    assert!(exported.opml_xml.contains(&server.url("/power.xml")));
+
+    // Remove second.xml so only /power.xml remains before starting scheduler
+    core.delete_subscription(DeleteSubscriptionInput {
+        id: imp1.created_ids[1].clone(),
+        delete_ingested_items: false,
+    })
+    .unwrap();
+
+    core.update_subscription_settings(SubscriptionSettings {
+        pause_on_energy_saver: true,
+        ..SubscriptionSettings::default()
+    })
+    .unwrap();
+
+    core.start_worker()
+        .expect("start worker + SubscriptionService");
+    thread::sleep(Duration::from_millis(120));
+
+    let rt_paused = core.get_subscription_runtime_status().unwrap();
+    assert!(rt_paused.running);
+    assert!(rt_paused.paused_by_power);
+    assert_eq!(
+        rt_paused.power_pause_reason.as_deref(),
+        Some("energy_saver")
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "scheduler must stay paused under energy_saver"
+    );
+
+    // Explicit manual sync still runs cleanly despite energy saver
+    let manual = core.sync_subscription_now(&imp1.created_ids[0]).unwrap();
+    assert_eq!(manual.run.ingested_count, 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Update subscription pause state / resume AC -> verify power pause clears
+    monitor.set_state(PowerState {
+        on_ac: true,
+        battery_percent: Some(100),
+        energy_saver: false,
+    });
+    core.update_subscription(UpdateSubscriptionInput {
+        id: imp1.created_ids[0].clone(),
+        poll_interval_sec: Some(300),
+        ..Default::default()
+    })
+    .unwrap();
+    thread::sleep(Duration::from_millis(120));
+    let rt_resumed = core.get_subscription_runtime_status().unwrap();
+    assert!(!rt_resumed.paused_by_power);
+
+    core.stop_worker().expect("stop worker");
+}
+
+#[test]
+fn concurrent_sync_serializes_without_missing_run_or_duplicates() {
+    let feed_hits = Arc::new(AtomicUsize::new(0));
+    let feed_hits_ref = Arc::clone(&feed_hits);
+    let server = SubTestServer::start(move |req| {
+        if req.path == "/slow.xml" {
+            let hit = feed_hits_ref.fetch_add(1, Ordering::SeqCst);
+            if hit == 0 {
+                thread::sleep(Duration::from_millis(250));
+            }
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                br#"<rss version="2.0"><channel><title>Concurrent Feed</title><item><guid>c1</guid><title>Shared Item</title><link>https://example.com/c1</link><description>Body</description></item></channel></rss>"#.to_vec(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+
+    let dir = TempDataDir::new();
+    let core_a = Arc::new(IwCore::open(Some(dir.path())).expect("open core_a"));
+    let core_b = Arc::new(IwCore::open(Some(dir.path())).expect("open core_b"));
+
+    let sub = core_a
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Concurrent Sub".to_owned(),
+            config: default_feed_cfg(server.url("/slow.xml"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+
+    let sub_id_a = sub.id.clone();
+    let sub_id_b = sub.id.clone();
+    let handle_a = thread::spawn(move || core_a.sync_subscription_now(&sub_id_a));
+    thread::sleep(Duration::from_millis(50));
+    let handle_b = thread::spawn(move || core_b.sync_subscription_now(&sub_id_b));
+
+    let res_a = handle_a.join().expect("thread a").expect("sync a ok");
+    let res_b = handle_b.join().expect("thread b").expect("sync b ok");
+    assert_eq!(res_a.run.ingested_count + res_b.run.ingested_count, 1);
+
+    let inspect_core = IwCore::open(Some(dir.path())).expect("reopen core");
+    let runs = inspect_core
+        .list_subscription_runs(ListSubscriptionRunsInput {
+            subscription_id: sub.id,
+            limit: None,
+            offset: None,
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(
+        runs.iter()
+            .all(|r| r.status == SubscriptionRunStatus::Succeeded),
+        "no run may remain in running state or fail: {runs:?}"
+    );
+}
+
+#[test]
+fn error_status_subscriptions_remain_eligible_for_sync_all_and_scheduled_retry() {
+    let healthy = Arc::new(AtomicBool::new(false));
+    let healthy_ref = Arc::clone(&healthy);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_ref = Arc::clone(&hits);
+
+    let server = SubTestServer::start(move |req| {
+        if req.path == "/flaky.xml" {
+            hits_ref.fetch_add(1, Ordering::SeqCst);
+            if healthy_ref.load(Ordering::SeqCst) {
+                return (
+                    200,
+                    vec![("Content-Type", "application/rss+xml".to_owned())],
+                    br#"<rss version="2.0"><channel><title>Recovered</title><item><guid>rec-1</guid><title>Back Online</title><link>https://example.com/rec-1</link><description>Recovered body</description></item></channel></rss>"#.to_vec(),
+                );
+            }
+            return (500, Vec::new(), b"upstream 500".to_vec());
+        }
+        (404, Vec::new(), Vec::new())
+    });
+
+    let dir = TempDataDir::new();
+    let core = IwCore::open(Some(dir.path())).expect("open core");
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Flaky Sub".to_owned(),
+            config: default_feed_cfg(server.url("/flaky.xml"), true),
+            credential: None,
+            poll_interval_sec: Some(300),
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+
+    // Five consecutive 500s transition status -> Error with exponential backoff.
+    for expected_failures in 1..=5_u32 {
+        let res = core.sync_subscription_now(&sub.id).unwrap();
+        assert_eq!(res.run.status, SubscriptionRunStatus::Failed);
+        assert_eq!(res.subscription.consecutive_failures, expected_failures);
+    }
+    let subs_after_5 = core.list_subscriptions().unwrap();
+    assert_eq!(subs_after_5[0].status, SubscriptionStatus::Error);
+    assert!(subs_after_5[0].backoff_until.is_some());
+
+    // `sync_all_subscriptions` MUST still include the enabled Error subscription.
+    let all_err = core.sync_all_subscriptions().unwrap();
+    assert_eq!(all_err.results.len(), 1);
+    assert_eq!(all_err.failed_count, 1);
+    assert_eq!(all_err.results[0].subscription.consecutive_failures, 6);
+    assert_eq!(hits.load(Ordering::SeqCst), 6);
+
+    // Put subscription due for scheduled backoff retry and recover upstream -> background
+    // `SubscriptionService` must automatically poll it and restore Active.
+    healthy.store(true, Ordering::SeqCst);
+    let past = chrono::Utc::now() - chrono::Duration::seconds(10);
+    let raw_db = inflow_storage::db::Db::open(dir.path().join("infoworld.db")).unwrap();
+    raw_db
+        .write(|tx| {
+            inflow_storage::subscriptions::update_subscription_sync_state(
+                tx,
+                &inflow_storage::subscriptions::SubscriptionSyncStatePatch {
+                    id: sub.id.clone(),
+                    status: SubscriptionStatus::Error,
+                    config_json: None,
+                    cursor_json: "{}".to_owned(),
+                    last_synced_at: None,
+                    next_sync_at: Some(past),
+                    consecutive_failures: 6,
+                    backoff_until: Some(past),
+                    last_error_code: Some("subscription_sync_error".to_owned()),
+                    last_error_message: Some("upstream 500".to_owned()),
+                    updated_at: past,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    drop(raw_db);
+
+    let monitor = Arc::new(MockPowerMonitor::new(PowerState {
+        on_ac: true,
+        battery_percent: Some(100),
+        energy_saver: false,
+    }));
+    let core_bg = IwCore::open(Some(dir.path()))
+        .expect("reopen with monitor")
+        .with_power_monitor(monitor);
+    core_bg.start_worker().expect("start worker");
+
+    let mut recovered = false;
+    for _ in 0..40 {
+        let list = core_bg.list_subscriptions().unwrap();
+        if list[0].status == SubscriptionStatus::Active && list[0].ingested_count == 1 {
+            recovered = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    core_bg.stop_worker().expect("stop worker");
+    assert!(
+        recovered,
+        "background scheduler must auto-retry expired Error subscriptions and restore Active"
+    );
+}
+
+#[test]
+fn follow_item_updates_creates_revisions_only_when_enabled_and_preserves_shared_and_deleted() {
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_ref = Arc::clone(&phase);
+
+    let server = SubTestServer::start(move |req| {
+        if req.path == "/updates.xml" {
+            let ver = phase_ref.load(Ordering::SeqCst);
+            let (title, body) = match ver {
+                1 => ("Guide v1", "First version of the guide."),
+                2 => (
+                    "Guide v2",
+                    "Updated second version with expanded benchmarks.",
+                ),
+                _ => ("Guide v3", "Third version edited after user deletion."),
+            };
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+                <rss version="2.0"><channel><title>Update Feed</title>
+                  <item>
+                    <guid>shared-guid</guid>
+                    <title>{title}</title>
+                    <link>http://127.0.0.1/shared-post</link>
+                    <description>{body}</description>
+                  </item>
+                </channel></rss>"#
+            );
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                xml.into_bytes(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+
+    let (_dir, core) = open_test_core();
+
+    // Sub 1 has follow_item_updates = true and owns `shared-guid`.
+    let mut cfg_follow = default_feed_cfg(server.url("/updates.xml"), true);
+    cfg_follow.follow_item_updates = true;
+    let sub_follow = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Follow Sub".to_owned(),
+            config: cfg_follow,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: vec!["follow".to_owned()],
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+
+    // Sub 2 points at the same canonical URL with follow_item_updates = false (and will link_existing).
+    let sub_fixed = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Static Sub".to_owned(),
+            config: default_feed_cfg(server.url("/updates.xml"), true),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: None,
+            sync_immediately: None,
+        })
+        .unwrap();
+
+    // Sync v1 -> sub_follow creates item at r1; sub_fixed links_existing.
+    let s1 = core.sync_subscription_now(&sub_follow.id).unwrap();
+    assert_eq!(s1.run.ingested_count, 1);
+    let f1 = core.sync_subscription_now(&sub_fixed.id).unwrap();
+    assert_eq!(f1.run.deduped_count, 1);
+
+    let items_v1 = core.search("First version", 5).unwrap();
+    assert_eq!(items_v1.len(), 1);
+    let item_id = items_v1[0].id.clone();
+
+    // Flip upstream feed to v2
+    phase.store(2, Ordering::SeqCst);
+
+    // sub_fixed (follow_item_updates = false) ignores the change
+    let f2 = core.sync_subscription_now(&sub_fixed.id).unwrap();
+    assert_eq!(f2.run.ingested_count, 0);
+    let still_r1 = core.get_item(&item_id).unwrap().unwrap();
+    assert_eq!(still_r1.revision, 1);
+
+    // sub_follow (follow_item_updates = true) advances r1 -> r2 with updated body & title
+    let s2 = core.sync_subscription_now(&sub_follow.id).unwrap();
+    assert_eq!(s2.run.ingested_count, 1);
+    let r2_item = core.get_item(&item_id).unwrap().unwrap();
+    assert_eq!(r2_item.revision, 2);
+    assert_eq!(r2_item.title, "Guide v2");
+    assert!(r2_item.content.contains("Updated second version"));
+    let detail_r2 = core.get_item_detail(&item_id).unwrap();
+    assert_eq!(detail_r2["revisions"].as_array().unwrap().len(), 2);
+
+    // Syncing again with unchanged v2 content must be a no-op (stays r2)
+    let s3 = core.sync_subscription_now(&sub_follow.id).unwrap();
+    assert_eq!(s3.run.ingested_count, 0);
+    assert_eq!(core.get_item(&item_id).unwrap().unwrap().revision, 2);
+
+    // Even if sub_fixed turns on follow_item_updates, `linked_existing` never overwrites items it didn't create.
+    core.update_subscription(UpdateSubscriptionInput {
+        id: sub_fixed.id.clone(),
+        config: Some({
+            let mut c = default_feed_cfg(server.url("/updates.xml"), true);
+            c.follow_item_updates = true;
+            c
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    let f3 = core.sync_subscription_now(&sub_fixed.id).unwrap();
+    assert_eq!(f3.run.ingested_count, 0);
+    assert_eq!(core.get_item(&item_id).unwrap().unwrap().revision, 2);
+
+    // Soft-delete item and change upstream content -> follow_item_updates must NEVER resurrect it.
+    core.desktop_delete_item(&item_id).unwrap();
+    phase.store(3, Ordering::SeqCst);
+    let s4 = core.sync_subscription_now(&sub_follow.id).unwrap();
+    assert_eq!(s4.run.ingested_count, 0);
+    assert!(core.get_item(&item_id).unwrap().is_none());
+}
+
+#[test]
+fn library_mutated_hook_fires_only_when_items_are_ingested_manually_or_in_background() {
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_ref = Arc::clone(&phase);
+
+    let server = SubTestServer::start(move |req| {
+        if req.path == "/hook.xml" {
+            let ver = phase_ref.load(Ordering::SeqCst);
+            let item_xml = if ver == 1 {
+                r#"<item><guid>h1</guid><title>Hook One</title><link>http://127.0.0.1/h1</link><description>One</description></item>"#
+            } else {
+                r#"<item><guid>h1</guid><title>Hook One</title><link>http://127.0.0.1/h1</link><description>One</description></item>
+                   <item><guid>h2</guid><title>Hook Two</title><link>http://127.0.0.1/h2</link><description>Two</description></item>"#
+            };
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+                <rss version="2.0"><channel><title>Hook Feed</title>{item_xml}</channel></rss>"#
+            );
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                xml.into_bytes(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+
+    let hook_hits = Arc::new(AtomicUsize::new(0));
+    let hook_hits_ref = Arc::clone(&hook_hits);
+
+    let dir = TempDataDir::new();
+    let monitor = Arc::new(MockPowerMonitor::new(PowerState {
+        on_ac: true,
+        battery_percent: Some(100),
+        energy_saver: false,
+    }));
+    let core = IwCore::open(Some(dir.path()))
+        .expect("open core")
+        .with_power_monitor(monitor);
+    core.set_library_mutated_hook(Arc::new(move || {
+        hook_hits_ref.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Hook Sub".to_owned(),
+            config: default_feed_cfg(server.url("/hook.xml"), true),
+            credential: None,
+            poll_interval_sec: Some(300),
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+
+    // Creating alone must NOT fire library mutated hook.
+    assert_eq!(hook_hits.load(Ordering::SeqCst), 0);
+
+    // Manual sync ingesting 1 item MUST fire hook once.
+    let s1 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(s1.run.ingested_count, 1);
+    assert_eq!(hook_hits.load(Ordering::SeqCst), 1);
+
+    // Unchanged repeat sync (ingested_count == 0) must NOT fire hook.
+    let s2 = core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(s2.run.ingested_count, 0);
+    assert_eq!(hook_hits.load(Ordering::SeqCst), 1);
+
+    // Make subscription due and add a new item upstream, then start background worker.
+    phase.store(2, Ordering::SeqCst);
+    let past = chrono::Utc::now() - chrono::Duration::seconds(10);
+    let raw_db = inflow_storage::db::Db::open(dir.path().join("infoworld.db")).unwrap();
+    raw_db
+        .write(|tx| {
+            inflow_storage::subscriptions::update_subscription_sync_state(
+                tx,
+                &inflow_storage::subscriptions::SubscriptionSyncStatePatch {
+                    id: sub.id.clone(),
+                    status: SubscriptionStatus::Active,
+                    config_json: None,
+                    cursor_json: "{}".to_owned(),
+                    last_synced_at: Some(past),
+                    next_sync_at: Some(past),
+                    consecutive_failures: 0,
+                    backoff_until: None,
+                    last_error_code: None,
+                    last_error_message: None,
+                    updated_at: past,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    drop(raw_db);
+
+    core.start_worker().expect("start worker");
+    let mut fired_bg = false;
+    for _ in 0..40 {
+        if hook_hits.load(Ordering::SeqCst) >= 2 {
+            fired_bg = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    core.stop_worker().expect("stop worker");
+    assert!(
+        fired_bg,
+        "background SubscriptionService must invoke library_mutated_hook when new items are ingested"
+    );
+}

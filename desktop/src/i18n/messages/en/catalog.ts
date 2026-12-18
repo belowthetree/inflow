@@ -125,6 +125,8 @@ export const enCatalog = {
   "catalog.source.browser_extension": "Browser extension",
   "catalog.source.os_context_menu": "Context menu",
   "catalog.source.macos_service": "System service",
+  "catalog.source.subscription_feed": "RSS feed",
+  "catalog.source.subscription_email": "Email subscription",
 
   // ---- Canonical built-in categories (9) ----
   "catalog.category.note": "Notes",

@@ -8,6 +8,7 @@ import { enSearch } from "./search";
 import { enSettings } from "./settings";
 import { enSettingsMore } from "./settingsMore";
 import { enShell } from "./shell";
+import { enSubscriptions } from "./subscriptions";
 import { enTasks } from "./tasks";
 
 export const EN_MODULES: Readonly<Record<string, Record<string, string>>> = {
@@ -22,6 +23,7 @@ export const EN_MODULES: Readonly<Record<string, Record<string, string>>> = {
   tasks: enTasks,
   settings: enSettings,
   settingsMore: enSettingsMore,
+  subscriptions: enSubscriptions,
 };
 
 export const en = {
@@ -36,4 +38,5 @@ export const en = {
   ...enTasks,
   ...enSettings,
   ...enSettingsMore,
+  ...enSubscriptions,
 } as const satisfies Record<string, string>;

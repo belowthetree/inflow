@@ -45,6 +45,7 @@
 | [`ui-design-spec.md`](ui-design-spec.md) | **已实施（2026-12-06）**：桌面界面「晨雾」（浅色）/「石墨」（深色）设计规范——配色变量、字体、圆角、阴影、动效、主页组件规范与验收清单 |
 | [`quick-capture-design.md`](quick-capture-design.md) | **已实施 Phase 1–5（2026-12-16；Phase 6 待后续）**：全局快速采集设计——划词弹出添加、浏览器右键图片（及选中文字/网页）添加与系统右键上下文添加（共享 `capture_image_bytes` / `IFW1` 本地鉴权入口 / `capture-overlay` 非激活浮窗，默认开启，覆盖 Windows 10/11 与 macOS 14+） |
 | [`i18n-design.md`](i18n-design.md) | **已实施 Phase 1–6（2026-12-18）**：全端多语言支持（i18n）设计方案与双平台验收矩阵——首批 `zh-CN` / `en` 与「跟随系统（`zh-*` → `zh-CN`，其余回退 `en`）」，覆盖桌面四窗口 UI、核心展示文案与错误码、Tauri 原生壳、AI/LLM 输出语言与模型引导、MV3 浏览器扩展（`_locales` 4 目录 + `native_host` `messageKey`）、NSIS/WiX 安装包与 macOS `Info.plist`/`.lproj`、`inflow` CLI 及 CI/E2E 门禁收口（零 schema 迁移、零新增第三方运行时依赖） |
+| [`subscription-design.md`](subscription-design.md) | **设计定稿，待分阶段实施（2026-12-18）**：统一外部订阅自动收入设计方案（Phase 1 底座 + RSS/Atom/JSON Feed/OPML 零新增依赖闭环 → Phase 2 IMAP + 应用密码只读邮件订阅，先不做 OAuth2 登录 → Phase 3 OAuth2/简报 → Phase 4 扩展连接器）；SQLite `SCHEMA_VERSION = 15` 增量去重台账、订阅凭证隔离存 `SecretFile`、默认 `Normal + CloudAllowed` 且遵守 `private ⇒ local_only`、复用 `PowerMonitor` 电源节流与 SSRF 防护 |
 
 代码变化后以模块文档为准；跨端契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 [`desktop-contract.md`](desktop-contract.md)。
 

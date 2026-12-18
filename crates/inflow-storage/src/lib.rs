@@ -65,6 +65,7 @@ pub mod search;
 pub mod search_history;
 pub mod secrets;
 pub mod snapshots;
+pub mod subscriptions;
 pub mod vault;
 pub mod vectors;
 pub mod watch;

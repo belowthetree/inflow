@@ -8,6 +8,7 @@ import { zhSearch } from "./search";
 import { zhSettings } from "./settings";
 import { zhSettingsMore } from "./settingsMore";
 import { zhShell } from "./shell";
+import { zhSubscriptions } from "./subscriptions";
 import { zhTasks } from "./tasks";
 
 export const ZH_MODULES: Readonly<Record<string, Record<string, string>>> = {
@@ -22,6 +23,7 @@ export const ZH_MODULES: Readonly<Record<string, Record<string, string>>> = {
   tasks: zhTasks,
   settings: zhSettings,
   settingsMore: zhSettingsMore,
+  subscriptions: zhSubscriptions,
 };
 
 export const zhCN = {
@@ -36,4 +38,5 @@ export const zhCN = {
   ...zhTasks,
   ...zhSettings,
   ...zhSettingsMore,
+  ...zhSubscriptions,
 } as const satisfies Record<string, string>;

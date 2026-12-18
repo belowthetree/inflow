@@ -19,6 +19,7 @@ import {
   DEFAULT_PARSING_STATUS,
   DEFAULT_SELECTION_EXCLUDED_APPS,
   DEFAULT_SELECTION_HOTKEY,
+  DEFAULT_SUBSCRIPTION_SETTINGS,
   DEFAULT_UPDATE_SETTINGS,
   DEFAULT_WATCH_RUNTIME_STATUS,
   DEFAULT_WATCH_SETTINGS,
@@ -1056,6 +1057,175 @@ export function createBridgeStub(
       fetchedTitle: "Example Domain",
       contentChars: 512,
       latencyMs: 24,
+    }),
+    getSubscriptionSettings: vi
+      .fn<DesktopBridge["getSubscriptionSettings"]>()
+      .mockResolvedValue({ ...DEFAULT_SUBSCRIPTION_SETTINGS }),
+    updateSubscriptionSettings: vi
+      .fn<DesktopBridge["updateSubscriptionSettings"]>()
+      .mockImplementation(async (settings) => ({ ...settings })),
+    getSubscriptionRuntimeStatus: vi
+      .fn<DesktopBridge["getSubscriptionRuntimeStatus"]>()
+      .mockResolvedValue({
+        running: false,
+        enabled: true,
+        pausedByPower: false,
+        activeSyncs: 0,
+        totalSubscriptions: 0,
+        enabledSubscriptions: 0,
+      }),
+    listSubscriptions: vi
+      .fn<DesktopBridge["listSubscriptions"]>()
+      .mockResolvedValue([]),
+    discoverFeeds: vi
+      .fn<DesktopBridge["discoverFeeds"]>()
+      .mockResolvedValue([]),
+    testSubscriptionConnection: vi
+      .fn<DesktopBridge["testSubscriptionConnection"]>()
+      .mockResolvedValue({
+        ok: true,
+        resolvedTitle: "Stub Feed",
+        resolvedKind: "rss_atom",
+        sampleCount: 3,
+        mailboxes: [],
+        latencyMs: 12,
+      }),
+    createSubscription: vi
+      .fn<DesktopBridge["createSubscription"]>()
+      .mockImplementation(async (input) => ({
+        id: "sub-stub-1",
+        kind: input.kind,
+        name: input.name,
+        enabled: input.enabled ?? true,
+        status: (input.enabled ?? true) ? "active" : "paused",
+        config: input.config,
+        credentialConfigured: Boolean(input.credential),
+        pollIntervalSec: input.pollIntervalSec ?? 1800,
+        securityLevel: input.securityLevel ?? "normal",
+        cloudPolicy:
+          input.cloudPolicy ??
+          ((input.securityLevel ?? "normal") === "private"
+            ? "local_only"
+            : "cloud_allowed"),
+        defaultCategory: input.defaultCategory,
+        defaultTags: input.defaultTags ?? [],
+        autoPipelineMode: input.autoPipelineMode ?? "follow_global",
+        maxItemsPerSync: input.maxItemsPerSync ?? 20,
+        ingestedCount: 0,
+        consecutiveFailures: 0,
+        createdAt: "2026-04-01T00:00:00.000Z",
+        updatedAt: "2026-04-01T00:00:00.000Z",
+      })),
+    updateSubscription: vi
+      .fn<DesktopBridge["updateSubscription"]>()
+      .mockImplementation(async (input) => ({
+        id: input.id,
+        kind: "rss_atom",
+        name: input.name ?? "Stub Feed",
+        enabled: input.enabled ?? true,
+        status: (input.enabled ?? true) ? "active" : "paused",
+        config: input.config ?? {
+          url: "https://example.com/rss.xml",
+          contentMode: "feed_content",
+          allowPrivateNetwork: false,
+          filters: {
+            includeKeywords: [],
+            excludeKeywords: [],
+            allowedSenders: [],
+            blockedSenders: [],
+            requireListUnsubscribe: false,
+          },
+          initialMaxItems: 20,
+          followItemUpdates: false,
+        },
+        credentialConfigured: false,
+        pollIntervalSec: input.pollIntervalSec ?? 1800,
+        securityLevel: input.securityLevel ?? "normal",
+        cloudPolicy: input.cloudPolicy ?? "cloud_allowed",
+        defaultCategory: input.defaultCategory,
+        defaultTags: input.defaultTags ?? [],
+        autoPipelineMode: input.autoPipelineMode ?? "follow_global",
+        maxItemsPerSync: input.maxItemsPerSync ?? 20,
+        ingestedCount: 0,
+        consecutiveFailures: 0,
+        createdAt: "2026-04-01T00:00:00.000Z",
+        updatedAt: "2026-04-01T00:00:00.000Z",
+      })),
+    deleteSubscription: vi
+      .fn<DesktopBridge["deleteSubscription"]>()
+      .mockImplementation(async (input) => ({
+        id: input.id,
+        deletedExclusiveItems: 0,
+        retainedSharedItems: 0,
+      })),
+    syncSubscriptionNow: vi
+      .fn<DesktopBridge["syncSubscriptionNow"]>()
+      .mockImplementation(async (id) => ({
+        subscription: {
+          id,
+          kind: "rss_atom",
+          name: "Stub Feed",
+          enabled: true,
+          status: "active",
+          config: {
+            url: "https://example.com/rss.xml",
+            contentMode: "feed_content",
+            allowPrivateNetwork: false,
+            filters: {
+              includeKeywords: [],
+              excludeKeywords: [],
+              allowedSenders: [],
+              blockedSenders: [],
+              requireListUnsubscribe: false,
+            },
+            initialMaxItems: 20,
+            followItemUpdates: false,
+          },
+          credentialConfigured: false,
+          pollIntervalSec: 1800,
+          securityLevel: "normal",
+          cloudPolicy: "cloud_allowed",
+          defaultTags: [],
+          autoPipelineMode: "follow_global",
+          maxItemsPerSync: 20,
+          ingestedCount: 0,
+          consecutiveFailures: 0,
+          createdAt: "2026-04-01T00:00:00.000Z",
+          updatedAt: "2026-04-01T00:00:00.000Z",
+        },
+        run: {
+          id: "run-stub-1",
+          subscriptionId: id,
+          trigger: "manual",
+          status: "succeeded",
+          fetchedCount: 0,
+          ingestedCount: 0,
+          dedupedCount: 0,
+          filteredCount: 0,
+          startedAt: "2026-04-01T00:00:00.000Z",
+          finishedAt: "2026-04-01T00:00:00.000Z",
+          durationMs: 10,
+        },
+        enqueuedJobs: 0,
+      })),
+    syncAllSubscriptions: vi
+      .fn<DesktopBridge["syncAllSubscriptions"]>()
+      .mockResolvedValue({
+        results: [],
+        totalIngested: 0,
+        failedCount: 0,
+      }),
+    listSubscriptionRuns: vi
+      .fn<DesktopBridge["listSubscriptionRuns"]>()
+      .mockResolvedValue([]),
+    importOpml: vi.fn<DesktopBridge["importOpml"]>().mockResolvedValue({
+      createdCount: 0,
+      skippedDuplicateCount: 0,
+      createdIds: [],
+    }),
+    exportOpml: vi.fn<DesktopBridge["exportOpml"]>().mockResolvedValue({
+      opmlXml: '<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><body/></opml>',
+      exportedCount: 0,
     }),
     getUpdateSettings: vi
       .fn<DesktopBridge["getUpdateSettings"]>()

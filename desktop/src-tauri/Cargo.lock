@@ -2201,6 +2201,7 @@ dependencies = [
  "inflow-pipeline",
  "inflow-rag",
  "inflow-storage",
+ "inflow-subscriptions",
  "libc",
  "notify",
  "objc2",
@@ -2356,6 +2357,21 @@ dependencies = [
  "sha2 0.10.9",
  "uuid",
  "windows",
+]
+
+[[package]]
+name = "inflow-subscriptions"
+version = "0.1.14"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "inflow-domain",
+ "quick-xml 0.42.0",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 use super::agent::{handle_agent_ask, handle_agent_audit};
 use super::args::{
     AgentCommand, Cli, Command, EntitiesCommand, IndexCommand, McpCommand, McpServeArgs,
-    MemoryCommand, ModelCommand, RagCommand,
+    MemoryCommand, ModelCommand, RagCommand, SubscriptionCommand,
 };
 use super::capture::{handle_add, handle_add_text, handle_add_url, handle_list, handle_show};
 use super::entities::handle_entities_search;
@@ -23,6 +23,12 @@ use super::models::{
 };
 use super::present::print_json;
 use super::retrieval::{handle_ask, handle_search};
+use super::subscriptions::{
+    handle_subscription_add, handle_subscription_discover, handle_subscription_export_opml,
+    handle_subscription_import_opml, handle_subscription_list, handle_subscription_remove,
+    handle_subscription_runs, handle_subscription_set_enabled, handle_subscription_sync,
+    handle_subscription_test,
+};
 
 use crate::contracts::{exit_code_for, failure_envelope, generic_failure_envelope, ExitCode};
 use clap::error::ErrorKind;
@@ -290,6 +296,39 @@ pub(super) fn dispatch(
         }
         Command::Models(ModelCommand::Import(args)) => handle_models_import(args, core, json, out),
         Command::Models(ModelCommand::Use(args)) => handle_models_use(args, core, json, out),
+        Command::Subscription(SubscriptionCommand::List) => {
+            handle_subscription_list(core, json, out)
+        }
+        Command::Subscription(SubscriptionCommand::Discover(args)) => {
+            handle_subscription_discover(args, core, json, out, stdin)
+        }
+        Command::Subscription(SubscriptionCommand::Test(args)) => {
+            handle_subscription_test(args, core, json, out, stdin)
+        }
+        Command::Subscription(SubscriptionCommand::Add(args)) => {
+            handle_subscription_add(args.as_ref(), core, json, out, stdin)
+        }
+        Command::Subscription(SubscriptionCommand::Sync(args)) => {
+            handle_subscription_sync(args, core, json, out)
+        }
+        Command::Subscription(SubscriptionCommand::Enable(args)) => {
+            handle_subscription_set_enabled(args, true, core, json, out)
+        }
+        Command::Subscription(SubscriptionCommand::Disable(args)) => {
+            handle_subscription_set_enabled(args, false, core, json, out)
+        }
+        Command::Subscription(SubscriptionCommand::Remove(args)) => {
+            handle_subscription_remove(args, core, json, out)
+        }
+        Command::Subscription(SubscriptionCommand::Runs(args)) => {
+            handle_subscription_runs(args, core, json, out)
+        }
+        Command::Subscription(SubscriptionCommand::ImportOpml(args)) => {
+            handle_subscription_import_opml(args, core, json, out, stdin)
+        }
+        Command::Subscription(SubscriptionCommand::ExportOpml(args)) => {
+            handle_subscription_export_opml(args, core, json, out)
+        }
         // `mcp serve` is intercepted before the core opens: the MCP stdio
         // transport owns the process stdio and opens its own core. Reaching this
         // arm would be an internal wiring bug, never a user-facing path.

@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 124] = [
+const COMMANDS: [&str; 138] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -35,16 +35,20 @@ const COMMANDS: [&str; 124] = [
     "clear_jobs",
     "clear_search_history",
     "confirm_selection_capture",
+    "create_subscription",
     "delete_embedding_model",
     "delete_item",
     "delete_job",
     "delete_search_history",
+    "delete_subscription",
+    "discover_feeds",
     "dismiss_capture_overlay",
     "download_embedding_model",
     "download_update",
     "download_whisper_model",
     "embedding_model_download_progress",
     "exclude_selection_app",
+    "export_opml",
     "get_agent_session",
     "get_autostart_settings",
     "get_browser_bridge_settings",
@@ -62,6 +66,8 @@ const COMMANDS: [&str; 124] = [
     "get_quick_search_settings",
     "get_selection_capture_settings",
     "get_storage_settings",
+    "get_subscription_runtime_status",
+    "get_subscription_settings",
     "get_update_settings",
     "get_update_status",
     "get_vector_rebuild_progress",
@@ -72,6 +78,7 @@ const COMMANDS: [&str; 124] = [
     "get_whisper_model_status",
     "handoff_quick_search_to_main",
     "hide_quick_search",
+    "import_opml",
     "import_whisper_model",
     "install_update_and_restart",
     "job_counts",
@@ -82,6 +89,8 @@ const COMMANDS: [&str; 124] = [
     "list_models",
     "list_narratives",
     "list_search_history",
+    "list_subscription_runs",
+    "list_subscriptions",
     "memory_clear_behavior_history",
     "memory_feedback",
     "memory_find",
@@ -120,7 +129,10 @@ const COMMANDS: [&str; 124] = [
     "set_capture_overlay_hover",
     "set_item_watch_mode",
     "set_whisper_model_path",
+    "sync_all_subscriptions",
+    "sync_subscription_now",
     "test_model",
+    "test_subscription_connection",
     "test_web_tools",
     "update_autostart_settings",
     "update_browser_bridge_settings",
@@ -136,6 +148,8 @@ const COMMANDS: [&str; 124] = [
     "update_secret",
     "update_selection_capture_settings",
     "update_storage_settings",
+    "update_subscription",
+    "update_subscription_settings",
     "update_update_settings",
     "update_watch_settings",
     "update_web_tools_settings",
@@ -143,7 +157,7 @@ const COMMANDS: [&str; 124] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 94;
+const DATA_COMMANDS: usize = 108;
 
 /// The thirty pure window/shell capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 30] = [
@@ -1001,4 +1015,68 @@ fn locale_commands_forward_to_the_core_and_shell() {
             "{name} is exactly one blocking core call"
         );
     }
+}
+
+#[test]
+fn subscription_commands_forward_to_the_core() {
+    let source = read_source("commands/subscriptions.rs");
+    let subs = production(&source);
+
+    for (cmd_name, core_call) in [
+        (
+            "get_subscription_settings",
+            "core.get_subscription_settings()",
+        ),
+        (
+            "update_subscription_settings",
+            "core.update_subscription_settings(settings)",
+        ),
+        (
+            "get_subscription_runtime_status",
+            "core.get_subscription_runtime_status()",
+        ),
+        ("list_subscriptions", "core.list_subscriptions()"),
+        ("discover_feeds", "core.discover_feeds(input)"),
+        (
+            "test_subscription_connection",
+            "core.test_subscription_connection(input)",
+        ),
+        ("create_subscription", "core.create_subscription(input)"),
+        ("update_subscription", "core.update_subscription(input)"),
+        ("delete_subscription", "core.delete_subscription(input)"),
+        ("sync_subscription_now", "core.sync_subscription_now(&id)"),
+        ("sync_all_subscriptions", "core.sync_all_subscriptions()"),
+        (
+            "list_subscription_runs",
+            "core.list_subscription_runs(input)",
+        ),
+        ("import_opml", "core.import_opml(input)"),
+        ("export_opml", "core.export_opml()"),
+    ] {
+        let block = command_block(subs, cmd_name);
+        assert!(
+            block.contains(core_call),
+            "{cmd_name} must forward directly to {core_call}"
+        );
+        assert!(
+            block.contains("core: State<'_, Arc<IwCore>>"),
+            "{cmd_name} runs against the one embedded core"
+        );
+        assert_eq!(
+            block.matches("run_core_blocking(").count(),
+            1,
+            "{cmd_name} is exactly one blocking core call"
+        );
+    }
+
+    let lib_source = read_source("lib.rs");
+    let lib_prod = production(&lib_source);
+    assert!(
+        lib_prod.contains("set_library_mutated_hook("),
+        "lib.rs must wire IwCore::set_library_mutated_hook for background subscription syncs"
+    );
+    assert!(
+        lib_prod.contains("EVENT_LIBRARY_MUTATED"),
+        "set_library_mutated_hook must emit EVENT_LIBRARY_MUTATED"
+    );
 }

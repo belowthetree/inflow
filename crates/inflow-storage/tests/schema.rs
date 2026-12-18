@@ -54,6 +54,9 @@ fn downgrade_to_v1(path: &std::path::Path) {
              DROP TABLE IF EXISTS item_snapshots;
              DROP TABLE IF EXISTS watch_targets;
              DROP TABLE IF EXISTS item_links;
+             DROP TABLE IF EXISTS subscription_runs;
+             DROP TABLE IF EXISTS subscription_items;
+             DROP TABLE IF EXISTS subscriptions;
              DROP TABLE locks;
              PRAGMA user_version = 1;",
         )
@@ -72,7 +75,7 @@ fn persisted_version(db: &Db) -> i32 {
 #[test]
 fn fresh_database_creates_every_expected_table() {
     let (_dir, db) = open_temp_db();
-    assert_eq!(db.schema_version(), 14);
+    assert_eq!(db.schema_version(), 15);
     assert_eq!(db.fts_tokenizer(), "trigram");
 
     let existing: Vec<String> = db
@@ -256,10 +259,10 @@ fn reopening_an_existing_database_is_a_no_op() {
     let path = dir.path().join("infoworld.db");
     {
         let db = Db::open(&path).expect("first open");
-        assert_eq!(db.schema_version(), 14);
+        assert_eq!(db.schema_version(), 15);
     }
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.schema_version(), 14);
+    assert_eq!(db.schema_version(), 15);
     assert!(
         db.read(|connection| {
             connection
@@ -306,7 +309,7 @@ fn schema_v1_upgrade_preserves_jobs_and_creates_later_tables() {
     }
 
     let db = Db::open(&path).expect("migrate v1 to the current version");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     let (jobs, locks): (i64, i64) = db
         .read(|connection| {
             connection
@@ -365,7 +368,7 @@ fn concurrent_v1_openers_migrate_idempotently() {
             .expect("concurrent migration must succeed");
     }
     let db = Db::open(&path).expect("open migrated database");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     let jobs: i64 = db
         .read(|connection| {
             connection
@@ -626,7 +629,7 @@ fn v6_to_v7_migration_backfills_agent_sessions_and_adds_presentation_column() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v6->v7+ migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
 
     let page = db
         .read(|conn| inflow_storage::search_history::list_page(conn, None, 20, 0))
@@ -661,7 +664,7 @@ fn v7_to_v8_migration_creates_folder_tables_and_cascades_on_item_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v7->v8 migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -729,7 +732,7 @@ fn v8_to_v9_migration_creates_item_snapshots_table_and_cascades_on_item_delete()
     }
 
     let db = Db::open(&path).expect("reopen triggers v8->v9 migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -802,7 +805,7 @@ fn v9_to_v10_migration_creates_and_backfills_watch_targets_and_cascades_on_delet
     }
 
     let db = Db::open(&path).expect("reopen triggers v9->v10 migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -916,7 +919,7 @@ fn v10_to_v11_migration_widens_narrative_purpose_limit_and_preserves_memberships
     }
 
     let db = Db::open(&path).expect("reopen triggers v10->v11 migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1017,7 +1020,7 @@ fn v11_to_v12_migration_creates_item_links_and_cascades_on_delete() {
     }
 
     let db = Db::open(&path).expect("reopen triggers v11->v12 migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1184,7 +1187,7 @@ fn v12_to_v13_migration_adds_item_vector_source_revision_and_stage_fingerprint()
     }
 
     let db = Db::open(&path).expect("reopen triggers v12->v13+ migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1234,7 +1237,7 @@ fn v12_to_v13_migration_adds_item_vector_source_revision_and_stage_fingerprint()
     // Reopening again stays idempotent.
     drop(db);
     let reopened = Db::open(&path).expect("reopen v14");
-    assert_eq!(persisted_version(&reopened), 14);
+    assert_eq!(persisted_version(&reopened), 15);
 }
 
 #[test]
@@ -1355,7 +1358,7 @@ fn v12_to_v14_migration_rederives_mixed_revisions_and_invalidates_stale_or_parti
     }
 
     let db = Db::open(&path).expect("reopen triggers v12->v14 migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     assert!(db.integrity_check().expect("integrity").is_empty());
     assert!(db.foreign_key_violations().expect("fk").is_empty());
 
@@ -1485,7 +1488,7 @@ fn v13_to_v14_migration_repairs_stale_rows_respects_active_pointer_and_rejects_u
     }
 
     let db = Db::open(&path).expect("reopen triggers v13->v14 migration");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     let vec_1 = db
         .read(|conn| inflow_storage::item_vectors::item_vector(conn, item_1))
         .expect("read item 1")
@@ -1513,10 +1516,70 @@ fn v13_to_v14_migration_repairs_stale_rows_respects_active_pointer_and_rejects_u
         .expect("simulate v13 with only failed embedding generations");
     }
     let db = Db::open(&path).expect("reopen with failed embedding generations");
-    assert_eq!(persisted_version(&db), 14);
+    assert_eq!(persisted_version(&db), 15);
     assert_eq!(
         db.read(|conn| inflow_storage::item_vectors::item_vector(conn, item_1))
             .expect("read item 1 when unready"),
         None
     );
+}
+
+#[test]
+fn v14_to_v15_migration_creates_subscription_tables_idempotently() {
+    let dir = TempDataDir::new();
+    let path = dir.path().join("infoworld.db");
+    {
+        let _db = Db::open(&path).expect("create initial db");
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open for v14 simulation");
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS subscription_runs;
+             DROP TABLE IF EXISTS subscription_items;
+             DROP TABLE IF EXISTS subscriptions;
+             PRAGMA user_version = 14;",
+        )
+        .expect("simulate v14 db");
+    }
+
+    let db = Db::open(&path).expect("migrate v14 -> v15");
+    assert_eq!(db.schema_version(), 15);
+    assert_eq!(persisted_version(&db), 15);
+    assert!(db.integrity_check().expect("integrity").is_empty());
+    assert!(db.foreign_key_violations().expect("fk").is_empty());
+
+    let sub_id = "11111111-1111-4111-8111-111111111111";
+    let err = db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO subscriptions (id, kind, name, poll_interval_sec, security_level, cloud_policy, created_at, updated_at)
+                 VALUES (?1, 'rss_atom', 'Bad Private Sub', 1800, 'private', 'cloud_allowed', 1, 1)",
+                [sub_id],
+            )
+            .map_err(|e| inflow_domain::IwError::storage(e.to_string()))?;
+            Ok(())
+        })
+        .expect_err("private + cloud_allowed must violate CHECK");
+    assert_eq!(err.code(), inflow_domain::ErrorCode::StorageError);
+
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO subscriptions (id, kind, name, poll_interval_sec, security_level, cloud_policy, created_at, updated_at)
+             VALUES (?1, 'rss_atom', 'Allowed Cloud Sub', 1800, 'normal', 'cloud_allowed', 1, 1)",
+            [sub_id],
+        )
+        .map_err(|e| inflow_domain::IwError::storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO subscription_items (id, subscription_id, external_key, content_hash, item_id, ownership, first_seen_at, last_seen_at, status)
+             VALUES ('22222222-2222-4222-8222-222222222222', ?1, 'ext-1', ?2, NULL, 'linked_existing', 1, 1, 'skipped_initial')",
+            rusqlite::params![sub_id, "a".repeat(64)],
+        )
+        .map_err(|e| inflow_domain::IwError::storage(e.to_string()))?;
+        Ok(())
+    })
+    .expect("valid v15 inserts succeed");
+
+    drop(db);
+    let reopened = Db::open(&path).expect("reopen v15");
+    assert_eq!(persisted_version(&reopened), 15);
 }

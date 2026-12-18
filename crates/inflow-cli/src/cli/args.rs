@@ -70,6 +70,9 @@ pub(super) enum Command {
     /// whisper.cpp model acquisition and ASR status
     Models(ModelCommand),
     #[command(subcommand)]
+    /// External RSS / Atom / JSON Feed & OPML subscriptions
+    Subscription(SubscriptionCommand),
+    #[command(subcommand)]
     /// MCP server integration
     Mcp(McpCommand),
     /// Serve Chrome/Firefox Native Messaging stdio framing
@@ -118,6 +121,17 @@ impl Command {
             Self::Models(ModelCommand::Download(_)) => "models download",
             Self::Models(ModelCommand::Import(_)) => "models import",
             Self::Models(ModelCommand::Use(_)) => "models use",
+            Self::Subscription(SubscriptionCommand::List) => "subscription list",
+            Self::Subscription(SubscriptionCommand::Discover(_)) => "subscription discover",
+            Self::Subscription(SubscriptionCommand::Test(_)) => "subscription test",
+            Self::Subscription(SubscriptionCommand::Add(_)) => "subscription add",
+            Self::Subscription(SubscriptionCommand::Sync(_)) => "subscription sync",
+            Self::Subscription(SubscriptionCommand::Enable(_)) => "subscription enable",
+            Self::Subscription(SubscriptionCommand::Disable(_)) => "subscription disable",
+            Self::Subscription(SubscriptionCommand::Remove(_)) => "subscription remove",
+            Self::Subscription(SubscriptionCommand::Runs(_)) => "subscription runs",
+            Self::Subscription(SubscriptionCommand::ImportOpml(_)) => "subscription import-opml",
+            Self::Subscription(SubscriptionCommand::ExportOpml(_)) => "subscription export-opml",
             Self::Mcp(McpCommand::Serve(_)) => "mcp serve",
             Self::NativeHost(_) => "native-host",
         }
@@ -631,6 +645,206 @@ pub(super) struct ModelImportArgs {
 pub(super) struct ModelUseArgs {
     /// Existing local ggml model file (not copied)
     pub(super) path: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum SubscriptionCommand {
+    /// List configured subscriptions
+    List,
+    /// Discover candidate feeds from a website or feed URL
+    Discover(SubscriptionDiscoverArgs),
+    /// Probe connectivity and credentials for a feed URL
+    Test(SubscriptionTestArgs),
+    /// Add a feed subscription (alias: add-feed)
+    #[command(alias = "add-feed")]
+    Add(Box<SubscriptionAddArgs>),
+    /// Trigger an immediate sync for one or all subscriptions
+    Sync(SubscriptionSyncArgs),
+    /// Enable / resume scheduled syncing for a subscription (alias: resume)
+    #[command(alias = "resume")]
+    Enable(SubscriptionIdArgs),
+    /// Pause / disable scheduled syncing for a subscription (alias: pause)
+    #[command(alias = "pause")]
+    Disable(SubscriptionIdArgs),
+    /// Remove a subscription (optionally soft-delete exclusive ingested items)
+    #[command(alias = "delete")]
+    Remove(SubscriptionRemoveArgs),
+    /// List recent synchronization runs for a subscription
+    Runs(SubscriptionRunsArgs),
+    /// Import feeds from an OPML XML file ('-' reads stdin)
+    ImportOpml(SubscriptionImportOpmlArgs),
+    /// Export configured subscriptions as OPML 2.0 XML
+    ExportOpml(SubscriptionExportOpmlArgs),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionAuthArgs {
+    /// Optional custom HTTP header name when using Bearer auth
+    #[arg(long, value_name = "HEADER")]
+    pub(super) header_name: Option<String>,
+    /// Environment variable holding an HTTP Bearer / API token
+    #[arg(long, value_name = "VAR")]
+    pub(super) token_env: Option<String>,
+    /// Read HTTP Bearer / API token from stdin
+    #[arg(long)]
+    pub(super) token_stdin: bool,
+    /// Username for HTTP Basic authentication
+    #[arg(long, value_name = "USER")]
+    pub(super) username: Option<String>,
+    /// Environment variable holding HTTP Basic password
+    #[arg(long, value_name = "VAR")]
+    pub(super) password_env: Option<String>,
+    /// Read HTTP Basic password from stdin
+    #[arg(long)]
+    pub(super) password_stdin: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionDiscoverArgs {
+    /// Website or direct feed URL to inspect
+    pub(super) url: String,
+    /// Allow private / LAN hosts (still blocks cloud metadata endpoints)
+    #[arg(long)]
+    pub(super) allow_private_network: bool,
+    #[command(flatten)]
+    pub(super) auth: SubscriptionAuthArgs,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionTestArgs {
+    /// Direct feed URL to test
+    pub(super) url: String,
+    /// Subscription connector kind: rss_atom or json_feed
+    #[arg(long, default_value = "rss_atom")]
+    pub(super) kind: String,
+    /// Content extraction strategy: feed_content or full_article
+    #[arg(long, default_value = "feed_content")]
+    pub(super) content_mode: String,
+    /// Allow private / LAN hosts (still blocks cloud metadata endpoints)
+    #[arg(long)]
+    pub(super) allow_private_network: bool,
+    #[command(flatten)]
+    pub(super) auth: SubscriptionAuthArgs,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionAddArgs {
+    /// Direct feed URL
+    pub(super) url: String,
+    /// Display name (defaults to the URL host)
+    #[arg(long)]
+    pub(super) name: Option<String>,
+    /// Subscription connector kind: rss_atom or json_feed
+    #[arg(long, default_value = "rss_atom")]
+    pub(super) kind: String,
+    /// Content extraction strategy: feed_content or full_article
+    #[arg(long, default_value = "feed_content")]
+    pub(super) content_mode: String,
+    /// Allow private / LAN hosts (still blocks cloud metadata endpoints)
+    #[arg(long)]
+    pub(super) allow_private_network: bool,
+    /// Poll interval in seconds (minimum 300)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) poll_interval: Option<i64>,
+    /// Maximum new items ingested per sync (1-200)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) max_items: Option<i64>,
+    /// Item security level override (normal or private; private forces local_only)
+    #[arg(long)]
+    pub(super) security_level: Option<String>,
+    /// Item cloud policy override (cloud_allowed or local_only)
+    #[arg(long)]
+    pub(super) cloud_policy: Option<String>,
+    /// Automatic pipeline policy: follow_global, local_only or always
+    #[arg(long)]
+    pub(super) auto_pipeline: Option<String>,
+    /// Default category assigned to ingested items
+    #[arg(long)]
+    pub(super) category: Option<String>,
+    /// Default tag assigned to ingested items (repeatable)
+    #[arg(long = "tag", value_name = "TAG")]
+    pub(super) tags: Vec<String>,
+    /// Include keyword filter (repeatable; item ingested only if any matches)
+    #[arg(long = "include-keyword", value_name = "KEYWORD")]
+    pub(super) include_keywords: Vec<String>,
+    /// Exclude keyword filter (repeatable; matching items skipped)
+    #[arg(long = "exclude-keyword", value_name = "KEYWORD")]
+    pub(super) exclude_keywords: Vec<String>,
+    /// Create in paused state without scheduling background syncs
+    #[arg(long)]
+    pub(super) disabled: bool,
+    /// Run one initial sync immediately after creation
+    #[arg(long)]
+    pub(super) sync_now: bool,
+    #[command(flatten)]
+    pub(super) auth: SubscriptionAuthArgs,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionSyncArgs {
+    /// Subscription ID to sync immediately (omit when passing --all)
+    pub(super) id: Option<String>,
+    /// Sync every enabled subscription
+    #[arg(long)]
+    pub(super) all: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionIdArgs {
+    /// Subscription ID
+    pub(super) id: String,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionRemoveArgs {
+    /// Subscription ID
+    pub(super) id: String,
+    /// Soft-delete items ingested exclusively by this subscription
+    #[arg(long)]
+    pub(super) delete_items: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionRunsArgs {
+    /// Subscription ID
+    pub(super) id: String,
+    /// Maximum number of run records to return
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) limit: Option<i64>,
+    /// Pagination offset
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) offset: Option<i64>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionImportOpmlArgs {
+    /// Path to an OPML 1.0/2.0 XML file ('-' reads stdin)
+    pub(super) path: String,
+    /// Allow private / LAN hosts on imported feeds (still blocks metadata endpoints)
+    #[arg(long)]
+    pub(super) allow_private_network: bool,
+    /// Content extraction strategy: feed_content or full_article
+    #[arg(long)]
+    pub(super) content_mode: Option<String>,
+    /// Poll interval in seconds for imported subscriptions
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) poll_interval: Option<i64>,
+    /// Security level for imported subscriptions (normal or private)
+    #[arg(long)]
+    pub(super) security_level: Option<String>,
+    /// Cloud policy for imported subscriptions (cloud_allowed or local_only)
+    #[arg(long)]
+    pub(super) cloud_policy: Option<String>,
+    /// Auto pipeline mode: follow_global, local_only or always
+    #[arg(long)]
+    pub(super) auto_pipeline: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionExportOpmlArgs {
+    /// Optional destination path for OPML 2.0 XML output
+    #[arg(long, short = 'o', value_name = "PATH")]
+    pub(super) output: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]

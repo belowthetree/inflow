@@ -668,6 +668,14 @@ export function App({ bridge }: AppProps) {
           whisper.refresh();
           void updater.refresh();
         }}
+        onLibraryMutated={() => {
+          library.refresh();
+          library.reloadSelected();
+          collections.refresh();
+          workspace.refreshCurrentSearch();
+          jobs.refresh();
+          notifyLibraryMutatedAcrossWindows();
+        }}
       />
 
       <div className="app-progress-anchor">

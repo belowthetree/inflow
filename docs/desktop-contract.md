@@ -1,6 +1,6 @@
 # 信息流桌面契约（Tauri command / 生成类型 / 错误映射）
 
-> 状态：**当前契约（2026-12-18）**。124 个 command = 94 个数据 + 30 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动、DeepSeek Web Tools 联网抓取、全流程网页链接抓取/跳转与 GitHub Release 应用内自动更新基础上，落地全局快速采集 Phase 1–5（`capture-overlay` 非激活共享浮窗、系统右键上下文 / macOS `NSServices` & `.workflow`、浏览器扩展 Native Messaging 桥接及跨平台全局划词添加 `confirm_selection_capture` / 权限引导）与**多语言支持 Phase 1–6**（`get_locale_settings` / `update_locale_settings`、`locale:changed` 事件、结构化通知/错误码、`INFOWORLD_LOCALE_CONFIG` 隔离、Windows 实机四窗口 E2E 切换与 CLI 双语验收，详见 [`i18n-design.md`](i18n-design.md)）。
+> 状态：**当前契约（2026-12-18）**。138 个 command = 108 个数据 + 30 个纯窗口/桌面壳；在既有搜索优先、受控本机资产预览、3D 模型视觉快照、文件夹原址分析、快速搜索浮窗、外部文件/文件夹监控与节能、手动重新分析、记忆/密码/向量闭环、后台任务单条删除/清空、开机自启动、DeepSeek Web Tools 联网抓取、全流程网页链接抓取/跳转与 GitHub Release 应用内自动更新基础上，落地全局快速采集 Phase 1–5（`capture-overlay` 非激活共享浮窗、系统右键上下文 / macOS `NSServices` & `.workflow`、浏览器扩展 Native Messaging 桥接及跨平台全局划词添加 `confirm_selection_capture` / 权限引导）、**多语言支持 Phase 1–6**（`get_locale_settings` / `update_locale_settings`、`locale:changed` 事件、结构化通知/错误码、`INFOWORLD_LOCALE_CONFIG` 隔离、Windows 实机四窗口 E2E 切换与 CLI 双语验收，详见 [`i18n-design.md`](i18n-design.md)）与**外部订阅机制 Phase 1**（RSS 2.0 / Atom 1.0 / JSON Feed 1.1 / OPML 自动发现与定时/手动同步、SSRF 元数据隔离、独占归属安全删除及 `normal + cloud_allowed` 默认路由，详见 [`subscription-design.md`](subscription-design.md)）。
 > 代码位置：`desktop/src-tauri/src/{lib.rs,commands/**}`、`crates/inflow-core/src/{dto,core,pipeline}.rs`、`desktop/src/bridge/`
 > 覆盖测试：`desktop/src-tauri` 的 `cargo test`、`crates/inflow-core` 的 `cargo test`（含 generated 一致性）、`desktop` 的 Vitest/typecheck。
 
@@ -116,6 +116,20 @@
 | 监控 | `get_watch_status` | — | `WatchRuntimeStatus`（实时电源档位 `ac/battery/eco_saver`、OS 监听句柄数及各态监控目标计数） |
 | 监控 | `set_item_watch_mode` | `input: SetItemWatchModeInput`（`itemId`、`watchMode`: `inherit`/`enabled`/`disabled`） | `LibraryItem`（写后读回，含最新 `watchStatus`，热刷新 OS 监听根） |
 | 监控 | `reconcile_watched_now` | — | `WatchReconcileResult`（显式对全部已启用外部文件/文件夹执行立即对账，绕过省电延后，返回检查/入队/跳过/缺失/云端占位统计） |
+| 订阅 | `get_subscription_settings` | — | `SubscriptionSettings`（订阅默认轮询周期、单轮上限、自动流水线、安全/云端默认策略与电池/节能暂停策略） |
+| 订阅 | `update_subscription_settings` | `settings: SubscriptionSettings` | `SubscriptionSettings`（校验 `private => local_only` 与间隔 bounds，持久化至 `app_metadata["subscription_settings"]` 并热生效至 `SubscriptionService`） |
+| 订阅 | `get_subscription_runtime_status` | — | `SubscriptionRuntimeStatus`（后台调度器运行状态、电源暂停标记/原因、活跃同步数、总/启用订阅数与下次到期时间） |
+| 订阅 | `list_subscriptions` | — | `SubscriptionDto[]`（含累计收入条目数、`latestRun` 及凭据是否已配置标记，不含任何密钥或密码明文） |
+| 订阅 | `discover_feeds` | `input: DiscoverFeedsInput` | `DiscoveredFeedDto[]`（直接解析 Feed 或提取 HTML `<link rel="alternate">` 与常见站点路径，强制 SSRF / 元数据隔离） |
+| 订阅 | `test_subscription_connection` | `input: TestSubscriptionInput` | `TestSubscriptionResult`（连通性与凭据探测；使用表单草稿凭据，不落盘） |
+| 订阅 | `create_subscription` | `input: CreateSubscriptionInput` | `SubscriptionDto`（新建 Feed 订阅，默认 `normal + cloud_allowed`，凭据独立密写 `secrets.json`） |
+| 订阅 | `update_subscription` | `input: UpdateSubscriptionInput` | `SubscriptionDto`（部分更新订阅配置、周期、策略与凭据；支持 `clearCredential`） |
+| 订阅 | `delete_subscription` | `input: DeleteSubscriptionInput` | `DeleteSubscriptionResult`（删除订阅；开启 `deleteIngestedItems` 时仅软删除该订阅独占的 `created` 条目，共享与手工条目安全保留） |
+| 订阅 | `sync_subscription_now` | `id: string` | `SubscriptionSyncResult`（显式触发单条订阅立即同步并返回最新 `SubscriptionDto`、`SubscriptionRunDto` 与入队数） |
+| 订阅 | `sync_all_subscriptions` | — | `SyncAllSubscriptionsResult`（显式触发全部活跃订阅同步并返回汇总结果） |
+| 订阅 | `list_subscription_runs` | `input: ListSubscriptionRunsInput` | `SubscriptionRunDto[]`（按开始时间倒序分页返回指定订阅的同步历史） |
+| 订阅 | `import_opml` | `input: ImportOpmlInput` | `ImportOpmlResult`（解析 OPML 1.0/2.0，按规范 URL 去重并批量创建订阅） |
+| 订阅 | `export_opml` | — | `ExportOpmlResult`（导出当前全部 Feed 订阅为 OPML 2.0 XML） |
 | 窗口 | `pick_files` | — | `string[]`（用户显式选择） |
 | 窗口 | `pick_folder` | — | `string \| null`（Windows 原生文件夹选择器） |
 | 窗口 | `open_main_window` | — | `void` |
@@ -151,7 +165,7 @@
 
 - 生成命令（仓库根）：`cargo run -p inflow-core --bin export`，默认写入 `desktop/src/bridge/generated/`；也可传目标目录，导出验收用例会比对 checked-in 产物与重新生成结果一致。
 - `desktop/src/bridge/types.ts` 只做 `export * from "./generated"` 并保留纯界面常量；数据字段必须先改 `inflow-core::dto`/`inflow-domain` 再重新生成，不得手改 generated。
-- 当前 **161 个跟踪文件**（159 个业务类型 + `index.ts` + `serde_json/JsonValue.ts`）覆盖多语言设置（`Locale`、`LocalePreference`、`AiOutputLanguage`、`LocaleSettingsView`、`LocaleSettingsInput`、`ItemSource.labelKind`）、收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错与重分析（`UpdateItemInput`、`ReanalyzeItemResult`）、任务（含 `DeleteJobResult`、`ClearJobsResult`）与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索、记忆闭环以及外部变动监控与节能（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`，`LibraryItem` 新增可选 `watchStatus`）。
+- 当前 **189 个跟踪文件**（187 个业务类型 + `index.ts` + `serde_json/JsonValue.ts`）覆盖外部订阅（`SubscriptionSettings`、`SubscriptionDto`、`SubscriptionRunDto`、`SubscriptionRuntimeStatus`、`SubscriptionSyncResult`、`SyncAllSubscriptionsResult`、`DiscoverFeedsInput`/`DiscoveredFeedDto`/`DiscoveredEntryPreviewDto`、`TestSubscriptionInput`/`TestSubscriptionResult`、`CreateSubscriptionInput`/`UpdateSubscriptionInput`/`DeleteSubscriptionInput`/`DeleteSubscriptionResult`、`ImportOpmlInput`/`ImportOpmlResult`/`ExportOpmlResult`、`ListSubscriptionRunsInput`、`SubscriptionCredentialInput` 等）、多语言设置（`Locale`、`LocalePreference`、`AiOutputLanguage`、`LocaleSettingsView`、`LocaleSettingsInput`、`ItemSource.labelKind`）、收入（含密码收入 `CaptureSecretInput`/`CaptureSecretResult` 与密码纠错 `UpdateSecretInput`、明文结果 `RevealSecretResult`、文件夹原址分析 `FolderSnapshotView`/`FolderEntryPageDto` 等）、分类/检索、混合检索（`HybridSearchInput`/`HybridSearchHit`/`HybridSearchResult`，命中含 `format`/`sourceKind`/`sourceUrl`/`hasSecret`/`ftsRank`/`vectorRank`/`vectorSimilarity`/`assetPreview`/`snapshotPreview`/`modelSummary`）、实体语义检索（`EntitySearchInput`/`EntitySearchHit`/`EntitySearchResult`）、受控资产与 3D 快照预览（`AssetPreviewMeta`、`SnapshotPreviewMeta`、`Model3dSummary`）、左侧搜索历史（`SearchHistoryKind`/`SearchHistoryFilters`/`SearchHistoryEntry`/`SearchHistoryPage`/`RecordSearchHistoryInput`/`PinSearchHistoryInput`/`DeleteSearchHistoryResult`/`ClearSearchHistoryInput`/`ClearSearchHistoryResult`）、条目纠错与重分析（`UpdateItemInput`、`ReanalyzeItemResult`）、任务（含 `DeleteJobResult`、`ClearJobsResult`）与叙事、流水线设置/阶段结果/日志/JobDetails、Agent（含 `AgentSearchContext` 与可选 `presentation` 载荷）、模型设置/密钥补丁、存储/解析设置（`ParsingSettings` 含 3D 模型快照三项设置、`ParsingStatus` 含 `model3d` 引擎状态）、whisper 模型状态、向量检索、记忆闭环以及外部变动监控与节能（`PowerProfile`、`WatchPowerMode`、`WatchAutoPipelineMode`、`WatchSettings`、`ItemWatchStatus`、`WatchRuntimeStatus`、`SetItemWatchModeInput`、`WatchReconcileResult`，`LibraryItem` 新增可选 `watchStatus`）。
 
 ## 4.1 受控本机资产预览协议（`inflow-asset://`）
 
@@ -215,6 +229,8 @@
 - 流水线日志/结果不包含正文、完整 prompt、API Key、绝对路径或原始 provider 异常；`PipelineStageRunDetails.durationMs` 为 `number | null`，`stageName` 为 `string`，任务详情读取不产生副作用。OpenAI 兼容/OpenCode Go 的非 `auto` 思考强度写为 `reasoning_effort`，Ollama 写为 `think`，`auto` 不发送对应键。
 
 ## 变更记录
+
+- 2026-12-18（外部订阅机制 Phase 1 — RSS / Atom / JSON Feed / OPML 自动收入、SSRF 隔离、backlog 保护与归属安全删除）：command 增至 **138 = 108 个数据 + 30 个纯窗口/桌面壳**（新增 `commands/subscriptions.rs` 14 条数据命令），SQLite schema 升至 **v15**（新增 `subscriptions` / `subscription_items` / `subscription_runs` 表与增量迁移），`desktop/src/bridge/generated/` 增至 **189 个跟踪文件**；新增 `crates/inflow-subscriptions`（zero new external crates）、`inflow-core::subscriptions`（`SubscriptionService`、`sync_subscription_once`、`full_article` revision 2 强抓与 r1 失败保底摘要、L1/L2 去重与独占条目删除保护）、`inflow subscription` CLI 子命令、只读 MCP `info_subscriptions_list`（20 工具）以及设置页第 10 分区「订阅中心」。详见 [`subscription-design.md`](subscription-design.md)。
 
 - 2026-12-18（多语言支持 Phase 6 — 门禁收口、E2E 四窗口切换冒烟与文档同步）：维持 **124 = 94 数据 + 30 纯窗口/桌面壳**、**161 个 generated 跟踪文件**与 `SCHEMA_VERSION = 14` 不变；`LocaleManager::start` 新增 `INFOWORLD_LOCALE_CONFIG` 路径隔离支持，并将 `desktop/src-tauri` `fmt`/`clippy`/`test` 与 `check-i18n.mjs`/`sync-extension-locales.mjs --check`/`protocol.test.mjs` 统一收口进 `scripts/check.*` 与 `.github/workflows/ci.yml`；完成 Windows 真实 WebView2 四窗口（`main`/`floating`/`capture-overlay`/`quick-search`）`zh-CN` ↔ `en` 热切换与持久化 E2E 冒烟及 `inflow.exe` CLI 双语验证。详见 [`i18n-design.md`](i18n-design.md) §10.3。
 

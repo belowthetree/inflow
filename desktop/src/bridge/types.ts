@@ -28,6 +28,7 @@ import type {
   PowerProfile,
   SecurityLevel,
   StorageMode,
+  SubscriptionSettings,
   WatchAutoPipelineMode,
   WatchPowerMode,
   WatchRuntimeStatus,
@@ -518,6 +519,19 @@ export const DEFAULT_WEB_TOOLS_SETTINGS: WebToolsSettings = {
   enabled: true,
   deepseekBaseUrl: "https://api.deepseek.com",
   apiKeyConfigured: false,
+};
+
+/** 外部订阅调度与默认条目策略的界面默认值；字段与 generated `SubscriptionSettings` 一致。 */
+export const DEFAULT_SUBSCRIPTION_SETTINGS: SubscriptionSettings = {
+  enabled: true,
+  defaultPollIntervalSec: 1800,
+  defaultMaxItemsPerSync: 20,
+  defaultAutoPipelineMode: "follow_global",
+  defaultSecurityLevel: "normal",
+  defaultCloudPolicy: "cloud_allowed",
+  pauseOnBattery: false,
+  pauseOnEnergySaver: true,
+  maxConcurrentSyncs: 2,
 };
 
 /** 更新渠道（正式版 / 预发布版）。 */

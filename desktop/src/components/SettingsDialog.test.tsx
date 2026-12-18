@@ -226,7 +226,8 @@ function renderDialog(
 }
 
 describe("SettingsDialog", () => {
-  it("九个分组默认显示模型与联网合并面板", () => {
+  it("十个分组默认显示模型与联网合并面板，并可切换到外部订阅分组", async () => {
+    const user = userEvent.setup();
     renderDialog();
 
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
@@ -240,6 +241,7 @@ describe("SettingsDialog", () => {
       "数据与引擎存储、解析与向量",
       "任务流水线工序、关联与叙事",
       "监控与节能外部变动与电源策略",
+      "外部订阅RSS / Atom / JSON Feed 与 OPML 自动收入",
       "记忆采集、条目与反馈",
       "常规语言、开机自启与版本更新",
       "快捷搜索全局快捷键与浮窗",
@@ -253,6 +255,11 @@ describe("SettingsDialog", () => {
     expect(screen.getByText("当前可用")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "保存设置" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /外部订阅/ }));
+    expect(
+      await screen.findByRole("heading", { name: "外部订阅中心" }),
+    ).toBeInTheDocument();
   });
 
   it("模型与联网分组同屏展示模型提供商与联网工具，并支持子区导航", async () => {

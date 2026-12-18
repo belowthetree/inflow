@@ -82,7 +82,7 @@ pub(super) const MEMORY_READ_ENTRY_KEYS: [&str; 10] = [
 ];
 
 /// Unconditionally registered info tools.
-pub const INFO_TOOL_NAMES: [&str; 15] = [
+pub const INFO_TOOL_NAMES: [&str; 16] = [
     "info_search",
     "info_ask",
     "info_job_status",
@@ -98,6 +98,7 @@ pub const INFO_TOOL_NAMES: [&str; 15] = [
     "info_entity_search",
     "info_folder_entries",
     "info_view_image",
+    "info_subscriptions_list",
 ];
 
 /// Tools registered only for an explicit `memory:read` grant.

@@ -1476,4 +1476,45 @@ describe("App 统一输入台（搜索 + 收入 + 密码识别）", () => {
     await user.click(within(errorToast).getByRole("button", { name: "关闭提示" }));
     expect(screen.queryByTestId("capture-toast")).not.toBeInTheDocument();
   });
+
+  it("设置页手动同步外部订阅后立即刷新主界面信息库列表", async () => {
+    const user = userEvent.setup();
+    const bridge = new MockDesktopBridge({ seed: false, latencyMs: 0 });
+    render(<App bridge={bridge} />);
+
+    // 关闭首次使用说明（若有）或直接打开设置
+    const skipIntro = screen.queryByRole("button", { name: "完成引导" });
+    if (skipIntro) {
+      await user.click(skipIntro);
+    }
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const dialog = await screen.findByRole("dialog", { name: "设置" });
+    await user.click(within(dialog).getByRole("tab", { name: /外部订阅/ }));
+
+    await user.click(await screen.findByTestId("sub-add-btn"));
+    await user.type(
+      screen.getByTestId("sub-form-url"),
+      "https://weekly.example.com/feed.xml",
+    );
+    await user.type(screen.getByTestId("sub-form-name"), "Engineering Weekly");
+    await user.click(screen.getByTestId("sub-form-save"));
+
+    const subs = await bridge.listSubscriptions();
+    expect(subs).toHaveLength(1);
+    await user.click(await screen.findByTestId(`sub-sync-${subs[0].id}`));
+    expect(await screen.findByTestId("sub-notice")).toHaveTextContent(
+      "新增收入 1 条",
+    );
+
+    await user.click(screen.getByRole("button", { name: "关闭设置" }));
+    // 进入信息库工作台并确认新订阅条目已刷新可见，无需再手动刷新页面
+    await user.type(
+      screen.getByLabelText("搜索本地信息或按 Enter 问 Agent"),
+      "Engineering Weekly",
+    );
+    expect(
+      await screen.findByText(/Engineering Weekly — 新文章摘要/),
+    ).toBeInTheDocument();
+  });
 });

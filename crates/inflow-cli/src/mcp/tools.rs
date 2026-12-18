@@ -19,12 +19,79 @@ use super::wire::{
 };
 
 use crate::contracts::failure_envelope;
-use inflow_core::dto::{CaptureTextInput, CaptureUrlInput, PipelineSettings};
+use inflow_core::dto::{
+    CaptureTextInput, CaptureUrlInput, PipelineSettings, SubscriptionDto, SubscriptionKind,
+    SubscriptionRuntimeStatus, SubscriptionStatus,
+};
 use inflow_core::{
     AnswerMode, CloudPolicy, IwCore, IwError, SearchFilters, SearchMode, SecurityLevel,
     VisionPreviewResult,
 };
+use serde::Serialize;
 use serde_json::{json, Map, Value};
+
+#[derive(Serialize)]
+struct McpSubscriptionSummary {
+    id: String,
+    name: String,
+    kind: SubscriptionKind,
+    enabled: bool,
+    status: SubscriptionStatus,
+    ingested_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_synced_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_sync_at: Option<String>,
+    consecutive_failures: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error_code: Option<String>,
+}
+
+impl From<&SubscriptionDto> for McpSubscriptionSummary {
+    fn from(sub: &SubscriptionDto) -> Self {
+        Self {
+            id: sub.id.clone(),
+            name: sub.name.clone(),
+            kind: sub.kind,
+            enabled: sub.enabled,
+            status: sub.status,
+            ingested_count: sub.ingested_count,
+            last_synced_at: sub.last_synced_at.clone(),
+            next_sync_at: sub.next_sync_at.clone(),
+            consecutive_failures: sub.consecutive_failures,
+            last_error_code: sub.last_error_code.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct McpSubscriptionRuntimeSummary {
+    running: bool,
+    enabled: bool,
+    paused_by_power: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    power_pause_reason: Option<String>,
+    active_syncs: u32,
+    total_subscriptions: u32,
+    enabled_subscriptions: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_due_at: Option<String>,
+}
+
+impl From<SubscriptionRuntimeStatus> for McpSubscriptionRuntimeSummary {
+    fn from(rt: SubscriptionRuntimeStatus) -> Self {
+        Self {
+            running: rt.running,
+            enabled: rt.enabled,
+            paused_by_power: rt.paused_by_power,
+            power_pause_reason: rt.power_pause_reason,
+            active_syncs: rt.active_syncs,
+            total_subscriptions: rt.total_subscriptions,
+            enabled_subscriptions: rt.enabled_subscriptions,
+            next_due_at: rt.next_due_at,
+        }
+    }
+}
 
 const MAX_FOLDER_EXCERPT_CHARS: usize = 160;
 const MAX_FOLDER_ENTRIES_LIMIT: u32 = 50;
@@ -196,6 +263,15 @@ impl<'a> McpTools<'a> {
                 structured: failure_envelope(&error, Some("info_view_image")),
                 image: None,
             },
+        }
+    }
+
+    /// List configured external subscriptions with safe status and scheduler metadata.
+    #[must_use]
+    pub fn info_subscriptions_list(&self) -> Value {
+        match self.try_info_subscriptions_list() {
+            Ok(payload) => self.finish(payload),
+            Err(error) => failure_envelope(&error, Some("info_subscriptions_list")),
         }
     }
 
@@ -840,6 +916,27 @@ impl<'a> McpTools<'a> {
             structured: success(fields),
             image: Some(preview),
         })
+    }
+
+    fn try_info_subscriptions_list(&self) -> Result<Value, IwError> {
+        if !self.policy.allow_read {
+            return Ok(denied("read", "info_subscriptions_list"));
+        }
+        let raw_subscriptions = self.core.list_subscriptions()?;
+        let runtime =
+            McpSubscriptionRuntimeSummary::from(self.core.get_subscription_runtime_status()?);
+        let summaries: Vec<McpSubscriptionSummary> =
+            raw_subscriptions.iter().map(Into::into).collect();
+        let count = summaries.len();
+        let subscriptions = serde_json::to_value(summaries)
+            .map_err(|_| IwError::internal("subscription list payload is not serializable"))?;
+        let runtime = serde_json::to_value(runtime)
+            .map_err(|_| IwError::internal("subscription runtime payload is not serializable"))?;
+        let mut fields = Map::new();
+        fields.insert("count".to_owned(), json!(count));
+        fields.insert("runtime".to_owned(), runtime);
+        fields.insert("subscriptions".to_owned(), subscriptions);
+        Ok(success(fields))
     }
 
     fn try_memory_status(&self) -> Result<Value, IwError> {

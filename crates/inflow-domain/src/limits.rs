@@ -441,6 +441,64 @@ pub const MAX_API_KEY_CHARS: usize = 8192;
 pub const MAX_PROVIDER_ID_LENGTH: usize = 64;
 
 // ---------------------------------------------------------------------------
+// Subscriptions (Phase 1+ external feeds & email)
+// ---------------------------------------------------------------------------
+
+/// Minimum polling interval accepted for any subscription (seconds, 5 minutes).
+pub const MIN_SUBSCRIPTION_POLL_SEC: u32 = 300;
+
+/// Default polling interval for RSS/Atom/JSON Feed subscriptions (seconds, 30 minutes).
+pub const DEFAULT_FEED_POLL_SEC: u32 = 1800;
+
+/// Default polling interval for IMAP email subscriptions (seconds, 10 minutes).
+pub const DEFAULT_EMAIL_POLL_SEC: u32 = 600;
+
+/// Maximum feed response payload size in bytes (5 MiB).
+pub const MAX_FEED_BYTES: usize = 5 * 1024 * 1024;
+
+/// Maximum raw RFC 5322 email message download size in bytes (25 MiB).
+pub const MAX_EMAIL_MESSAGE_BYTES: usize = 25 * 1024 * 1024;
+
+/// Maximum saved attachments extracted from a single email message.
+pub const MAX_EMAIL_ATTACHMENTS_PER_MESSAGE: usize = 10;
+
+/// Upper bound for the initial item window imported when adding a new subscription.
+pub const MAX_SUBSCRIPTION_INITIAL_ITEMS: u32 = 50;
+
+/// Default number of newest items imported when adding a new feed subscription.
+pub const DEFAULT_SUBSCRIPTION_INITIAL_ITEMS: u32 = 20;
+
+/// Default number of newest messages imported when adding a new email subscription.
+pub const DEFAULT_EMAIL_INITIAL_ITEMS: u32 = 30;
+
+/// Default lookback window in days when initializing an email subscription.
+pub const DEFAULT_EMAIL_LOOKBACK_DAYS: u32 = 7;
+
+/// Maximum number of run history rows retained per subscription.
+pub const MAX_SUBSCRIPTION_RUN_HISTORY: usize = 50;
+
+/// Maximum Unicode scalars in a subscription display name.
+pub const MAX_SUBSCRIPTION_NAME_LENGTH: usize = 200;
+
+/// Maximum number of pending entries processed in one incremental sync pass.
+pub const MAX_SUBSCRIPTION_ITEMS_PER_SYNC: u32 = 200;
+
+/// Maximum length of the persisted `external_key` column (longer keys are hashed).
+pub const MAX_SUBSCRIPTION_EXTERNAL_KEY_LENGTH: usize = 512;
+
+/// Maximum number of include or exclude keywords per subscription filter rule.
+pub const MAX_SUBSCRIPTION_FILTER_KEYWORDS: usize = 32;
+
+/// Maximum length of one keyword in subscription filter rules.
+pub const MAX_SUBSCRIPTION_FILTER_KEYWORD_LENGTH: usize = 128;
+
+/// Maximum raw OPML XML file size accepted by OPML import (2 MiB).
+pub const MAX_OPML_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum number of feed outlines imported from one OPML document.
+pub const MAX_OPML_FEEDS: usize = 200;
+
+// ---------------------------------------------------------------------------
 // Compile-time consistency checks
 //
 // These invariants are about the constants themselves, so they are asserted at
@@ -467,6 +525,12 @@ const _: () = assert!(MAX_SNAPSHOTS_PER_DOCUMENT >= 2);
 const _: () = assert!(MAX_IMAGE_INPUT_BYTES >= MAX_INPUT_BYTES);
 const _: () = assert!(MAX_INGRESS_FRAME_BYTES > MAX_IMAGE_INPUT_BYTES);
 const _: () = assert!(MAX_CONTEXT_MENU_BATCH >= 1);
+const _: () = assert!(MIN_SUBSCRIPTION_POLL_SEC >= 60);
+const _: () = assert!(DEFAULT_FEED_POLL_SEC >= MIN_SUBSCRIPTION_POLL_SEC);
+const _: () = assert!(DEFAULT_EMAIL_POLL_SEC >= MIN_SUBSCRIPTION_POLL_SEC);
+const _: () = assert!(DEFAULT_SUBSCRIPTION_INITIAL_ITEMS <= MAX_SUBSCRIPTION_INITIAL_ITEMS);
+const _: () = assert!(DEFAULT_EMAIL_INITIAL_ITEMS <= MAX_SUBSCRIPTION_INITIAL_ITEMS);
+const _: () = assert!(MAX_SUBSCRIPTION_INITIAL_ITEMS <= MAX_SUBSCRIPTION_ITEMS_PER_SYNC);
 
 #[cfg(test)]
 mod tests {
@@ -632,5 +696,27 @@ mod tests {
         assert_eq!(MAX_CAPTURED_IMAGE_PIXELS, 64_000_000);
         assert_eq!(MAX_INGRESS_FRAME_BYTES, 24 * 1024 * 1024);
         assert_eq!(MAX_CONTEXT_MENU_BATCH, 64);
+    }
+
+    #[test]
+    fn subscription_limits_are_consistent() {
+        assert_eq!(MIN_SUBSCRIPTION_POLL_SEC, 300);
+        assert_eq!(DEFAULT_FEED_POLL_SEC, 1800);
+        assert_eq!(DEFAULT_EMAIL_POLL_SEC, 600);
+        assert_eq!(MAX_FEED_BYTES, 5 * 1024 * 1024);
+        assert_eq!(MAX_EMAIL_MESSAGE_BYTES, 25 * 1024 * 1024);
+        assert_eq!(MAX_EMAIL_ATTACHMENTS_PER_MESSAGE, 10);
+        assert_eq!(MAX_SUBSCRIPTION_INITIAL_ITEMS, 50);
+        assert_eq!(DEFAULT_SUBSCRIPTION_INITIAL_ITEMS, 20);
+        assert_eq!(DEFAULT_EMAIL_INITIAL_ITEMS, 30);
+        assert_eq!(DEFAULT_EMAIL_LOOKBACK_DAYS, 7);
+        assert_eq!(MAX_SUBSCRIPTION_RUN_HISTORY, 50);
+        assert_eq!(MAX_SUBSCRIPTION_NAME_LENGTH, 200);
+        assert_eq!(MAX_SUBSCRIPTION_ITEMS_PER_SYNC, 200);
+        assert_eq!(MAX_SUBSCRIPTION_EXTERNAL_KEY_LENGTH, 512);
+        assert_eq!(MAX_SUBSCRIPTION_FILTER_KEYWORDS, 32);
+        assert_eq!(MAX_SUBSCRIPTION_FILTER_KEYWORD_LENGTH, 128);
+        assert_eq!(MAX_OPML_BYTES, 2 * 1024 * 1024);
+        assert_eq!(MAX_OPML_FEEDS, 200);
     }
 }

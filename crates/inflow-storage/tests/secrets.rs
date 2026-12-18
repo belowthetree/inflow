@@ -6,7 +6,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use inflow_storage::secrets::{
-    provider_secret_name, validate_api_key, SecretFile, API_KEY_SECRET_NAME, PROVIDER_SECRET_PREFIX,
+    provider_secret_name, subscription_secret_name, validate_api_key, validate_subscription_secret,
+    SecretFile, API_KEY_SECRET_NAME, PROVIDER_SECRET_PREFIX, SUBSCRIPTION_SECRET_PREFIX,
 };
 use inflow_testkit::TempDataDir;
 
@@ -582,6 +583,59 @@ mod macos {
             .read_provider_api_key("go")
             .expect_err("foreign dpapi entry must fail closed on macOS");
         assert_eq!(error.code().as_str(), "secret_not_supported");
+    }
+}
+
+#[test]
+fn subscription_secret_names_and_validation_reject_invalid_values() {
+    assert_eq!(SUBSCRIPTION_SECRET_PREFIX, "subscription_secret:");
+    let id = "11111111-1111-4111-8111-111111111111";
+    assert_eq!(
+        subscription_secret_name(id).expect("valid uuid"),
+        format!("subscription_secret:{id}")
+    );
+    let bad = subscription_secret_name("not-a-uuid").expect_err("reject non-uuid");
+    assert_eq!(bad.code().as_str(), "validation_error");
+    assert!(!bad.message().contains("not-a-uuid"));
+
+    validate_subscription_secret(
+        r#"{"kind":"http_auth","headerName":"Authorization","token":"abc"}"#,
+    )
+    .expect("compact JSON credential is allowed");
+    let multiline = validate_subscription_secret("bad\nsecret").expect_err("reject newline");
+    assert_eq!(multiline.code().as_str(), "validation_error");
+    assert!(!multiline.message().contains("secret"));
+
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let temp = TempDataDir::new();
+        let secrets = SecretFile::new(file_path(&temp));
+        assert!(!secrets
+            .subscription_secret_configured(id)
+            .expect("check absent"));
+        secrets
+            .write_subscription_secret(id, r#"{"kind":"http_auth","token":"secret-xyz"}"#)
+            .expect("write subscription secret");
+        assert!(secrets
+            .subscription_secret_configured(id)
+            .expect("check present"));
+        assert_eq!(
+            secrets
+                .read_subscription_secret(id)
+                .expect("read")
+                .as_deref(),
+            Some(r#"{"kind":"http_auth","token":"secret-xyz"}"#)
+        );
+        secrets
+            .clear_subscription_secret(id)
+            .expect("clear subscription secret");
+        assert!(!secrets
+            .subscription_secret_configured(id)
+            .expect("check cleared"));
+        assert_eq!(
+            secrets.read_subscription_secret(id).expect("read cleared"),
+            None
+        );
     }
 }
 

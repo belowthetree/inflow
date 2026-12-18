@@ -1,0 +1,19 @@
+[package]
+name = "inflow-subscriptions"
+version.workspace = true
+edition.workspace = true
+description = "inflow external feed and email subscription connectors, sanitization, and sync policies"
+
+[dependencies]
+inflow-domain = { path = "../inflow-domain" }
+chrono.workspace = true
+encoding_rs.workspace = true
+quick-xml.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+inflow-testkit = { path = "../inflow-testkit" }
