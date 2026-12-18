@@ -5,10 +5,12 @@ import type { SubscriptionAutoPipelineMode } from "./SubscriptionAutoPipelineMod
 import type { SubscriptionEmailConfigDto } from "./SubscriptionEmailConfigDto";
 import type { SubscriptionFeedConfigDto } from "./SubscriptionFeedConfigDto";
 import type { SubscriptionKind } from "./SubscriptionKind";
+import type { SubscriptionLocalMaildirConfigDto } from "./SubscriptionLocalMaildirConfigDto";
 import type { SubscriptionRunDto } from "./SubscriptionRunDto";
 import type { SubscriptionStatus } from "./SubscriptionStatus";
+import type { SubscriptionWebPageConfigDto } from "./SubscriptionWebPageConfigDto";
 
 /**
  * Safe public subscription DTO (secrets never included).
  */
-export type SubscriptionDto = { id: string, kind: SubscriptionKind, name: string, enabled: boolean, status: SubscriptionStatus, config?: SubscriptionFeedConfigDto, emailConfig?: SubscriptionEmailConfigDto, credentialConfigured: boolean, pollIntervalSec: number, securityLevel: SecurityLevel, cloudPolicy: CloudPolicy, defaultCategory?: string, defaultTags: Array<string>, autoPipelineMode: SubscriptionAutoPipelineMode, maxItemsPerSync: number, ingestedCount: number, lastSyncedAt?: string, nextSyncAt?: string, consecutiveFailures: number, backoffUntil?: string, lastErrorCode?: string, lastErrorMessage?: string, latestRun?: SubscriptionRunDto, createdAt: string, updatedAt: string, };
+export type SubscriptionDto = { id: string, kind: SubscriptionKind, name: string, enabled: boolean, status: SubscriptionStatus, config?: SubscriptionFeedConfigDto, emailConfig?: SubscriptionEmailConfigDto, webPageConfig?: SubscriptionWebPageConfigDto, localMaildirConfig?: SubscriptionLocalMaildirConfigDto, credentialConfigured: boolean, pollIntervalSec: number, securityLevel: SecurityLevel, cloudPolicy: CloudPolicy, defaultCategory?: string, defaultTags: Array<string>, autoPipelineMode: SubscriptionAutoPipelineMode, maxItemsPerSync: number, ingestedCount: number, lastSyncedAt?: string, nextSyncAt?: string, consecutiveFailures: number, backoffUntil?: string, lastErrorCode?: string, lastErrorMessage?: string, latestRun?: SubscriptionRunDto, createdAt: string, updatedAt: string, };

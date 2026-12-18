@@ -212,7 +212,7 @@ impl SubscriptionCredential {
                 Self::ImapPassword { .. },
             ) => Err(IwError::validation(
                 "credential",
-                "feed subscriptions require http_bearer or http_basic credentials",
+                "HTTP subscriptions require http_bearer or http_basic credentials",
             )),
             (
                 SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed | SubscriptionKind::WebPage,
@@ -221,6 +221,10 @@ impl SubscriptionCredential {
                 let _ = self.to_http_header()?;
                 Ok(())
             }
+            (SubscriptionKind::LocalMaildir, _) => Err(IwError::validation(
+                "credential",
+                "local_maildir subscriptions do not accept credentials",
+            )),
         }
     }
 
@@ -356,6 +360,30 @@ impl SyncCursor {
     pub fn from_email(email: &crate::email::EmailCursor) -> Self {
         Self {
             state_json: serde_json::to_value(email).unwrap_or_else(|_| serde_json::json!({})),
+        }
+    }
+
+    #[must_use]
+    pub fn as_webpage(&self) -> crate::webpage::WebPageCursor {
+        serde_json::from_value(self.state_json.clone()).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn from_webpage(webpage: &crate::webpage::WebPageCursor) -> Self {
+        Self {
+            state_json: serde_json::to_value(webpage).unwrap_or_else(|_| serde_json::json!({})),
+        }
+    }
+
+    #[must_use]
+    pub fn as_maildir(&self) -> crate::maildir::LocalMaildirCursor {
+        serde_json::from_value(self.state_json.clone()).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn from_maildir(maildir: &crate::maildir::LocalMaildirCursor) -> Self {
+        Self {
+            state_json: serde_json::to_value(maildir).unwrap_or_else(|_| serde_json::json!({})),
         }
     }
 

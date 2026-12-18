@@ -510,4 +510,150 @@ describe("SubscriptionsSettingsSection", () => {
       expect(runBtnB).toHaveTextContent("立即生成");
     });
   });
+
+  it("tests, creates, edits, and syncs webpage watch subscriptions with CSS selectors", async () => {
+    const user = userEvent.setup();
+    const mockBridge = new MockDesktopBridge({ seed: false, latencyMs: 0 });
+    const spyTest = vi.spyOn(mockBridge, "testSubscriptionConnection");
+    const spyCreate = vi.spyOn(mockBridge, "createSubscription");
+    const spyUpdate = vi.spyOn(mockBridge, "updateSubscription");
+
+    render(
+      <SubscriptionsSettingsSection
+        active
+        bridge={mockBridge}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(await screen.findByTestId("sub-add-btn"));
+    await user.click(screen.getByTestId("sub-tab-webpage"));
+
+    expect(screen.getByTestId("sub-form-poll")).toHaveValue(3600);
+    await user.type(
+      screen.getByTestId("sub-webpage-url"),
+      "https://status.example.com/changelog",
+    );
+    await user.type(screen.getByTestId("sub-form-name"), "Status Watch");
+    await user.type(screen.getByTestId("sub-webpage-selector"), "#release-list");
+    await user.type(screen.getByTestId("sub-webpage-excludes"), ".ads, .sidebar");
+    await user.selectOptions(
+      screen.getByTestId("sub-webpage-change-mode"),
+      "snapshot_per_change",
+    );
+
+    await user.click(screen.getByTestId("sub-test-conn-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-test-result")).toHaveTextContent(
+        "status.example.com Watch",
+      );
+    });
+    expect(spyTest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "web_page",
+        webPageConfig: expect.objectContaining({
+          url: "https://status.example.com/changelog",
+          cssSelector: "#release-list",
+          excludeSelectors: [".ads", ".sidebar"],
+          changeMode: "snapshot_per_change",
+        }),
+      }),
+    );
+
+    await user.click(screen.getByTestId("sub-form-save"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sub-form")).not.toBeInTheDocument();
+      expect(screen.getByTestId("sub-list")).toHaveTextContent("Status Watch");
+    });
+    expect(spyCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "web_page",
+        pollIntervalSec: 3600,
+      }),
+    );
+
+    const subs = await mockBridge.listSubscriptions();
+    const created = subs[0];
+    expect(screen.getByTestId(`sub-row-${created.id}`)).toHaveTextContent(
+      "选择器：#release-list",
+    );
+
+    // Edit changes selector and updates cleanly
+    await user.click(screen.getByTestId(`sub-edit-${created.id}`));
+    const selectorInput = screen.getByTestId("sub-webpage-selector");
+    await user.clear(selectorInput);
+    await user.type(selectorInput, "article.main");
+    await user.click(screen.getByTestId("sub-form-save"));
+
+    await waitFor(() => {
+      expect(spyUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: created.id,
+          webPageConfig: expect.objectContaining({
+            cssSelector: "article.main",
+          }),
+        }),
+      );
+    });
+
+    await user.click(screen.getByTestId(`sub-sync-${created.id}`));
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-notice")).toHaveTextContent("新增收入 1 条");
+    });
+  });
+
+  it("uses pickFolder for local_maildir subscriptions without rendering auth fields", async () => {
+    const user = userEvent.setup();
+    const mockBridge = new MockDesktopBridge({ seed: false, latencyMs: 0 });
+    vi.spyOn(mockBridge, "pickFolder").mockResolvedValue("D:\\Mail\\Newsletters");
+    const spyCreate = vi.spyOn(mockBridge, "createSubscription");
+
+    render(
+      <SubscriptionsSettingsSection
+        active
+        bridge={mockBridge}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(await screen.findByTestId("sub-add-btn"));
+    await user.click(screen.getByTestId("sub-tab-maildir"));
+
+    // No network/auth/IMAP password controls shown for local Maildir
+    expect(screen.queryByTestId("sub-form-allow-private")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sub-email-password")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sub-form-poll")).toHaveValue(600);
+
+    await user.click(screen.getByTestId("sub-maildir-browse"));
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-maildir-path")).toHaveValue(
+        "D:\\Mail\\Newsletters",
+      );
+      expect(screen.getByTestId("sub-form-name")).toHaveValue("Newsletters");
+    });
+
+    await user.click(screen.getByTestId("sub-test-conn-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-test-result")).toHaveTextContent(
+        "Newsletters",
+      );
+    });
+
+    await user.click(screen.getByTestId("sub-form-save"));
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-list")).toHaveTextContent(
+        "本地目录：D:\\Mail\\Newsletters",
+      );
+    });
+    expect(spyCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "local_maildir",
+        localMaildirConfig: expect.objectContaining({
+          rootPath: "D:\\Mail\\Newsletters",
+        }),
+      }),
+    );
+  });
 });

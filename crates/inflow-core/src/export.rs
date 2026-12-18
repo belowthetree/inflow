@@ -60,8 +60,9 @@ use crate::dto::{
     SubscriptionDigestRunStatus, SubscriptionDigestScopeKind, SubscriptionDto,
     SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto, SubscriptionFeedConfigDto,
     SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionImapSecurity,
-    SubscriptionKind, SubscriptionRunDto, SubscriptionRunStatus, SubscriptionRunTrigger,
-    SubscriptionRuntimeStatus, SubscriptionSettings, SubscriptionStatus, SubscriptionSyncResult,
+    SubscriptionKind, SubscriptionLocalMaildirConfigDto, SubscriptionRunDto, SubscriptionRunStatus,
+    SubscriptionRunTrigger, SubscriptionRuntimeStatus, SubscriptionSettings, SubscriptionStatus,
+    SubscriptionSyncResult, SubscriptionWebPageChangeMode, SubscriptionWebPageConfigDto,
     SyncAllSubscriptionsResult, TestSubscriptionInput, TestSubscriptionResult, TestWebToolsInput,
     TestWebToolsResult, UpdateItemInput, UpdateSecretInput, UpdateSubscriptionDigestInput,
     UpdateSubscriptionInput, UpdateWebToolsSettingsInput, WatchAutoPipelineMode, WatchPowerMode,
@@ -299,6 +300,10 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     RunSubscriptionDigestInput::export_all(&config)?;
     SubscriptionDigestRunResult::export_all(&config)?;
     ListSubscriptionDigestRunsInput::export_all(&config)?;
+    // Phase 4: WebPage monitoring & Local Maildir/.eml.
+    SubscriptionWebPageChangeMode::export_all(&config)?;
+    SubscriptionWebPageConfigDto::export_all(&config)?;
+    SubscriptionLocalMaildirConfigDto::export_all(&config)?;
     write_index(output)
 }
 

@@ -1,9 +1,9 @@
 # 信息流 · inflow 订阅自动收入设计方案
 
-> 状态：Phase 1（Feed/OPML）、Phase 2（IMAP 只读邮件）与 Phase 3（AI 定期订阅简报）已实现并验收；OAuth2 现代邮箱仍按产品决策继续延后（2026-12-18）
-> 覆盖能力：新闻/博客/Newsletter 订阅（RSS 2.0 / Atom 1.0 / RSS 1.0 / JSON Feed 1.1 / OPML 2.0）、邮件只读订阅（IMAP4rev1 + 应用专用密码/授权码，继续延后 OAuth2 登录）、AI 定期订阅简报（每日/每周定时汇总、`untrusted_data` 隔离、严格隐私/云策略门控、`[k]` / `inflow://item/<uuid>`  clickable provenance 与本地抽取降级）、后续扩展（OAuth2 PKCE、无 RSS 网页监控、JMAP / 本地 Maildir）
-> 实施顺序：Phase 1 底座与 Feed/OPML 闭环 → Phase 2 邮件 IMAP 只读订阅 → Phase 3 AI 定期订阅简报 → Phase 4 扩展连接器
-> 约束前提：SQLite 升至 `SCHEMA_VERSION = 16`（新增 `subscriptions` / `subscription_items` / `subscription_runs` 及 Phase 3 `subscription_digests` / `subscription_digest_runs` 5 张表，不改动 `jobs` 表约束）、零常驻 sidecar、零新增第三方 Rust/npm 运行时依赖、所有订阅及简报严格遵守 `private ⇒ local_only` 与 `secret` 隔离、凭证仅加密存盘于 `SecretFile`、遵守 [`no_legacy_core.rs`](../desktop/src-tauri/tests/no_legacy_core.rs) / [`commandContract.test.ts`](../desktop/src/bridge/commandContract.test.ts) / [`check-i18n.mjs`](../scripts/check-i18n.mjs) 门禁
+> 状态：Phase 1（Feed/OPML）、Phase 2（IMAP 只读邮件）、Phase 3（AI 定期订阅简报）与 Phase 4（网页变化监控 / 本机 Maildir）已实现并验收；OAuth2 现代邮箱与 JMAP 仍按产品决策继续延后（2026-12-19）
+> 覆盖能力：新闻/博客/Newsletter 订阅（RSS 2.0 / Atom 1.0 / RSS 1.0 / JSON Feed 1.1 / OPML 2.0）、邮件只读订阅（IMAP4rev1 + 应用专用密码/授权码，继续延后 OAuth2 登录）、AI 定期订阅简报（每日/每周定时汇总、`untrusted_data` 隔离、严格隐私/云策略门控、`[k]` / `inflow://item/<uuid>` clickable provenance 与本地抽取降级）、无 RSS 网页变更监控（CSS 选择器范围与行级 Diff）及本机 Maildir / `.eml` 目录只读订阅（`SCHEMA_VERSION = 17`）；后续扩展（OAuth2 PKCE、JMAP）
+> 实施顺序：Phase 1 底座与 Feed/OPML 闭环 → Phase 2 邮件 IMAP 只读订阅 → Phase 3 AI 定期订阅简报 → Phase 4 网页监控与本地 Maildir 连接器
+> 约束前提：SQLite 升至 `SCHEMA_VERSION = 17`（包含 `subscriptions` / `subscription_items` / `subscription_runs` 及 Phase 3 `subscription_digests` / `subscription_digest_runs` 5 张表，v17 扩展 `subscriptions.kind` CHECK 加入 `'local_maildir'` 而不改动 `jobs` 表约束）、零常驻 sidecar、零新增第三方 Rust/npm 运行时依赖、所有订阅及简报严格遵守 `private ⇒ local_only` 与 `secret` 隔离、凭证仅加密存盘于 `SecretFile`、遵守 [`no_legacy_core.rs`](../desktop/src-tauri/tests/no_legacy_core.rs) / [`commandContract.test.ts`](../desktop/src/bridge/commandContract.test.ts) / [`check-i18n.mjs`](../scripts/check-i18n.mjs) 门禁
 
 ---
 
@@ -111,7 +111,7 @@ inflow-domain ← inflow-storage ← inflow-subscriptions ← inflow-core
 ```sql
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY NOT NULL,
-    kind TEXT NOT NULL,                  -- 'rss_atom' | 'json_feed' | 'email_imap' | 'web_page'
+    kind TEXT NOT NULL,                  -- 'rss_atom' | 'json_feed' | 'email_imap' | 'web_page' | 'local_maildir' (v17)
     name TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'active', -- 'active' | 'paused' | 'error' | 'auth_required' | 'gone'
@@ -133,7 +133,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     CHECK (length(id) = 36),
-    CHECK (kind IN ('rss_atom', 'json_feed', 'email_imap', 'web_page')),
+    CHECK (kind IN ('rss_atom', 'json_feed', 'email_imap', 'web_page', 'local_maildir')),
     CHECK (length(trim(name)) BETWEEN 1 AND 200),
     CHECK (enabled IN (0, 1)),
     CHECK (status IN ('active', 'paused', 'error', 'auth_required', 'gone')),
@@ -408,14 +408,15 @@ pub trait SubscriptionConnector: Send + Sync {
   - 强烈建议在 UI 引导用户订阅**特定邮箱文件夹**（例如用户在邮箱里设了过滤规则把 Newsletter 自动归档到 `Newsletters` 或 `Inflow` 文件夹）或配置**发件人白名单**，避免把验证码、广告、系统通知全部吸进知识库；
   - 默认跳过邮件头包含 `Auto-Submitted: auto-replied` / `auto-generated` 或明显退信（`Return-Path: <>`）的消息（可开关覆盖）。
 
-### 4.4 Phase 3 & Phase 4 预留扩展
+### 4.4 Phase 3 & Phase 4 扩展状态
 
-- **Phase 3（现代邮箱 OAuth2 + 智能简报）**：
-  - OAuth2 PKCE + 本机动态回环回调 + `XOAUTH2` 认证（解锁个人 Gmail 与 Outlook/Microsoft 365 无需应用密码登录）；
-  - 按订阅或分组生成「每日 / 每周订阅简报」（调用既有 AI 输出语言与 LLM 能力，引用已入库 `Item` ID 生成可点击溯源的摘要条目）。
-- **Phase 4（网页区域监控 & 更多协议）**：
-  - `WebPage` 连接器：为无 RSS 的文档站、公告栏、Changelog 页面提供 URL + 可选 CSS 选择器，比对规范化内容哈希 Diff 生成变更条目；
-  - JMAP（RFC 8620/8621）连接器与本地 Maildir / `.eml` 目录连接器。
+- **Phase 3（AI 定期订阅简报已交付，OAuth2 PKCE 现代邮箱继续延后）**：
+  - 按订阅或分组生成「每日 / 每周订阅简报」（调用既有 AI 输出语言与 LLM 能力，引用已入库 `Item` ID 生成可点击溯源的摘要条目；离线/隐私拒绝上云时降级本地抽取）；
+  - OAuth2 PKCE + 本机动态回环回调 + `XOAUTH2` 认证按产品决策继续延后，仍保持零内置浏览器授权流。
+- **Phase 4（网页变更监控 & 本地 Maildir 已交付，JMAP 延后）**：
+  - `WebPage` 连接器：为无 RSS 的文档站、公告栏、Changelog 页面提供 URL + CSS 选择器 / 排除选择器，经 LCS 行级 Diff 与最小变化阈值筛选后生成原地修订或按次快照条目；
+  - `LocalMaildir` 连接器：严格只读扫描本机 Maildir（`new/`/`cur/`，跳过 `tmp/` 与符号链接，剥离 `:2,` 与 Windows `;2,` 状态后缀保持去重身份）与 `.eml` 目录；
+  - `JMAP`（RFC 8620/8621）与 OAuth2 PKCE 留待后续按需演进。
 
 ---
 
@@ -497,7 +498,8 @@ pub trait SubscriptionConnector: Send + Sync {
 | 订阅源 | `Subscriptions` | 设置分组标题与侧栏快捷入口 |
 | 添加订阅 | `Add subscription` | 添加向导主按钮 |
 | 立即同步 / 全部同步 | `Sync now` / `Sync all` | 订阅卡片与全局工具栏 |
-| 新闻与 Feed / 邮件 (IMAP) | `Feeds & News` / `Email (IMAP)` | 添加向导页签与类型标签 |
+| 新闻与 Feed / 邮件 (IMAP) / 网页变更监控 / 本地 Maildir / .eml | `Feeds & News` / `Email (IMAP)` / `Web Watch` / `Local Maildir/.eml` | 添加向导页签与类型标签 |
+| 网页监控订阅 | `Web watch subscription` | `ItemSource.labelKind` 来源徽标 |
 | 允许云端处理 / 仅本地处理 | `Cloud allowed` / `Local only` | 沿用既有 `CloudPolicy` 术语 |
 | 仅 Feed 内容 / 自动抓取全文 | `Feed content only` / `Fetch full article` | Feed 正文获取策略 |
 | 认证失败，请更新应用密码 | `Authentication failed. Update your app password.` | `SubscriptionAuthError` 映射 |
@@ -553,5 +555,15 @@ pub trait SubscriptionConnector: Send + Sync {
 - **已验证集成测试**：
   - `inflow-storage`（`schema` 25 项含 `v15_to_v16` 迁移 + `subscriptions` 4 项）、`inflow-jobs`（79 项含 `LockToken::verify_in_tx` 16 项）、`inflow-subscriptions`（`digest` 5 项 + `email` 10 项 + `feeds` 9 项）、`inflow-core`（`--lib` 98 项含 45s 心跳续租 + `tests::subscriptions` 25 项，含本地与远端 LLM 隐私门控、失锁提交拦截、失败元信息留存、`run_immediately` 失败保留计划、Unicode 范围匹配与安全删除）、`inflow-cli`（89 项含 `subscriptions` 5 项），以及桌面端 `DigestPresenter.test.tsx` / `SubscriptionsSettingsSection.test.tsx` / `TauriDesktopBridge.test.ts` / `commandContract.test.ts`（`vitest` 68 文件 / 683 passed、`check:i18n` 0 违规、`desktop/src-tauri` 118 passed）。
 
-### Phase 4：扩展连接器（OAuth2 现代邮箱 / 网页变化监控 / JMAP / 本地 Maildir）
-- 新增无 RSS 网页 CSS 选择器变更监控、`JMAP` 与本机邮件目录（`.eml` / Maildir）只读订阅，完全复用同一 `SubscriptionConnector` 与三层去重台账。
+### Phase 4：网页变化监控与本地 Maildir / `.eml` 只读订阅（已实现；OAuth2 与 JMAP 继续延后）
+- **决策与零新增外部依赖**：完成无 RSS 网页 CSS 选择器变更监控（`web_page`）与本机 Maildir / `.eml` 只读目录订阅（`local_maildir`）；零新增外部 Rust 或 npm 依赖（直接复用工作区 `scraper`、`encoding_rs`、`sha2`、`chrono`）；OAuth2 PKCE 与 JMAP 继续延后。
+- **数据层（SQLite `SCHEMA_VERSION = 17`）**：
+  - `inflow-domain`：新增 `SubscriptionKind::LocalMaildir`（`"local_maildir"`）及网页监控（`DEFAULT_WEBPAGE_POLL_SEC = 3600`、`MAX_WEBPAGE_MONITOR_BYTES`、`MAX_WEBPAGE_SELECTOR_LENGTH`、`MAX_WEBPAGE_EXCLUDE_SELECTORS`、`MAX_WEBPAGE_SNAPSHOT_CHARS`、`MAX_WEBPAGE_DIFF_LINES`、`DEFAULT/MAX_WEBPAGE_MIN_CHANGE_CHARS`）与本地 Maildir（`MAX_MAILDIR_PATH_LENGTH`、`DEFAULT/MAX_MAILDIR_LOOKBACK_DAYS`、`MAX_MAILDIR_SCAN_FILES`、`MAX_MAILDIR_CURSOR_SEEN_KEYS`）常量。
+  - `inflow-storage`：v16→v17 幂等重建迁移 `SUBSCRIPTIONS_REBUILD_V17_DDL` 将 `subscriptions.kind` CHECK 放宽至含 `'local_maildir'`，重建期间在事务外关闭外键约束以避免 `ON DELETE CASCADE` 误伤既有 `subscription_items`/`subscription_runs`，并做 `PRAGMA foreign_key_check` 校验。
+- **连接器与入库引擎**：
+  - `inflow-subscriptions::webpage`：实现 `WebPageConnector`、`WebPageChangeMode`（`update_in_place` / `snapshot_per_change`）、多编码解码（BOM / HTTP charset / `<meta>` / UTF-8 / GB18030）、二进制 MIME 拒绝、CSS 主选择器与排除选择器作用域提取（含祖先根去重）、`main`/`article`/`[role=main]`/`body` 回退、LCS 行级 Diff 与行对字符净变化度量（防止标点微调越过阈值导致基线漂移），以及复用共享 SSRF/私网元数据拦截与认证头剥离传输层。
+  - `inflow-subscriptions::maildir`：实现严格只读 `LocalMaildirConnector`（零写删改/零标已读，跳过 `tmp/`、符号链接与非 Maildir 隐藏目录，兼容 POSIX `:2,` 与 Windows `;2,` 状态后缀去重身份，支持独立 `.eml` 文件、`lookback_days`、流式字节限额与游标裁剪）。
+  - `inflow-core::subscriptions`：接入 `web_page`（默认 3600s 轮询、复用网页提取解析器标识、按 `change_mode` 原地更新修订或新增快照而不被 L2 折叠、同源 301/308 更新与跨域重定向拦截、`url`/`css_selector`/`exclude_selectors` 变更自动重置游标、来源标签 `subscription_webpage`）与 `local_maildir`（拒绝任何凭据、默认 600s 轮询、`root_path` 变更重置游标、复用 `Email` 入库及受管附件随独占条目删除清理）。
+- **桌面契约、UI 与 CLI/MCP**：
+  - 桌面契约维持 **144 = 114 数据 + 30 纯窗口/桌面壳**，生成 TypeScript 类型增至 **212 文件**（新增 `SubscriptionWebPageChangeMode`、`SubscriptionWebPageConfigDto`、`SubscriptionLocalMaildirConfigDto` 及 `SubscriptionDto`/输入可选项）；设置页「订阅中心」新增「网页变更监控」与「本地 Maildir / .eml」双页签、`bridge.pickFolder()` 目录选择及零凭据输入设计；`check:i18n` 保持 **0 违规**。
+  - `inflow-cli` 新增 `inflow subscription add-webpage` 与 `add-maildir` 并扩展 `subscription test --kind {rss_atom,json_feed,web_page,local_maildir} [--selector ...]`；MCP `info_subscriptions_list` 补充校验绝不泄露网页 CSS 选择器及本机 Maildir 目录路径。

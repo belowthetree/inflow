@@ -449,9 +449,10 @@ fn initialize_schema(connection: &mut Connection, path: &Path) -> Result<()> {
     // rebuild when the old 500-character CHECK is present).
     if version < schema::SCHEMA_VERSION {
         // `PRAGMA foreign_keys` is a no-op inside a transaction; disable it
-        // beforehand when `narratives` may be rebuilt so `ON DELETE CASCADE`
-        // does not wipe `narrative_items` when `DROP TABLE narratives` runs.
-        let disable_foreign_keys = version < 11;
+        // beforehand when `narratives` (v11) or `subscriptions` (v17) may be
+        // rebuilt so `ON DELETE CASCADE` does not wipe child rows when
+        // `DROP TABLE` runs.
+        let disable_foreign_keys = version < 17;
         if disable_foreign_keys {
             connection
                 .execute_batch("PRAGMA foreign_keys = OFF;")
@@ -554,6 +555,9 @@ fn migrate_schema(connection: &mut Connection, version: i32) -> Result<()> {
     if version < 14 {
         crate::item_vectors::rebuild_verified_for_migration(&transaction)?;
     }
+    if version < 17 {
+        ensure_subscriptions_kind_v17(&transaction)?;
+    }
     transaction
         .pragma_update(None, "user_version", schema::SCHEMA_VERSION)
         .map_err(|error| storage("failed to record the schema version", &error))?;
@@ -605,6 +609,60 @@ fn ensure_narratives_purpose_limit(transaction: &Transaction<'_>) -> Result<()> 
             ErrorCode::SchemaError,
             "narrative_items foreign key check failed after widening narratives.purpose",
         ));
+    }
+    Ok(())
+}
+
+/// Idempotently widen `subscriptions.kind` CHECK constraint to include
+/// `'local_maildir'` on v15/v16 → v17 upgrade while preserving all subscription rows
+/// and child `subscription_items` / `subscription_runs` foreign-key references.
+fn ensure_subscriptions_kind_v17(transaction: &Transaction<'_>) -> Result<()> {
+    let ddl: Option<String> = transaction
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'",
+            [],
+            |row| row.get(0),
+        )
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(storage("failed to inspect subscriptions table DDL", &other)),
+        })?;
+    let Some(ddl) = ddl else {
+        return Ok(());
+    };
+    if ddl.contains("'local_maildir'") {
+        return Ok(());
+    }
+    transaction
+        .execute_batch(schema::SUBSCRIPTIONS_REBUILD_V17_DDL)
+        .map_err(|error| storage("failed to widen subscriptions.kind constraint", &error))?;
+
+    for child in ["subscription_items", "subscription_runs"] {
+        let pragma = format!("PRAGMA foreign_key_check({child})");
+        let mut statement = transaction
+            .prepare(&pragma)
+            .map_err(|error| storage(&format!("failed to check {child} foreign keys"), &error))?;
+        let mut rows = statement.query([]).map_err(|error| {
+            storage(&format!("failed to read {child} foreign key check"), &error)
+        })?;
+        if rows
+            .next()
+            .map_err(|error| {
+                storage(
+                    &format!("failed to inspect {child} foreign key check"),
+                    &error,
+                )
+            })?
+            .is_some()
+        {
+            return Err(IwError::new(
+                ErrorCode::SchemaError,
+                format!(
+                    "{child} foreign key check failed after widening subscriptions.kind constraint"
+                ),
+            ));
+        }
     }
     Ok(())
 }

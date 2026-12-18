@@ -127,6 +127,7 @@ export const enCatalog = {
   "catalog.source.macos_service": "System service",
   "catalog.source.subscription_feed": "RSS feed",
   "catalog.source.subscription_email": "Email subscription",
+  "catalog.source.subscription_webpage": "Web Watch",
   "catalog.source.subscription_digest": "Subscription Digest",
 
   // ---- Canonical built-in categories (10) ----

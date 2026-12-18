@@ -523,6 +523,49 @@ pub const MAX_DIGEST_TOTAL_PROMPT_CHARS: usize = 24_000;
 pub const MAX_DIGEST_RUNS_PER_DIGEST: u32 = 50;
 
 // ---------------------------------------------------------------------------
+// Subscriptions (Phase 4: WebPage Monitor & Local Maildir/.eml)
+// ---------------------------------------------------------------------------
+
+/// Default polling interval for monitored webpages (seconds, 1 hour).
+pub const DEFAULT_WEBPAGE_POLL_SEC: u32 = 3600;
+
+/// Maximum downloaded HTML/text size accepted when monitoring one webpage (5 MiB).
+pub const MAX_WEBPAGE_MONITOR_BYTES: usize = 5 * 1024 * 1024;
+
+/// Maximum Unicode scalars permitted in a CSS include or exclude selector.
+pub const MAX_WEBPAGE_SELECTOR_LENGTH: usize = 256;
+
+/// Maximum number of excluded CSS selectors configured on one monitored webpage.
+pub const MAX_WEBPAGE_EXCLUDE_SELECTORS: usize = 16;
+
+/// Maximum characters of normalized page text stored in `cursor_json` for diff computation.
+pub const MAX_WEBPAGE_SNAPSHOT_CHARS: usize = 64_000;
+
+/// Maximum diff lines included in a generated webpage change summary block.
+pub const MAX_WEBPAGE_DIFF_LINES: usize = 120;
+
+/// Default minimum changed non-whitespace characters required before recording a webpage update.
+pub const DEFAULT_WEBPAGE_MIN_CHANGE_CHARS: u32 = 20;
+
+/// Upper bound on `min_change_chars` noise threshold for webpage change detection.
+pub const MAX_WEBPAGE_MIN_CHANGE_CHARS: u32 = 10_000;
+
+/// Maximum Unicode scalars permitted in a local Maildir/.eml root path.
+pub const MAX_MAILDIR_PATH_LENGTH: usize = 1024;
+
+/// Default initial lookback window in days when adding a local Maildir/.eml subscription.
+pub const DEFAULT_MAILDIR_LOOKBACK_DAYS: u32 = 30;
+
+/// Upper bound for `lookback_days` on local Maildir/.eml subscriptions (0 = unlimited).
+pub const MAX_MAILDIR_LOOKBACK_DAYS: u32 = 3650;
+
+/// Hard upper bound on candidate files scanned in one read-only Maildir pass.
+pub const MAX_MAILDIR_SCAN_FILES: usize = 50_000;
+
+/// Maximum seen file hashes retained inside `LocalMaildirCursor`.
+pub const MAX_MAILDIR_CURSOR_SEEN_KEYS: usize = 50_000;
+
+// ---------------------------------------------------------------------------
 // Compile-time consistency checks
 //
 // These invariants are about the constants themselves, so they are asserted at
@@ -552,6 +595,8 @@ const _: () = assert!(MAX_CONTEXT_MENU_BATCH >= 1);
 const _: () = assert!(MIN_SUBSCRIPTION_POLL_SEC >= 60);
 const _: () = assert!(DEFAULT_FEED_POLL_SEC >= MIN_SUBSCRIPTION_POLL_SEC);
 const _: () = assert!(DEFAULT_EMAIL_POLL_SEC >= MIN_SUBSCRIPTION_POLL_SEC);
+const _: () = assert!(DEFAULT_WEBPAGE_POLL_SEC >= MIN_SUBSCRIPTION_POLL_SEC);
+const _: () = assert!(DEFAULT_WEBPAGE_MIN_CHANGE_CHARS <= MAX_WEBPAGE_MIN_CHANGE_CHARS);
 const _: () = assert!(DEFAULT_SUBSCRIPTION_INITIAL_ITEMS <= MAX_SUBSCRIPTION_INITIAL_ITEMS);
 const _: () = assert!(DEFAULT_EMAIL_INITIAL_ITEMS <= MAX_SUBSCRIPTION_INITIAL_ITEMS);
 const _: () = assert!(MAX_SUBSCRIPTION_INITIAL_ITEMS <= MAX_SUBSCRIPTION_ITEMS_PER_SYNC);

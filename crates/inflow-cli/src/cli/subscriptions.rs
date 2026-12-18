@@ -1,5 +1,6 @@
 use super::args::{
-    SubscriptionAddArgs, SubscriptionAddEmailArgs, SubscriptionAuthArgs, SubscriptionDigestAddArgs,
+    SubscriptionAddArgs, SubscriptionAddEmailArgs, SubscriptionAddMaildirArgs,
+    SubscriptionAddWebpageArgs, SubscriptionAuthArgs, SubscriptionDigestAddArgs,
     SubscriptionDigestArgs, SubscriptionDigestCommand, SubscriptionDiscoverArgs,
     SubscriptionExportOpmlArgs, SubscriptionIdArgs, SubscriptionImportOpmlArgs,
     SubscriptionRemoveArgs, SubscriptionRunsArgs, SubscriptionSyncArgs, SubscriptionTestArgs,
@@ -17,12 +18,14 @@ use inflow_core::dto::{
     SubscriptionDigestRunDto, SubscriptionDigestScopeKind, SubscriptionDto,
     SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto, SubscriptionFeedConfigDto,
     SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionImapSecurity,
-    SubscriptionKind, SubscriptionRunDto, TestSubscriptionInput, UpdateSubscriptionDigestInput,
-    UpdateSubscriptionInput,
+    SubscriptionKind, SubscriptionLocalMaildirConfigDto, SubscriptionRunDto,
+    SubscriptionWebPageChangeMode, SubscriptionWebPageConfigDto, TestSubscriptionInput,
+    UpdateSubscriptionDigestInput, UpdateSubscriptionInput,
 };
 use inflow_core::subscriptions::find_email_preset;
 use inflow_core::{ErrorCode, IwCore, IwError, Locale};
 use std::io::{Read, Write};
+use std::path::Path;
 
 fn parse_subscription_kind(raw: &str) -> Result<SubscriptionKind, IwError> {
     SubscriptionKind::parse(raw, "kind")
@@ -62,6 +65,17 @@ fn parse_attachment_policy(raw: &str) -> Result<SubscriptionEmailAttachmentPolic
         _ => Err(IwError::validation(
             "attachment_policy",
             "attachment_policy must be ignore or save_documents",
+        )),
+    }
+}
+
+fn parse_webpage_change_mode(raw: &str) -> Result<SubscriptionWebPageChangeMode, IwError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "update_in_place" | "in_place" => Ok(SubscriptionWebPageChangeMode::UpdateInPlace),
+        "snapshot_per_change" | "snapshot" => Ok(SubscriptionWebPageChangeMode::SnapshotPerChange),
+        _ => Err(IwError::validation(
+            "change_mode",
+            "change_mode must be update_in_place or snapshot_per_change",
         )),
     }
 }
@@ -307,18 +321,42 @@ pub(super) fn handle_subscription_test(
             "use `inflow subscription add-email` for email_imap subscriptions",
         ));
     }
-    let content_mode = parse_content_mode(&args.content_mode)?;
     let credential = resolve_credential(&args.auth, stdin)?;
-    let config = default_feed_config(
-        &args.url,
-        content_mode,
-        args.allow_private_network,
-        SubscriptionFilterRulesDto::default(),
-    )?;
+    let (config, web_page_config, local_maildir_config) = match kind {
+        SubscriptionKind::WebPage => {
+            let web_cfg = SubscriptionWebPageConfigDto {
+                url: args.url.clone(),
+                css_selector: args.selector.clone(),
+                allow_private_network: args.allow_private_network,
+                ..SubscriptionWebPageConfigDto::default()
+            };
+            (None, Some(web_cfg), None)
+        }
+        SubscriptionKind::LocalMaildir => {
+            let maildir_cfg = SubscriptionLocalMaildirConfigDto {
+                root_path: args.url.clone(),
+                ..SubscriptionLocalMaildirConfigDto::default()
+            };
+            (None, None, Some(maildir_cfg))
+        }
+        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {
+            let content_mode = parse_content_mode(&args.content_mode)?;
+            let feed_cfg = default_feed_config(
+                &args.url,
+                content_mode,
+                args.allow_private_network,
+                SubscriptionFilterRulesDto::default(),
+            )?;
+            (Some(feed_cfg), None, None)
+        }
+        SubscriptionKind::EmailImap => unreachable!(),
+    };
     let result = core.test_subscription_connection(TestSubscriptionInput {
         kind,
-        config: Some(config),
+        config,
         email_config: None,
+        web_page_config,
+        local_maildir_config,
         credential,
     })?;
     if json {
@@ -347,11 +385,26 @@ pub(super) fn handle_subscription_add(
     stdin: &mut dyn Read,
 ) -> Result<(), IwError> {
     let kind = parse_subscription_kind(&args.kind)?;
-    if kind == SubscriptionKind::EmailImap {
-        return Err(IwError::validation(
-            "kind",
-            "use `inflow subscription add-email` for email_imap subscriptions",
-        ));
+    match kind {
+        SubscriptionKind::EmailImap => {
+            return Err(IwError::validation(
+                "kind",
+                "use `inflow subscription add-email` for email_imap subscriptions",
+            ));
+        }
+        SubscriptionKind::WebPage => {
+            return Err(IwError::validation(
+                "kind",
+                "use `inflow subscription add-webpage` for web_page subscriptions",
+            ));
+        }
+        SubscriptionKind::LocalMaildir => {
+            return Err(IwError::validation(
+                "kind",
+                "use `inflow subscription add-maildir` for local_maildir subscriptions",
+            ));
+        }
+        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {}
     }
     let content_mode = parse_content_mode(&args.content_mode)?;
     let security_level = parse_security_level(args.security_level.as_deref())?;
@@ -389,6 +442,8 @@ pub(super) fn handle_subscription_add(
         name,
         config: Some(config),
         email_config: None,
+        web_page_config: None,
+        local_maildir_config: None,
         credential,
         poll_interval_sec,
         security_level,
@@ -564,7 +619,182 @@ pub(super) fn handle_subscription_add_email(
         name,
         config: None,
         email_config: Some(email_config),
+        web_page_config: None,
+        local_maildir_config: None,
         credential: Some(SubscriptionCredentialInput::ImapPassword { username, password }),
+        poll_interval_sec,
+        security_level,
+        cloud_policy,
+        default_category: args.category.clone(),
+        default_tags: args.tags.clone(),
+        auto_pipeline_mode,
+        max_items_per_sync,
+        enabled: args.disabled.then_some(false),
+        sync_immediately: args.sync_now.then_some(true),
+    })?;
+    if json {
+        return emit_json(out, &sub);
+    }
+    let locale = core.runtime_locale();
+    let _ = writeln!(
+        out,
+        "{} {} ({})",
+        pick(locale, "已添加订阅", "Added subscription"),
+        sub.id,
+        sub.name
+    );
+    Ok(())
+}
+
+pub(super) fn handle_subscription_add_webpage(
+    args: &SubscriptionAddWebpageArgs,
+    core: &IwCore,
+    json: bool,
+    out: &mut dyn Write,
+    stdin: &mut dyn Read,
+) -> Result<(), IwError> {
+    let change_mode = parse_webpage_change_mode(&args.change_mode)?;
+    let security_level = parse_security_level(args.security_level.as_deref())?;
+    let cloud_policy = parse_cloud_policy(args.cloud_policy.as_deref())?;
+    let auto_pipeline_mode = args
+        .auto_pipeline
+        .as_deref()
+        .map(parse_auto_pipeline)
+        .transpose()?;
+    let poll_interval_sec = args
+        .poll_interval
+        .map(|v| u32_arg(v, "poll_interval"))
+        .transpose()?;
+    let min_change_chars = args
+        .min_change_chars
+        .map(|v| u32_arg(v, "min_change_chars"))
+        .transpose()?
+        .unwrap_or(SubscriptionWebPageConfigDto::default().min_change_chars);
+    let credential = resolve_credential(&args.auth, stdin)?;
+    let web_cfg = SubscriptionWebPageConfigDto {
+        url: args.url.clone(),
+        css_selector: args.selector.clone(),
+        exclude_selectors: args.exclude_selectors.clone(),
+        allow_private_network: args.allow_private_network,
+        change_mode,
+        include_diff: !args.no_diff,
+        min_change_chars,
+        filters: SubscriptionFilterRulesDto {
+            include_keywords: args.include_keywords.clone(),
+            exclude_keywords: args.exclude_keywords.clone(),
+            ..SubscriptionFilterRulesDto::default()
+        },
+    };
+    let name = args
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| fallback_name_from_url(&args.url));
+
+    let sub = core.create_subscription(CreateSubscriptionInput {
+        kind: SubscriptionKind::WebPage,
+        name,
+        config: None,
+        email_config: None,
+        web_page_config: Some(web_cfg),
+        local_maildir_config: None,
+        credential,
+        poll_interval_sec,
+        security_level,
+        cloud_policy,
+        default_category: args.category.clone(),
+        default_tags: args.tags.clone(),
+        auto_pipeline_mode,
+        max_items_per_sync: None,
+        enabled: args.disabled.then_some(false),
+        sync_immediately: args.sync_now.then_some(true),
+    })?;
+    if json {
+        return emit_json(out, &sub);
+    }
+    let locale = core.runtime_locale();
+    let _ = writeln!(
+        out,
+        "{} {} ({})",
+        pick(locale, "已添加订阅", "Added subscription"),
+        sub.id,
+        sub.name
+    );
+    Ok(())
+}
+
+pub(super) fn handle_subscription_add_maildir(
+    args: &SubscriptionAddMaildirArgs,
+    core: &IwCore,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), IwError> {
+    let attachment_policy = parse_attachment_policy(&args.attachment_policy)?;
+    let security_level = parse_security_level(args.security_level.as_deref())?;
+    let cloud_policy = parse_cloud_policy(args.cloud_policy.as_deref())?;
+    let auto_pipeline_mode = args
+        .auto_pipeline
+        .as_deref()
+        .map(parse_auto_pipeline)
+        .transpose()?;
+    let poll_interval_sec = args
+        .poll_interval
+        .map(|v| u32_arg(v, "poll_interval"))
+        .transpose()?;
+    let max_items_per_sync = args
+        .max_items
+        .map(|v| u32_arg(v, "max_items"))
+        .transpose()?;
+
+    let mut cfg = SubscriptionLocalMaildirConfigDto {
+        root_path: args.path.clone(),
+        include_subfolders: !args.no_subfolders,
+        attachment_policy,
+        save_inline_images: attachment_policy == SubscriptionEmailAttachmentPolicy::SaveDocuments
+            && args.save_inline_images,
+        skip_auto_submitted: !args.no_skip_auto_submitted,
+        filters: SubscriptionFilterRulesDto {
+            include_keywords: args.include_keywords.clone(),
+            exclude_keywords: args.exclude_keywords.clone(),
+            allowed_senders: args.allowed_senders.clone(),
+            blocked_senders: args.blocked_senders.clone(),
+            require_list_unsubscribe: args.require_list_unsubscribe,
+        },
+        ..SubscriptionLocalMaildirConfigDto::default()
+    };
+    if let Some(days) = args.lookback_days {
+        cfg.lookback_days = u32_arg(days, "lookback_days")?;
+    }
+    if let Some(initial_max) = args.initial_max_items {
+        cfg.initial_max_items = u32_arg(initial_max, "initial_max_items")?;
+    }
+
+    let name = args
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            Path::new(args.path.trim())
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Local Maildir")
+                .to_owned()
+        });
+
+    let sub = core.create_subscription(CreateSubscriptionInput {
+        kind: SubscriptionKind::LocalMaildir,
+        name,
+        config: None,
+        email_config: None,
+        web_page_config: None,
+        local_maildir_config: Some(cfg),
+        credential: None,
         poll_interval_sec,
         security_level,
         cloud_policy,

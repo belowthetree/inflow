@@ -1613,6 +1613,8 @@ fn info_subscriptions_list_returns_metadata_and_redacts_secrets_and_privacy_conf
             name: "Weekly Dispatch".to_owned(),
             config: Some(config),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(inflow_core::dto::SubscriptionCredentialInput::HttpBearer {
                 header_name: None,
                 token: token.to_owned(),
@@ -1733,6 +1735,8 @@ fn info_subscriptions_list_redacts_email_imap_host_mailboxes_credentials_and_fil
             name: "Board Mailbox".to_owned(),
             config: None,
             email_config: Some(email_config),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(
                 inflow_core::dto::SubscriptionCredentialInput::ImapPassword {
                     username: imap_user.to_owned(),
@@ -1796,6 +1800,142 @@ fn info_subscriptions_list_redacts_email_imap_host_mailboxes_credentials_and_fil
         exclude_kw,
         "ConfidentialMail",
         "board-secret-tag",
+    ] {
+        assert!(
+            !encoded.contains(sensitive),
+            "MCP subscription output must never leak `{sensitive}`: {encoded}"
+        );
+    }
+}
+
+#[test]
+fn info_subscriptions_list_redacts_webpage_and_local_maildir_details() {
+    let fixture = fixture();
+    let web_url = "https://private-changelog.internal.example/v2/releases";
+    let web_selector = "#secret-release-notes";
+    let web_exclude = ".internal-ad-rail";
+    let web_kw = "super-confidential-web-kw";
+
+    let maildir_dir = TempDataDir::new();
+    let maildir_path = maildir_dir.path().to_string_lossy().to_string();
+    let maildir_sender = "ceo-brief@internal.example";
+    let maildir_kw = "maildir-restricted-kw";
+
+    let web_cfg: inflow_core::dto::SubscriptionWebPageConfigDto = serde_json::from_value(json!({
+        "url": web_url,
+        "cssSelector": web_selector,
+        "excludeSelectors": [web_exclude],
+        "allowPrivateNetwork": true,
+        "filters": { "includeKeywords": [web_kw] },
+    }))
+    .expect("webpage config");
+
+    let maildir_cfg: inflow_core::dto::SubscriptionLocalMaildirConfigDto =
+        serde_json::from_value(json!({
+            "rootPath": maildir_path,
+            "lookbackDays": 14,
+            "filters": {
+                "allowedSenders": [maildir_sender],
+                "includeKeywords": [maildir_kw],
+            },
+        }))
+        .expect("maildir config");
+
+    let created_web = fixture
+        .core
+        .create_subscription(inflow_core::dto::CreateSubscriptionInput {
+            kind: inflow_core::dto::SubscriptionKind::WebPage,
+            name: "Internal Release Watch".to_owned(),
+            config: None,
+            email_config: None,
+            web_page_config: Some(web_cfg),
+            local_maildir_config: None,
+            credential: Some(inflow_core::dto::SubscriptionCredentialInput::HttpBearer {
+                header_name: None,
+                token: "web-watch-secret-bearer".to_owned(),
+            }),
+            poll_interval_sec: Some(3600),
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            default_category: Some("ConfidentialWeb".to_owned()),
+            default_tags: vec!["web-secret-tag".to_owned()],
+            auto_pipeline_mode: Some(inflow_core::dto::SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create webpage subscription");
+
+    let created_maildir = fixture
+        .core
+        .create_subscription(inflow_core::dto::CreateSubscriptionInput {
+            kind: inflow_core::dto::SubscriptionKind::LocalMaildir,
+            name: "Local Mail Archive".to_owned(),
+            config: None,
+            email_config: None,
+            web_page_config: None,
+            local_maildir_config: Some(maildir_cfg),
+            credential: None,
+            poll_interval_sec: Some(600),
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            default_category: Some("ConfidentialLocalMail".to_owned()),
+            default_tags: vec!["maildir-secret-tag".to_owned()],
+            auto_pipeline_mode: Some(inflow_core::dto::SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create maildir subscription");
+
+    let tools = McpTools::new(&fixture.core, McpPolicy::default());
+    let payload = tools.info_subscriptions_list();
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert_eq!(payload["count"], 2);
+    let subs = payload["subscriptions"].as_array().expect("subs array");
+    assert!(subs
+        .iter()
+        .any(|s| s["id"] == created_web.id && s["kind"] == "web_page"));
+    assert!(subs
+        .iter()
+        .any(|s| s["id"] == created_maildir.id && s["kind"] == "local_maildir"));
+
+    for obj in subs {
+        let map = obj.as_object().expect("sub obj");
+        for forbidden_key in [
+            "webPageConfig",
+            "web_page_config",
+            "localMaildirConfig",
+            "local_maildir_config",
+            "rootPath",
+            "cssSelector",
+            "excludeSelectors",
+            "url",
+            "filters",
+            "securityLevel",
+            "cloudPolicy",
+        ] {
+            assert!(
+                !map.contains_key(forbidden_key),
+                "MCP summary must not expose `{forbidden_key}`: {map:?}"
+            );
+        }
+    }
+
+    let encoded = serde_json::to_string(&payload).expect("serialize");
+    for sensitive in [
+        web_url,
+        web_selector,
+        web_exclude,
+        web_kw,
+        "web-watch-secret-bearer",
+        "ConfidentialWeb",
+        "web-secret-tag",
+        maildir_path.as_str(),
+        maildir_sender,
+        maildir_kw,
+        "ConfidentialLocalMail",
+        "maildir-secret-tag",
     ] {
         assert!(
             !encoded.contains(sensitive),

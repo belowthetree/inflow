@@ -124,6 +124,7 @@ export const zhCatalog = {
   "catalog.source.macos_service": "系统服务",
   "catalog.source.subscription_feed": "RSS 订阅",
   "catalog.source.subscription_email": "邮件订阅",
+  "catalog.source.subscription_webpage": "网页监控",
   "catalog.source.subscription_digest": "订阅简报",
 
   // ---- Canonical built-in categories (10) ----

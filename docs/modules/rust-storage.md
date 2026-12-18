@@ -1,7 +1,7 @@
 # 存储层（Rust `inflow-storage`）
 
 > 覆盖代码：`crates/inflow-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/inflow-domain/src/models.rs`、`crates/inflow-domain/src/retrieval.rs`
-> **状态：schema v15 已交付（2026-12-18）**。v15 在 v14 之上新增外部订阅 3 张表（`subscriptions`、`subscription_items`、`subscription_runs`）；v14 曾在迁移路径移除按 `MAX(d.revision)` 的不安全回填并严格校验重派生 `item_vectors`。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)。
+> **状态：schema v17 已交付（2026-12-19）**。在 v14 之上依次增量交付：v15 外部订阅 3 张表（`subscriptions`、`subscription_items`、`subscription_runs`）、v16 定期订阅简报 2 张表（`subscription_digests`、`subscription_digest_runs`）与 v17 `SUBSCRIPTIONS_REBUILD_V17_DDL` 扩展 `subscriptions.kind` CHECK 纳入 `'local_maildir'`（重建事务前按需关闭外键以避免级联误删并校验 `foreign_key_check`）。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)，订阅架构见 [`../subscription-design.md`](../subscription-design.md)。
 
 ## 职责与边界
 
@@ -16,8 +16,8 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/schema.rs` | 全库唯一当前 DDL、`SCHEMA_VERSION=15`、历史迁移与 `subscriptions` / `subscription_items` / `subscription_runs` / `item_vectors.source_revision` / `pipeline_stage_runs.input_fingerprint` 等约束 |
-| `src/subscriptions.rs` | 外部订阅存储原语（schema v15）：`subscriptions` CRUD、事务级 `mark_item_seen_if_absent` / `attach_ingested_item`（L1/L2 去重与所有权台账）、软删除保留“已见过”防复活、`subscription_runs` 运行记录与 `plan_subscription_deletion` 安全删源规划 |
+| `src/schema.rs` | 全库唯一当前 DDL、`SCHEMA_VERSION=17`、历史迁移与 `subscriptions`（含 v17 `'local_maildir'` 重建迁移）/ `subscription_items` / `subscription_runs` / `subscription_digests` / `subscription_digest_runs` / `item_vectors.source_revision` / `pipeline_stage_runs.input_fingerprint` 等约束 |
+| `src/subscriptions.rs` | 外部订阅与简报存储原语（schema v15–v17）：`subscriptions` CRUD、事务级 `mark_item_seen_if_absent` / `attach_ingested_item`（L1/L2 去重与所有权台账）、软删除保留“已见过”防复活、`subscription_runs` / `subscription_digests` / `subscription_digest_runs` 运行与候选窗口查询及 `plan_subscription_deletion` 安全删源规划 |
 | `src/watch.rs` | 外部监控目标存储原语（schema v10）：`WatchTargetKind`、`WatchMode`、`WatchDriveKind`、`WatchTargetStatus`、`WatchTargetRecord`、`upsert_watch_target`（保留显式用户 `watch_mode`）、`set_watch_mode`、`update_watch_state`、`mark_dirty_while_running`、`list_watch_targets`、`watch_targets_for_items`（500 分批零 N+1）与 `delete_watch_target` |
 | `src/snapshots.rs` | 条目视觉快照存储原语（schema v9）：`SnapshotRole`（`primary` / `contact_sheet`）、`SnapshotKind`（`model_3d`）、`ItemSnapshot`、`upsert_item_snapshots`、`snapshot_by_id`、`snapshots_for_item_latest`、`snapshots_for_item_revision`、`latest_primary_snapshots_for_items` 与 `latest_snapshots_for_items`（按 500 分批零 N+1） |
 | `src/folders.rs` | 文件夹快照与索引目录树（schema v8）：`upsert_snapshot_with_entries`、`list_entries`（名称/路径/已存摘录搜索）、采样/预览条目列表与 promoted 子文件链接 |

@@ -7,7 +7,7 @@
 //! and drops obvious 1x1/2x2 tracking pixel `<img>` tags.
 
 use inflow_domain::limits;
-use scraper::{ElementRef, Html, Node};
+use scraper::{ElementRef, Html, Node, Selector};
 
 use crate::url::resolve_relative_url;
 
@@ -64,12 +64,42 @@ pub fn html_to_safe_markdown_with_options(
         return String::new();
     }
     let fragment = Html::parse_fragment(trimmed);
+    let root = fragment.root_element();
+    html_elements_to_safe_markdown(&[root], &[], false, base_url, options)
+}
+
+/// Render one or more parsed DOM elements into bounded, sanitized Markdown while
+/// skipping navigation chrome (when `skip_nav`) and any element matching
+/// `excluded_selectors`.
+#[must_use]
+pub fn html_elements_to_safe_markdown(
+    roots: &[ElementRef<'_>],
+    excluded_selectors: &[Selector],
+    skip_nav: bool,
+    base_url: Option<&str>,
+    options: MarkdownSanitizeOptions,
+) -> String {
+    if roots.is_empty() {
+        return String::new();
+    }
     let mut renderer = MarkdownRenderer {
         base_url,
         options,
+        excluded_selectors,
+        skip_nav,
         out: String::new(),
     };
-    renderer.render_children(fragment.root_element(), 0);
+    for (idx, root) in roots.iter().enumerate() {
+        if renderer.out.chars().count() >= limits::MAX_TEXT_CHARS {
+            break;
+        }
+        if idx > 0 {
+            renderer.ensure_blank_line();
+        }
+        if !renderer.is_excluded(*root) {
+            renderer.render_children(*root, 0);
+        }
+    }
     clamp_text(&normalize_blank_lines(&renderer.out))
 }
 
@@ -87,10 +117,23 @@ pub fn clean_plain_text(raw: &str) -> String {
 struct MarkdownRenderer<'a> {
     base_url: Option<&'a str>,
     options: MarkdownSanitizeOptions,
+    excluded_selectors: &'a [Selector],
+    skip_nav: bool,
     out: String,
 }
 
 impl<'a> MarkdownRenderer<'a> {
+    fn is_excluded(&self, elem: ElementRef<'_>) -> bool {
+        let tag = elem.value().name();
+        if SKIP_TAGS.iter().any(|skip| skip.eq_ignore_ascii_case(tag)) || is_hidden_element(elem) {
+            return true;
+        }
+        if self.skip_nav && tag.eq_ignore_ascii_case("nav") {
+            return true;
+        }
+        self.excluded_selectors.iter().any(|sel| sel.matches(&elem))
+    }
+
     fn render_children(&mut self, root: scraper::ElementRef<'_>, list_depth: usize) {
         for child in root.children() {
             if self.out.chars().count() >= limits::MAX_TEXT_CHARS {
@@ -112,7 +155,7 @@ impl<'a> MarkdownRenderer<'a> {
                         continue;
                     };
                     let tag = el.name().to_ascii_lowercase();
-                    if SKIP_TAGS.iter().any(|skip| *skip == tag) || is_hidden_element(elem) {
+                    if self.is_excluded(elem) {
                         continue;
                     }
                     self.render_element(elem, &tag, list_depth);
@@ -153,6 +196,8 @@ impl<'a> MarkdownRenderer<'a> {
                 let mut sub = MarkdownRenderer {
                     base_url: self.base_url,
                     options: self.options,
+                    excluded_selectors: self.excluded_selectors,
+                    skip_nav: self.skip_nav,
                     out: String::new(),
                 };
                 sub.render_children(elem, list_depth);
@@ -168,7 +213,8 @@ impl<'a> MarkdownRenderer<'a> {
                 }
             }
             "pre" => {
-                let raw: String = elem.text().collect();
+                let mut raw = String::new();
+                self.collect_filtered_raw_text(elem, &mut raw);
                 let body = raw.trim_matches(['\r', '\n']);
                 if !body.trim().is_empty() {
                     self.ensure_blank_line();
@@ -182,7 +228,9 @@ impl<'a> MarkdownRenderer<'a> {
                     .parent()
                     .and_then(|p| p.value().as_element())
                     .is_some_and(|p| p.name().eq_ignore_ascii_case("pre"));
-                let text = collapse_inline_whitespace(&elem.text().collect::<String>());
+                let mut raw = String::new();
+                self.collect_filtered_raw_text(elem, &mut raw);
+                let text = collapse_inline_whitespace(&raw);
                 let trimmed = text.trim();
                 if trimmed.is_empty() {
                     return;
@@ -201,11 +249,16 @@ impl<'a> MarkdownRenderer<'a> {
                 let mut index = 1usize;
                 for child in elem.children() {
                     if let Some(li) = ElementRef::wrap(child) {
+                        if self.is_excluded(li) {
+                            continue;
+                        }
                         if li.value().name().eq_ignore_ascii_case("li") {
                             let indent = "  ".repeat(list_depth);
                             let mut sub = MarkdownRenderer {
                                 base_url: self.base_url,
                                 options: self.options,
+                                excluded_selectors: self.excluded_selectors,
+                                skip_nav: self.skip_nav,
                                 out: String::new(),
                             };
                             sub.render_children(li, list_depth + 1);
@@ -294,10 +347,28 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
+    fn collect_filtered_raw_text(&self, root: ElementRef<'_>, out: &mut String) {
+        for child in root.children() {
+            match child.value() {
+                Node::Text(text) => out.push_str(&text.text),
+                Node::Element(_) => {
+                    if let Some(elem) = ElementRef::wrap(child) {
+                        if !self.is_excluded(elem) {
+                            self.collect_filtered_raw_text(elem, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn collect_inline(&self, elem: ElementRef<'_>) -> String {
         let mut sub = MarkdownRenderer {
             base_url: self.base_url,
             options: self.options,
+            excluded_selectors: self.excluded_selectors,
+            skip_nav: self.skip_nav,
             out: String::new(),
         };
         sub.render_children(elem, 0);

@@ -3,8 +3,10 @@ import type { SubscriptionCredentialInput } from "./SubscriptionCredentialInput"
 import type { SubscriptionEmailConfigDto } from "./SubscriptionEmailConfigDto";
 import type { SubscriptionFeedConfigDto } from "./SubscriptionFeedConfigDto";
 import type { SubscriptionKind } from "./SubscriptionKind";
+import type { SubscriptionLocalMaildirConfigDto } from "./SubscriptionLocalMaildirConfigDto";
+import type { SubscriptionWebPageConfigDto } from "./SubscriptionWebPageConfigDto";
 
 /**
  * Probe request accepted by `test_subscription_connection`.
  */
-export type TestSubscriptionInput = { kind: SubscriptionKind, config?: SubscriptionFeedConfigDto, emailConfig?: SubscriptionEmailConfigDto, credential?: SubscriptionCredentialInput, };
+export type TestSubscriptionInput = { kind: SubscriptionKind, config?: SubscriptionFeedConfigDto, emailConfig?: SubscriptionEmailConfigDto, webPageConfig?: SubscriptionWebPageConfigDto, localMaildirConfig?: SubscriptionLocalMaildirConfigDto, credential?: SubscriptionCredentialInput, };

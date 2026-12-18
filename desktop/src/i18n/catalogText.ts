@@ -312,6 +312,7 @@ const SOURCE_KIND_KEYS: Readonly<Record<string, NoParamMessageKey>> = {
   macos_service: "catalog.source.macos_service",
   subscription_feed: "catalog.source.subscription_feed",
   subscription_email: "catalog.source.subscription_email",
+  subscription_webpage: "catalog.source.subscription_webpage",
   subscription_digest: "catalog.source.subscription_digest",
 };
 
@@ -323,12 +324,15 @@ export function displaySourceLabel(
   if (
     (source.labelKind === "subscription_feed" ||
       source.labelKind === "subscription_email" ||
+      source.labelKind === "subscription_webpage" ||
       source.labelKind === "subscription_digest") &&
     trimmed.length > 0 &&
     // i18n-allow: core fallback placeholder label
     trimmed !== "RSS 订阅" &&
     // i18n-allow: core fallback placeholder label
     trimmed !== "邮件订阅" &&
+    // i18n-allow: core fallback placeholder label
+    trimmed !== "网页监控" &&
     // i18n-allow: core fallback placeholder label
     trimmed !== "订阅简报"
   ) {

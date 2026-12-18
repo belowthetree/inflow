@@ -178,6 +178,7 @@ export type { SubscriptionFeedContentMode } from "./SubscriptionFeedContentMode"
 export type { SubscriptionFilterRulesDto } from "./SubscriptionFilterRulesDto";
 export type { SubscriptionImapSecurity } from "./SubscriptionImapSecurity";
 export type { SubscriptionKind } from "./SubscriptionKind";
+export type { SubscriptionLocalMaildirConfigDto } from "./SubscriptionLocalMaildirConfigDto";
 export type { SubscriptionRunDto } from "./SubscriptionRunDto";
 export type { SubscriptionRunStatus } from "./SubscriptionRunStatus";
 export type { SubscriptionRunTrigger } from "./SubscriptionRunTrigger";
@@ -185,6 +186,8 @@ export type { SubscriptionRuntimeStatus } from "./SubscriptionRuntimeStatus";
 export type { SubscriptionSettings } from "./SubscriptionSettings";
 export type { SubscriptionStatus } from "./SubscriptionStatus";
 export type { SubscriptionSyncResult } from "./SubscriptionSyncResult";
+export type { SubscriptionWebPageChangeMode } from "./SubscriptionWebPageChangeMode";
+export type { SubscriptionWebPageConfigDto } from "./SubscriptionWebPageConfigDto";
 export type { SyncAllSubscriptionsResult } from "./SyncAllSubscriptionsResult";
 export type { TestSubscriptionInput } from "./TestSubscriptionInput";
 export type { TestSubscriptionResult } from "./TestSubscriptionResult";

@@ -19,9 +19,12 @@ import type {
   SubscriptionFeedContentMode,
   SubscriptionImapSecurity,
   SubscriptionKind,
+  SubscriptionLocalMaildirConfigDto,
   SubscriptionRunDto,
   SubscriptionRuntimeStatus,
   SubscriptionSettings,
+  SubscriptionWebPageChangeMode,
+  SubscriptionWebPageConfigDto,
   TestSubscriptionResult,
 } from "../../bridge/types";
 import {
@@ -80,6 +83,16 @@ interface SubscriptionFormState {
   allowedSendersText: string;
   blockedSendersText: string;
   requireListUnsubscribe: boolean;
+  // WebPage Monitor fields
+  cssSelector: string;
+  excludeSelectorsText: string;
+  changeMode: SubscriptionWebPageChangeMode;
+  includeDiff: boolean;
+  minChangeChars: number;
+  // Local Maildir fields
+  maildirPath: string;
+  maildirIncludeSubfolders: boolean;
+  maildirLookbackDays: number;
 }
 
 function emptyForm(defaults: SubscriptionSettings): SubscriptionFormState {
@@ -121,23 +134,40 @@ function emptyForm(defaults: SubscriptionSettings): SubscriptionFormState {
     allowedSendersText: "",
     blockedSendersText: "",
     requireListUnsubscribe: false,
+    cssSelector: "",
+    excludeSelectorsText: "",
+    changeMode: "update_in_place",
+    includeDiff: true,
+    minChangeChars: 20,
+    maildirPath: "",
+    maildirIncludeSubfolders: true,
+    maildirLookbackDays: 30,
   };
 }
 
 function formFromSubscription(sub: SubscriptionDto): SubscriptionFormState {
   const cfg = sub.config;
   const email = sub.emailConfig;
-  const filters = email?.filters ?? cfg?.filters;
+  const web = sub.webPageConfig;
+  const maildir = sub.localMaildirConfig;
+  const filters = email?.filters ?? maildir?.filters ?? web?.filters ?? cfg?.filters;
   const qqPreset = EMAIL_IMAP_PRESETS[0];
   return {
     editingId: sub.id,
-    url: cfg?.url ?? "",
+    url: web?.url ?? cfg?.url ?? "",
     name: sub.name,
     kind: sub.kind,
     contentMode: cfg?.contentMode ?? "feed_content",
     allowPrivateNetwork:
-      email?.allowPrivateNetwork ?? cfg?.allowPrivateNetwork ?? false,
-    initialMaxItems: email?.initialMaxItems ?? cfg?.initialMaxItems ?? 20,
+      email?.allowPrivateNetwork ??
+      web?.allowPrivateNetwork ??
+      cfg?.allowPrivateNetwork ??
+      false,
+    initialMaxItems:
+      email?.initialMaxItems ??
+      maildir?.initialMaxItems ??
+      cfg?.initialMaxItems ??
+      (sub.kind === "email_imap" || sub.kind === "local_maildir" ? 30 : 20),
     followItemUpdates: cfg?.followItemUpdates ?? false,
     pollIntervalSec: sub.pollIntervalSec,
     maxItemsPerSync: sub.maxItemsPerSync,
@@ -160,13 +190,21 @@ function formFromSubscription(sub: SubscriptionDto): SubscriptionFormState {
     emailSecurity: email?.security ?? qqPreset.security,
     mailboxesText: (email?.mailboxes ?? ["INBOX"]).join(", "),
     lookbackDays: email?.lookbackDays ?? 7,
-    skipAutoSubmitted: email?.skipAutoSubmitted ?? true,
-    attachmentPolicy: email?.attachmentPolicy ?? "ignore",
-    saveInlineImages: email?.saveInlineImages ?? false,
+    skipAutoSubmitted: email?.skipAutoSubmitted ?? maildir?.skipAutoSubmitted ?? true,
+    attachmentPolicy: email?.attachmentPolicy ?? maildir?.attachmentPolicy ?? "ignore",
+    saveInlineImages: email?.saveInlineImages ?? maildir?.saveInlineImages ?? false,
     sendImapId: email?.sendImapId ?? qqPreset.sendImapId,
-    allowedSendersText: (email?.filters.allowedSenders ?? []).join(", "),
-    blockedSendersText: (email?.filters.blockedSenders ?? []).join(", "),
-    requireListUnsubscribe: email?.filters.requireListUnsubscribe ?? false,
+    allowedSendersText: (filters?.allowedSenders ?? []).join(", "),
+    blockedSendersText: (filters?.blockedSenders ?? []).join(", "),
+    requireListUnsubscribe: filters?.requireListUnsubscribe ?? false,
+    cssSelector: web?.cssSelector ?? "",
+    excludeSelectorsText: (web?.excludeSelectors ?? []).join(", "),
+    changeMode: web?.changeMode ?? "update_in_place",
+    includeDiff: web?.includeDiff ?? true,
+    minChangeChars: web?.minChangeChars ?? 20,
+    maildirPath: maildir?.rootPath ?? "",
+    maildirIncludeSubfolders: maildir?.includeSubfolders ?? true,
+    maildirLookbackDays: maildir?.lookbackDays ?? 30,
   };
 }
 
@@ -340,9 +378,61 @@ function buildEmailConfig(
   };
 }
 
+function buildWebPageConfig(
+  form: SubscriptionFormState,
+): SubscriptionWebPageConfigDto {
+  const sel = form.cssSelector.trim();
+  return {
+    url: form.url.trim(),
+    cssSelector: sel ? sel : undefined,
+    excludeSelectors: splitCommaList(form.excludeSelectorsText),
+    allowPrivateNetwork: form.allowPrivateNetwork,
+    changeMode: form.changeMode,
+    includeDiff: form.includeDiff,
+    minChangeChars: Math.max(0, Math.min(10000, form.minChangeChars)),
+    filters: {
+      includeKeywords: splitCommaList(form.includeKeywordsText),
+      excludeKeywords: splitCommaList(form.excludeKeywordsText),
+      allowedSenders: [],
+      blockedSenders: [],
+      requireListUnsubscribe: false,
+    },
+  };
+}
+
+function buildLocalMaildirConfig(
+  form: SubscriptionFormState,
+): SubscriptionLocalMaildirConfigDto {
+  return {
+    rootPath: form.maildirPath.trim(),
+    includeSubfolders: form.maildirIncludeSubfolders,
+    lookbackDays: Math.max(0, Math.min(3650, form.maildirLookbackDays)),
+    initialMaxItems: Math.max(1, Math.min(200, form.initialMaxItems || 30)),
+    filters: {
+      includeKeywords: splitCommaList(form.includeKeywordsText),
+      excludeKeywords: splitCommaList(form.excludeKeywordsText),
+      allowedSenders: splitCommaList(form.allowedSendersText),
+      blockedSenders: splitCommaList(form.blockedSendersText),
+      requireListUnsubscribe: form.requireListUnsubscribe,
+    },
+    skipAutoSubmitted: form.skipAutoSubmitted,
+    attachmentPolicy: form.attachmentPolicy,
+    saveInlineImages:
+      form.attachmentPolicy === "save_documents" ? form.saveInlineImages : false,
+  };
+}
+
+function folderBaseName(path: string): string {
+  const parts = path.trim().split(/[/\\]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? path.trim();
+}
+
 function buildCredentialInput(
   form: SubscriptionFormState,
 ): SubscriptionCredentialInput | undefined {
+  if (form.kind === "local_maildir") {
+    return undefined;
+  }
   if (form.kind === "email_imap") {
     if (form.username.trim() && form.password) {
       return {
@@ -401,7 +491,8 @@ function kindKey(
   | "settings.subscriptions.kind.rss_atom"
   | "settings.subscriptions.kind.json_feed"
   | "settings.subscriptions.kind.email_imap"
-  | "settings.subscriptions.kind.web_page" {
+  | "settings.subscriptions.kind.web_page"
+  | "settings.subscriptions.kind.local_maildir" {
   switch (kind) {
     case "json_feed":
       return "settings.subscriptions.kind.json_feed";
@@ -409,6 +500,8 @@ function kindKey(
       return "settings.subscriptions.kind.email_imap";
     case "web_page":
       return "settings.subscriptions.kind.web_page";
+    case "local_maildir":
+      return "settings.subscriptions.kind.local_maildir";
     default:
       return "settings.subscriptions.kind.rss_atom";
   }
@@ -570,7 +663,7 @@ export function SubscriptionsSettingsSection({
     setFormOpen(true);
   };
 
-  const switchSourceTab = (tab: "feed" | "email") => {
+  const switchSourceTab = (tab: "feed" | "email" | "webpage" | "maildir") => {
     if (form.editingId) return;
     clearFeedback();
     setDiscovered([]);
@@ -584,17 +677,51 @@ export function SubscriptionsSettingsSection({
         pollIntervalSec:
           prev.kind === "email_imap" ? prev.pollIntervalSec : 600,
       }));
+    } else if (tab === "maildir") {
+      setForm((prev) => ({
+        ...prev,
+        kind: "local_maildir",
+        initialMaxItems:
+          prev.kind === "local_maildir" ? prev.initialMaxItems : 30,
+        pollIntervalSec:
+          prev.kind === "local_maildir" ? prev.pollIntervalSec : 600,
+      }));
+    } else if (tab === "webpage") {
+      setForm((prev) => ({
+        ...prev,
+        kind: "web_page",
+        pollIntervalSec: prev.kind === "web_page" ? prev.pollIntervalSec : 3600,
+      }));
     } else {
       setForm((prev) => ({
         ...prev,
         kind: prev.kind === "json_feed" ? "json_feed" : "rss_atom",
         initialMaxItems:
-          prev.kind === "email_imap" ? 20 : prev.initialMaxItems,
+          prev.kind === "email_imap" || prev.kind === "local_maildir"
+            ? 20
+            : prev.initialMaxItems,
         pollIntervalSec:
-          prev.kind === "email_imap"
+          prev.kind === "email_imap" ||
+          prev.kind === "local_maildir" ||
+          prev.kind === "web_page"
             ? settings.defaultPollIntervalSec
             : prev.pollIntervalSec,
       }));
+    }
+  };
+
+  const handleBrowseMaildir = async () => {
+    clearFeedback();
+    try {
+      const picked = await bridge.pickFolder();
+      if (!picked) return;
+      setForm((prev) => ({
+        ...prev,
+        maildirPath: picked,
+        name: prev.name.trim() ? prev.name : folderBaseName(picked),
+      }));
+    } catch (err) {
+      setError(describeError(err));
     }
   };
 
@@ -651,15 +778,29 @@ export function SubscriptionsSettingsSection({
         setError(t("settings.subscriptions.emailTestNeedsCredsError"));
         return;
       }
+    } else if (form.kind === "local_maildir") {
+      if (!form.maildirPath.trim()) {
+        setError(t("settings.subscriptions.maildirPathRequiredError"));
+        return;
+      }
     }
     setTesting(true);
     setTestResult(null);
     try {
       const isEmail = form.kind === "email_imap";
+      const isWebPage = form.kind === "web_page";
+      const isMaildir = form.kind === "local_maildir";
       const res = await bridge.testSubscriptionConnection({
         kind: form.kind,
-        config: isEmail ? undefined : buildFeedConfig(form),
+        config:
+          !isEmail && !isWebPage && !isMaildir
+            ? buildFeedConfig(form)
+            : undefined,
         emailConfig: isEmail ? buildEmailConfig(form) : undefined,
+        webPageConfig: isWebPage ? buildWebPageConfig(form) : undefined,
+        localMaildirConfig: isMaildir
+          ? buildLocalMaildirConfig(form)
+          : undefined,
         credential: buildCredentialInput(form),
       });
       setTestResult(res);
@@ -684,14 +825,27 @@ export function SubscriptionsSettingsSection({
     event.preventDefault();
     clearFeedback();
     const isEmail = form.kind === "email_imap";
+    const isWebPage = form.kind === "web_page";
+    const isMaildir = form.kind === "local_maildir";
     if (isEmail && !form.host.trim()) {
       setError(t("settings.subscriptions.emailHostRequiredError"));
       return;
     }
+    if (isMaildir && !form.maildirPath.trim()) {
+      setError(t("settings.subscriptions.maildirPathRequiredError"));
+      return;
+    }
     setBusy(true);
     try {
-      const config = isEmail ? undefined : buildFeedConfig(form);
+      const config =
+        !isEmail && !isWebPage && !isMaildir
+          ? buildFeedConfig(form)
+          : undefined;
       const emailConfig = isEmail ? buildEmailConfig(form) : undefined;
+      const webPageConfig = isWebPage ? buildWebPageConfig(form) : undefined;
+      const localMaildirConfig = isMaildir
+        ? buildLocalMaildirConfig(form)
+        : undefined;
       const credential = buildCredentialInput(form);
       const effectiveCloudPolicy: CloudPolicy =
         form.securityLevel === "private" ? "local_only" : form.cloudPolicy;
@@ -704,6 +858,8 @@ export function SubscriptionsSettingsSection({
           name: form.name.trim(),
           config,
           emailConfig,
+          webPageConfig,
+          localMaildirConfig,
           credential,
           clearCredential: form.clearCredential ? true : undefined,
           pollIntervalSec: form.pollIntervalSec,
@@ -722,6 +878,8 @@ export function SubscriptionsSettingsSection({
           name: form.name.trim(),
           config,
           emailConfig,
+          webPageConfig,
+          localMaildirConfig,
           credential,
           pollIntervalSec: form.pollIntervalSec,
           securityLevel: form.securityLevel,
@@ -1422,9 +1580,9 @@ export function SubscriptionsSettingsSection({
               <button
                 type="button"
                 role="tab"
-                aria-selected={form.kind !== "email_imap"}
+                aria-selected={form.kind === "rss_atom" || form.kind === "json_feed"}
                 className={
-                  form.kind !== "email_imap"
+                  form.kind === "rss_atom" || form.kind === "json_feed"
                     ? "primary-button"
                     : "ghost-button"
                 }
@@ -1446,6 +1604,34 @@ export function SubscriptionsSettingsSection({
                 onClick={() => switchSourceTab("email")}
               >
                 {t("settings.subscriptions.tabEmail")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={form.kind === "web_page"}
+                className={
+                  form.kind === "web_page"
+                    ? "primary-button"
+                    : "ghost-button"
+                }
+                data-testid="sub-tab-webpage"
+                onClick={() => switchSourceTab("webpage")}
+              >
+                {t("settings.subscriptions.tabWebpage")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={form.kind === "local_maildir"}
+                className={
+                  form.kind === "local_maildir"
+                    ? "primary-button"
+                    : "ghost-button"
+                }
+                data-testid="sub-tab-maildir"
+                onClick={() => switchSourceTab("maildir")}
+              >
+                {t("settings.subscriptions.tabMaildir")}
               </button>
             </div>
           ) : null}
@@ -1709,6 +1895,261 @@ export function SubscriptionsSettingsSection({
                 </label>
               </div>
             </>
+          ) : form.kind === "local_maildir" ? (
+            <>
+              <p className="settings-hint sub-guide-box">
+                {t("settings.subscriptions.maildirReadOnlyHint")}
+              </p>
+
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.maildirPathLabel")}</span>
+                <div className="web-tools-key-row">
+                  <input
+                    type="text"
+                    required
+                    data-testid="sub-maildir-path"
+                    placeholder={t("settings.subscriptions.maildirPathPlaceholder")}
+                    value={form.maildirPath}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        maildirPath: event.target.value,
+                      }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    data-testid="sub-maildir-browse"
+                    onClick={() => void handleBrowseMaildir()}
+                  >
+                    {t("settings.subscriptions.maildirBrowseBtn")}
+                  </button>
+                </div>
+              </label>
+
+              <div className="watch-fields-grid">
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.nameLabel")}</span>
+                  <input
+                    type="text"
+                    required
+                    data-testid="sub-form-name"
+                    placeholder={t("settings.subscriptions.namePlaceholder")}
+                    value={form.name}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, name: event.target.value }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailAttachmentPolicyLabel")}</span>
+                  <select
+                    data-testid="sub-email-attachment-policy"
+                    value={form.attachmentPolicy}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        attachmentPolicy: event.target
+                          .value as SubscriptionEmailAttachmentPolicy,
+                      }))
+                    }
+                  >
+                    <option value="ignore">
+                      {t("settings.subscriptions.emailAttachmentIgnore")}
+                    </option>
+                    <option value="save_documents">
+                      {t("settings.subscriptions.emailAttachmentSaveDocuments")}
+                    </option>
+                  </select>
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.maildirLookbackLabel")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    data-testid="sub-maildir-lookback"
+                    value={form.maildirLookbackDays}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        maildirLookbackDays: Math.max(
+                          0,
+                          Math.min(3650, Number(event.target.value) || 0),
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.emailInitialMaxLabel")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    data-testid="sub-email-initial-max"
+                    value={form.initialMaxItems}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        initialMaxItems: Math.max(
+                          1,
+                          Math.min(200, Number(event.target.value) || 30),
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+              </div>
+
+              <label className="watch-check-row">
+                <input
+                  type="checkbox"
+                  data-testid="sub-maildir-subfolders"
+                  checked={form.maildirIncludeSubfolders}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      maildirIncludeSubfolders: event.target.checked,
+                    }))
+                  }
+                />
+                <span>
+                  {t("settings.subscriptions.maildirIncludeSubfoldersLabel")}
+                </span>
+              </label>
+            </>
+          ) : form.kind === "web_page" ? (
+            <>
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.webpageUrlLabel")}</span>
+                <input
+                  type="url"
+                  required
+                  data-testid="sub-webpage-url"
+                  placeholder={t("settings.subscriptions.webpageUrlPlaceholder")}
+                  value={form.url}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, url: event.target.value }))
+                  }
+                />
+              </label>
+
+              <div className="watch-fields-grid">
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.nameLabel")}</span>
+                  <input
+                    type="text"
+                    required
+                    data-testid="sub-form-name"
+                    placeholder={t("settings.subscriptions.namePlaceholder")}
+                    value={form.name}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, name: event.target.value }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.webpageSelectorLabel")}</span>
+                  <input
+                    type="text"
+                    data-testid="sub-webpage-selector"
+                    placeholder={t(
+                      "settings.subscriptions.webpageSelectorPlaceholder",
+                    )}
+                    value={form.cssSelector}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        cssSelector: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>
+                    {t("settings.subscriptions.webpageExcludeSelectorsLabel")}
+                  </span>
+                  <input
+                    type="text"
+                    data-testid="sub-webpage-excludes"
+                    placeholder={t(
+                      "settings.subscriptions.webpageExcludeSelectorsPlaceholder",
+                    )}
+                    value={form.excludeSelectorsText}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        excludeSelectorsText: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.webpageChangeModeLabel")}</span>
+                  <select
+                    data-testid="sub-webpage-change-mode"
+                    value={form.changeMode}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        changeMode: event.target
+                          .value as SubscriptionWebPageChangeMode,
+                      }))
+                    }
+                  >
+                    <option value="update_in_place">
+                      {t("settings.subscriptions.webpageChangeInPlace")}
+                    </option>
+                    <option value="snapshot_per_change">
+                      {t("settings.subscriptions.webpageChangeSnapshot")}
+                    </option>
+                  </select>
+                </label>
+
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.webpageMinChangeLabel")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000}
+                    data-testid="sub-webpage-min-change"
+                    value={form.minChangeChars}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        minChangeChars: Math.max(
+                          0,
+                          Math.min(10000, Number(event.target.value) || 0),
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+              </div>
+
+              <label className="watch-check-row">
+                <input
+                  type="checkbox"
+                  data-testid="sub-webpage-include-diff"
+                  checked={form.includeDiff}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      includeDiff: event.target.checked,
+                    }))
+                  }
+                />
+                <span>{t("settings.subscriptions.webpageIncludeDiffLabel")}</span>
+              </label>
+            </>
           ) : (
             <>
               <label className="settings-field">
@@ -1950,37 +2391,41 @@ export function SubscriptionsSettingsSection({
             </p>
           ) : null}
 
-          <label className="watch-check-row">
-            <input
-              type="checkbox"
-              data-testid="sub-form-allow-private"
-              checked={form.allowPrivateNetwork}
-              onChange={(event) =>
-                setForm((prev) => ({
-                  ...prev,
-                  allowPrivateNetwork: event.target.checked,
-                }))
-              }
-            />
-            <span>{t("settings.subscriptions.allowPrivateLabel")}</span>
-          </label>
+          {form.kind !== "local_maildir" ? (
+            <label className="watch-check-row">
+              <input
+                type="checkbox"
+                data-testid="sub-form-allow-private"
+                checked={form.allowPrivateNetwork}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    allowPrivateNetwork: event.target.checked,
+                  }))
+                }
+              />
+              <span>{t("settings.subscriptions.allowPrivateLabel")}</span>
+            </label>
+          ) : null}
 
-          {form.kind === "email_imap" ? (
+          {form.kind === "email_imap" || form.kind === "local_maildir" ? (
             <>
-              <label className="watch-check-row">
-                <input
-                  type="checkbox"
-                  data-testid="sub-email-send-id"
-                  checked={form.sendImapId}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      sendImapId: event.target.checked,
-                    }))
-                  }
-                />
-                <span>{t("settings.subscriptions.emailSendIdLabel")}</span>
-              </label>
+              {form.kind === "email_imap" ? (
+                <label className="watch-check-row">
+                  <input
+                    type="checkbox"
+                    data-testid="sub-email-send-id"
+                    checked={form.sendImapId}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        sendImapId: event.target.checked,
+                      }))
+                    }
+                  />
+                  <span>{t("settings.subscriptions.emailSendIdLabel")}</span>
+                </label>
+              ) : null}
               <label className="watch-check-row">
                 <input
                   type="checkbox"
@@ -2032,7 +2477,7 @@ export function SubscriptionsSettingsSection({
                 </label>
               ) : null}
             </>
-          ) : (
+          ) : form.kind === "rss_atom" || form.kind === "json_feed" ? (
             <label className="watch-check-row">
               <input
                 type="checkbox"
@@ -2047,9 +2492,9 @@ export function SubscriptionsSettingsSection({
               />
               <span>{t("settings.subscriptions.followUpdatesLabel")}</span>
             </label>
-          )}
+          ) : null}
 
-          {form.kind === "email_imap" ? (
+          {form.kind === "email_imap" || form.kind === "local_maildir" ? (
             <div className="watch-fields-grid">
               <label className="settings-field">
                 <span>
@@ -2141,7 +2586,7 @@ export function SubscriptionsSettingsSection({
             </label>
           </div>
 
-          {form.kind !== "email_imap" ? (
+          {form.kind !== "email_imap" && form.kind !== "local_maildir" ? (
             <div className="watch-fields-grid">
               <label className="settings-field">
                 <span>{t("settings.subscriptions.authKindLabel")}</span>
@@ -2228,7 +2673,7 @@ export function SubscriptionsSettingsSection({
             </div>
           ) : null}
 
-          {form.editingId ? (
+          {form.editingId && form.kind !== "local_maildir" ? (
             <label className="watch-check-row">
               <input
                 type="checkbox"
@@ -2253,11 +2698,24 @@ export function SubscriptionsSettingsSection({
                     count: testResult.sampleCount,
                     ms: testResult.latencyMs,
                   })
-                : t("settings.subscriptions.testSuccess", {
-                    title: testResult.resolvedTitle ?? form.url,
-                    count: testResult.sampleCount,
-                    ms: testResult.latencyMs,
-                  })}
+                : testResult.resolvedKind === "local_maildir"
+                  ? t("settings.subscriptions.maildirTestSuccess", {
+                      title: testResult.resolvedTitle ?? form.maildirPath,
+                      mailboxes: testResult.mailboxes.length,
+                      count: testResult.sampleCount,
+                      ms: testResult.latencyMs,
+                    })
+                  : testResult.resolvedKind === "web_page"
+                    ? t("settings.subscriptions.webpageTestSuccess", {
+                        title: testResult.resolvedTitle ?? form.url,
+                        count: testResult.sampleCount,
+                        ms: testResult.latencyMs,
+                      })
+                    : t("settings.subscriptions.testSuccess", {
+                        title: testResult.resolvedTitle ?? form.url,
+                        count: testResult.sampleCount,
+                        ms: testResult.latencyMs,
+                      })}
             </div>
           ) : null}
 
@@ -2270,7 +2728,9 @@ export function SubscriptionsSettingsSection({
                 testing ||
                 (form.kind === "email_imap"
                   ? !form.host.trim()
-                  : !form.url.trim())
+                  : form.kind === "local_maildir"
+                    ? !form.maildirPath.trim()
+                    : !form.url.trim())
               }
               onClick={() => void handleTestConnection()}
             >
@@ -2351,7 +2811,15 @@ export function SubscriptionsSettingsSection({
                           port: sub.emailConfig.port,
                           mailboxes: sub.emailConfig.mailboxes.join(", "),
                         })
-                      : (sub.config?.url ?? "")}
+                      : sub.kind === "local_maildir" && sub.localMaildirConfig
+                        ? t("settings.subscriptions.maildirCardEndpoint", {
+                            path: sub.localMaildirConfig.rootPath,
+                          })
+                        : sub.kind === "web_page" && sub.webPageConfig
+                          ? sub.webPageConfig.cssSelector
+                            ? `${sub.webPageConfig.url} · ${t("settings.subscriptions.webpageCardSelector", { selector: sub.webPageConfig.cssSelector })}`
+                            : sub.webPageConfig.url
+                          : (sub.config?.url ?? "")}
                   </p>
 
                   <div className="sub-item-meta">

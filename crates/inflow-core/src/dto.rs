@@ -2968,6 +2968,174 @@ impl From<inflow_subscriptions::EmailAttachmentPolicy> for SubscriptionEmailAtta
     }
 }
 
+/// How detected webpage changes are stored for `web_page` subscriptions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionWebPageChangeMode {
+    #[default]
+    UpdateInPlace,
+    SnapshotPerChange,
+}
+
+impl From<SubscriptionWebPageChangeMode> for inflow_subscriptions::WebPageChangeMode {
+    fn from(value: SubscriptionWebPageChangeMode) -> Self {
+        match value {
+            SubscriptionWebPageChangeMode::UpdateInPlace => Self::UpdateInPlace,
+            SubscriptionWebPageChangeMode::SnapshotPerChange => Self::SnapshotPerChange,
+        }
+    }
+}
+
+impl From<inflow_subscriptions::WebPageChangeMode> for SubscriptionWebPageChangeMode {
+    fn from(value: inflow_subscriptions::WebPageChangeMode) -> Self {
+        match value {
+            inflow_subscriptions::WebPageChangeMode::UpdateInPlace => Self::UpdateInPlace,
+            inflow_subscriptions::WebPageChangeMode::SnapshotPerChange => Self::SnapshotPerChange,
+        }
+    }
+}
+
+const fn default_webpage_min_change_chars_dto() -> u32 {
+    inflow_domain::limits::DEFAULT_WEBPAGE_MIN_CHANGE_CHARS
+}
+
+/// Normalized configuration stored without secrets for `web_page` change-monitoring subscriptions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubscriptionWebPageConfigDto {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub css_selector: Option<String>,
+    #[serde(default)]
+    pub exclude_selectors: Vec<String>,
+    #[serde(default)]
+    pub allow_private_network: bool,
+    #[serde(default)]
+    pub change_mode: SubscriptionWebPageChangeMode,
+    #[serde(default = "default_sub_true_dto")]
+    pub include_diff: bool,
+    #[serde(default = "default_webpage_min_change_chars_dto")]
+    pub min_change_chars: u32,
+    #[serde(default)]
+    pub filters: SubscriptionFilterRulesDto,
+}
+
+impl Default for SubscriptionWebPageConfigDto {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            css_selector: None,
+            exclude_selectors: Vec::new(),
+            allow_private_network: false,
+            change_mode: SubscriptionWebPageChangeMode::UpdateInPlace,
+            include_diff: true,
+            min_change_chars: default_webpage_min_change_chars_dto(),
+            filters: SubscriptionFilterRulesDto::default(),
+        }
+    }
+}
+
+impl From<inflow_subscriptions::WebPageSubscriptionConfig> for SubscriptionWebPageConfigDto {
+    fn from(value: inflow_subscriptions::WebPageSubscriptionConfig) -> Self {
+        Self {
+            url: value.url,
+            css_selector: value.css_selector,
+            exclude_selectors: value.exclude_selectors,
+            allow_private_network: value.allow_private_network,
+            change_mode: value.change_mode.into(),
+            include_diff: value.include_diff,
+            min_change_chars: value.min_change_chars,
+            filters: value.filters.into(),
+        }
+    }
+}
+
+impl From<SubscriptionWebPageConfigDto> for inflow_subscriptions::WebPageSubscriptionConfig {
+    fn from(value: SubscriptionWebPageConfigDto) -> Self {
+        Self {
+            url: value.url,
+            css_selector: value.css_selector,
+            exclude_selectors: value.exclude_selectors,
+            allow_private_network: value.allow_private_network,
+            change_mode: value.change_mode.into(),
+            include_diff: value.include_diff,
+            min_change_chars: value.min_change_chars,
+            filters: value.filters.into(),
+        }
+    }
+}
+
+const fn default_maildir_lookback_days_dto() -> u32 {
+    inflow_domain::limits::DEFAULT_MAILDIR_LOOKBACK_DAYS
+}
+
+/// Normalized configuration stored for strictly read-only `local_maildir` subscriptions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubscriptionLocalMaildirConfigDto {
+    pub root_path: String,
+    #[serde(default = "default_sub_true_dto")]
+    pub include_subfolders: bool,
+    #[serde(default = "default_maildir_lookback_days_dto")]
+    pub lookback_days: u32,
+    #[serde(default = "default_email_initial_items_dto")]
+    pub initial_max_items: u32,
+    #[serde(default)]
+    pub filters: SubscriptionFilterRulesDto,
+    #[serde(default = "default_sub_true_dto")]
+    pub skip_auto_submitted: bool,
+    #[serde(default)]
+    pub attachment_policy: SubscriptionEmailAttachmentPolicy,
+    #[serde(default)]
+    pub save_inline_images: bool,
+}
+
+impl Default for SubscriptionLocalMaildirConfigDto {
+    fn default() -> Self {
+        Self {
+            root_path: String::new(),
+            include_subfolders: true,
+            lookback_days: default_maildir_lookback_days_dto(),
+            initial_max_items: default_email_initial_items_dto(),
+            filters: SubscriptionFilterRulesDto::default(),
+            skip_auto_submitted: true,
+            attachment_policy: SubscriptionEmailAttachmentPolicy::Ignore,
+            save_inline_images: false,
+        }
+    }
+}
+
+impl From<inflow_subscriptions::LocalMaildirConfig> for SubscriptionLocalMaildirConfigDto {
+    fn from(value: inflow_subscriptions::LocalMaildirConfig) -> Self {
+        Self {
+            root_path: value.root_path,
+            include_subfolders: value.include_subfolders,
+            lookback_days: value.lookback_days,
+            initial_max_items: value.initial_max_items,
+            filters: value.filters.into(),
+            skip_auto_submitted: value.skip_auto_submitted,
+            attachment_policy: value.attachment_policy.into(),
+            save_inline_images: value.save_inline_images,
+        }
+    }
+}
+
+impl From<SubscriptionLocalMaildirConfigDto> for inflow_subscriptions::LocalMaildirConfig {
+    fn from(value: SubscriptionLocalMaildirConfigDto) -> Self {
+        Self {
+            root_path: value.root_path,
+            include_subfolders: value.include_subfolders,
+            lookback_days: value.lookback_days,
+            initial_max_items: value.initial_max_items,
+            filters: value.filters.into(),
+            skip_auto_submitted: value.skip_auto_submitted,
+            attachment_policy: value.attachment_policy.into(),
+            save_inline_images: value.save_inline_images,
+        }
+    }
+}
+
 const fn default_imap_port_dto() -> u16 {
     inflow_subscriptions::email::config::DEFAULT_IMAP_PORT
 }
@@ -3185,6 +3353,12 @@ pub struct TestSubscriptionInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub email_config: Option<SubscriptionEmailConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_page_config: Option<SubscriptionWebPageConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local_maildir_config: Option<SubscriptionLocalMaildirConfigDto>,
     #[serde(default)]
     #[ts(optional)]
     pub credential: Option<SubscriptionCredentialInput>,
@@ -3196,6 +3370,8 @@ impl std::fmt::Debug for TestSubscriptionInput {
             .field("kind", &self.kind)
             .field("config", &self.config)
             .field("email_config", &self.email_config)
+            .field("web_page_config", &self.web_page_config)
+            .field("local_maildir_config", &self.local_maildir_config)
             .field(
                 "credential",
                 &self.credential.as_ref().map(|_| "[redacted]"),
@@ -3230,6 +3406,12 @@ pub struct CreateSubscriptionInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub email_config: Option<SubscriptionEmailConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_page_config: Option<SubscriptionWebPageConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local_maildir_config: Option<SubscriptionLocalMaildirConfigDto>,
     #[serde(default)]
     #[ts(optional)]
     pub credential: Option<SubscriptionCredentialInput>,
@@ -3268,6 +3450,8 @@ impl std::fmt::Debug for CreateSubscriptionInput {
             .field("name", &self.name)
             .field("config", &self.config)
             .field("email_config", &self.email_config)
+            .field("web_page_config", &self.web_page_config)
+            .field("local_maildir_config", &self.local_maildir_config)
             .field(
                 "credential",
                 &self.credential.as_ref().map(|_| "[redacted]"),
@@ -3296,6 +3480,12 @@ pub struct UpdateSubscriptionInput {
     #[serde(default)]
     #[ts(optional)]
     pub email_config: Option<SubscriptionEmailConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_page_config: Option<SubscriptionWebPageConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local_maildir_config: Option<SubscriptionLocalMaildirConfigDto>,
     #[serde(default)]
     #[ts(optional)]
     pub credential: Option<SubscriptionCredentialInput>,
@@ -3403,6 +3593,12 @@ pub struct SubscriptionDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub email_config: Option<SubscriptionEmailConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_page_config: Option<SubscriptionWebPageConfigDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local_maildir_config: Option<SubscriptionLocalMaildirConfigDto>,
     pub credential_configured: bool,
     pub poll_interval_sec: u32,
     pub security_level: SecurityLevel,

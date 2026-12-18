@@ -106,8 +106,13 @@ impl SubscriptionSettings {
     #[must_use]
     pub fn default_poll_interval_for(&self, kind: SubscriptionKind) -> u32 {
         match kind {
-            SubscriptionKind::EmailImap => limits::DEFAULT_EMAIL_POLL_SEC,
-            _ => self.default_poll_interval_sec,
+            SubscriptionKind::EmailImap | SubscriptionKind::LocalMaildir => {
+                limits::DEFAULT_EMAIL_POLL_SEC
+            }
+            SubscriptionKind::WebPage => limits::DEFAULT_WEBPAGE_POLL_SEC,
+            SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {
+                self.default_poll_interval_sec
+            }
         }
     }
 

@@ -17,8 +17,9 @@ use inflow_storage::subscriptions as sub_store;
 use inflow_subscriptions::{
     compute_next_digest_run_at, discover_feeds as discover_feeds_with, normalize_canonical_url,
     parse_opml, render_opml, EmailImapConfig, EmailImapConnector, FeedConnector, FeedContentMode,
-    FeedSubscriptionConfig, FetchNetworkPolicy, OpmlExportEntry, SubscriptionConnector,
-    SubscriptionCredential,
+    FeedSubscriptionConfig, FetchNetworkPolicy, LocalMaildirConfig, LocalMaildirConnector,
+    OpmlExportEntry, SubscriptionConnector, SubscriptionCredential, WebPageConnector,
+    WebPageSubscriptionConfig,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -31,10 +32,10 @@ use crate::dto::{
     ImportOpmlInput, ImportOpmlResult, ListSubscriptionDigestRunsInput, ListSubscriptionRunsInput,
     RunSubscriptionDigestInput, SubscriptionCredentialInput, SubscriptionDigestDto,
     SubscriptionDigestRunDto, SubscriptionDigestRunResult, SubscriptionDto,
-    SubscriptionEmailConfigDto, SubscriptionFeedConfigDto, SubscriptionRunDto,
-    SubscriptionRuntimeStatus, SubscriptionSettings, SubscriptionSyncResult,
-    SyncAllSubscriptionsResult, TestSubscriptionInput, TestSubscriptionResult,
-    UpdateSubscriptionDigestInput, UpdateSubscriptionInput,
+    SubscriptionEmailConfigDto, SubscriptionFeedConfigDto, SubscriptionLocalMaildirConfigDto,
+    SubscriptionRunDto, SubscriptionRuntimeStatus, SubscriptionSettings, SubscriptionSyncResult,
+    SubscriptionWebPageConfigDto, SyncAllSubscriptionsResult, TestSubscriptionInput,
+    TestSubscriptionResult, UpdateSubscriptionDigestInput, UpdateSubscriptionInput,
 };
 
 use super::digest::run_subscription_digest_once;
@@ -163,8 +164,13 @@ impl IwCore {
         input: TestSubscriptionInput,
     ) -> Result<TestSubscriptionResult> {
         ensure_supported_kind(input.kind)?;
-        let (_, cfg_val) =
-            validate_and_serialize_config(input.kind, input.config, input.email_config)?;
+        let (_, cfg_val) = validate_and_serialize_config(
+            input.kind,
+            input.config,
+            input.email_config,
+            input.web_page_config,
+            input.local_maildir_config,
+        )?;
         let cred = convert_credential(input.kind, input.credential)?;
         if input.kind == SubscriptionKind::EmailImap && cred.is_none() {
             return Err(IwError::validation(
@@ -184,9 +190,12 @@ impl IwCore {
                 connector.test_connection(&cfg_val, cred.as_ref())?
             }
             SubscriptionKind::WebPage => {
-                return Err(IwError::unsupported_operation(
-                    "subscription kind 'web_page' is scheduled for a later phase",
-                ));
+                let connector = WebPageConnector::new(Arc::clone(self.subscription_transport()));
+                connector.test_connection(&cfg_val, cred.as_ref())?
+            }
+            SubscriptionKind::LocalMaildir => {
+                let connector = LocalMaildirConnector::new();
+                connector.test_connection(&cfg_val, cred.as_ref())?
             }
         };
         let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
@@ -205,8 +214,13 @@ impl IwCore {
     pub fn create_subscription(&self, input: CreateSubscriptionInput) -> Result<SubscriptionDto> {
         ensure_supported_kind(input.kind)?;
         let name = normalize_subscription_name(&input.name)?;
-        let (config_json, _) =
-            validate_and_serialize_config(input.kind, input.config, input.email_config)?;
+        let (config_json, _) = validate_and_serialize_config(
+            input.kind,
+            input.config,
+            input.email_config,
+            input.web_page_config,
+            input.local_maildir_config,
+        )?;
 
         let cred = convert_credential(input.kind, input.credential)?;
         if input.kind == SubscriptionKind::EmailImap && cred.is_none() {
@@ -303,6 +317,20 @@ impl IwCore {
         } else {
             None
         };
+        let old_web_cfg = if rec.kind == SubscriptionKind::WebPage {
+            serde_json::from_str::<Value>(&rec.config_json)
+                .ok()
+                .and_then(|val| WebPageSubscriptionConfig::from_value(&val).ok())
+        } else {
+            None
+        };
+        let old_maildir_cfg = if rec.kind == SubscriptionKind::LocalMaildir {
+            serde_json::from_str::<Value>(&rec.config_json)
+                .ok()
+                .and_then(|val| LocalMaildirConfig::from_value(&val).ok())
+        } else {
+            None
+        };
         let old_imap_username = if rec.kind == SubscriptionKind::EmailImap {
             self.secrets()
                 .read_subscription_secret(&rec.id)?
@@ -322,12 +350,32 @@ impl IwCore {
             rec.name = normalize_subscription_name(name)?;
         }
         let mut new_email_cfg: Option<EmailImapConfig> = None;
-        if input.config.is_some() || input.email_config.is_some() {
-            let (config_json, config_val) =
-                validate_and_serialize_config(rec.kind, input.config, input.email_config)?;
+        let mut new_web_cfg: Option<WebPageSubscriptionConfig> = None;
+        let mut new_maildir_cfg: Option<LocalMaildirConfig> = None;
+        if input.config.is_some()
+            || input.email_config.is_some()
+            || input.web_page_config.is_some()
+            || input.local_maildir_config.is_some()
+        {
+            let (config_json, config_val) = validate_and_serialize_config(
+                rec.kind,
+                input.config,
+                input.email_config,
+                input.web_page_config,
+                input.local_maildir_config,
+            )?;
             rec.config_json = config_json;
-            if rec.kind == SubscriptionKind::EmailImap {
-                new_email_cfg = Some(EmailImapConfig::from_value(&config_val)?);
+            match rec.kind {
+                SubscriptionKind::EmailImap => {
+                    new_email_cfg = Some(EmailImapConfig::from_value(&config_val)?);
+                }
+                SubscriptionKind::WebPage => {
+                    new_web_cfg = Some(WebPageSubscriptionConfig::from_value(&config_val)?);
+                }
+                SubscriptionKind::LocalMaildir => {
+                    new_maildir_cfg = Some(LocalMaildirConfig::from_value(&config_val)?);
+                }
+                SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {}
             }
         }
         if let Some(poll) = input.poll_interval_sec {
@@ -390,13 +438,28 @@ impl IwCore {
         };
         let reset_email_sync_state =
             rec.kind == SubscriptionKind::EmailImap && (server_changed || account_changed);
-        if reset_email_sync_state {
+        let reset_web_sync_state = rec.kind == SubscriptionKind::WebPage
+            && old_web_cfg
+                .as_ref()
+                .zip(new_web_cfg.as_ref())
+                .is_some_and(|(old, new)| {
+                    old.url != new.url
+                        || old.css_selector != new.css_selector
+                        || old.exclude_selectors != new.exclude_selectors
+                });
+        let reset_maildir_sync_state = rec.kind == SubscriptionKind::LocalMaildir
+            && old_maildir_cfg
+                .as_ref()
+                .zip(new_maildir_cfg.as_ref())
+                .is_some_and(|(old, new)| old.root_path != new.root_path);
+        let reset_sync_state =
+            reset_email_sync_state || reset_web_sync_state || reset_maildir_sync_state;
+        if reset_sync_state {
             rec.cursor_json = "{}".to_owned();
             rec.last_synced_at = None;
         }
 
-        let reactivating =
-            input.enabled == Some(true) || new_cred.is_some() || reset_email_sync_state;
+        let reactivating = input.enabled == Some(true) || new_cred.is_some() || reset_sync_state;
         if let Some(enabled) = input.enabled {
             rec.enabled = enabled;
             if !enabled {
@@ -458,15 +521,18 @@ impl IwCore {
                 } else {
                     sub_store::SubscriptionItemDeletionPlan::default()
                 };
-                let child_attachment_ids =
-                    if input.delete_ingested_items && sub.kind == SubscriptionKind::EmailImap {
-                        sub_store::find_email_child_attachment_items(
-                            tx,
-                            &plan.deletable_exclusive_item_ids,
-                        )?
-                    } else {
-                        Vec::new()
-                    };
+                let child_attachment_ids = if input.delete_ingested_items
+                    && matches!(
+                        sub.kind,
+                        SubscriptionKind::EmailImap | SubscriptionKind::LocalMaildir
+                    ) {
+                    sub_store::find_email_child_attachment_items(
+                        tx,
+                        &plan.deletable_exclusive_item_ids,
+                    )?
+                } else {
+                    Vec::new()
+                };
 
                 sub_store::delete_subscription(tx, &sub.id)?;
                 let mut deleted_count = 0u32;
@@ -1106,13 +1172,11 @@ impl IwCore {
 
 fn ensure_supported_kind(kind: SubscriptionKind) -> Result<()> {
     match kind {
-        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed | SubscriptionKind::EmailImap => {
-            Ok(())
-        }
-        SubscriptionKind::WebPage => Err(IwError::unsupported_operation(format!(
-            "subscription kind '{}' is scheduled for a later phase",
-            kind.as_str()
-        ))),
+        SubscriptionKind::RssAtom
+        | SubscriptionKind::JsonFeed
+        | SubscriptionKind::EmailImap
+        | SubscriptionKind::WebPage
+        | SubscriptionKind::LocalMaildir => Ok(()),
     }
 }
 
@@ -1120,13 +1184,15 @@ fn validate_and_serialize_config(
     kind: SubscriptionKind,
     feed_cfg: Option<SubscriptionFeedConfigDto>,
     email_cfg: Option<SubscriptionEmailConfigDto>,
+    web_page_cfg: Option<SubscriptionWebPageConfigDto>,
+    local_maildir_cfg: Option<SubscriptionLocalMaildirConfigDto>,
 ) -> Result<(String, Value)> {
     match kind {
         SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {
-            if email_cfg.is_some() {
+            if email_cfg.is_some() || web_page_cfg.is_some() || local_maildir_cfg.is_some() {
                 return Err(IwError::validation(
-                    "emailConfig",
-                    "feed subscriptions must use `config` rather than `emailConfig`",
+                    "config",
+                    "feed subscriptions must use `config` rather than protocol-specific configs",
                 ));
             }
             let Some(dto) = feed_cfg else {
@@ -1144,10 +1210,10 @@ fn validate_and_serialize_config(
             Ok((json_str, val))
         }
         SubscriptionKind::EmailImap => {
-            if feed_cfg.is_some() {
+            if feed_cfg.is_some() || web_page_cfg.is_some() || local_maildir_cfg.is_some() {
                 return Err(IwError::validation(
-                    "config",
-                    "email_imap subscriptions must use `emailConfig` rather than `config`",
+                    "emailConfig",
+                    "email_imap subscriptions must use `emailConfig`",
                 ));
             }
             let Some(dto) = email_cfg else {
@@ -1166,9 +1232,58 @@ fn validate_and_serialize_config(
             })?;
             Ok((json_str, val))
         }
-        SubscriptionKind::WebPage => Err(IwError::unsupported_operation(
-            "subscription kind 'web_page' is scheduled for a later phase",
-        )),
+        SubscriptionKind::WebPage => {
+            if feed_cfg.is_some() || email_cfg.is_some() || local_maildir_cfg.is_some() {
+                return Err(IwError::validation(
+                    "webPageConfig",
+                    "web_page subscriptions must use `webPageConfig`",
+                ));
+            }
+            let Some(dto) = web_page_cfg else {
+                return Err(IwError::validation(
+                    "webPageConfig",
+                    "web_page subscriptions require `webPageConfig`",
+                ));
+            };
+            let mut domain_cfg: WebPageSubscriptionConfig = dto.into();
+            domain_cfg.validate()?;
+            let val = serde_json::to_value(&domain_cfg).map_err(|e| {
+                IwError::validation("webPageConfig", format!("invalid web_page config: {e}"))
+            })?;
+            let json_str = serde_json::to_string(&domain_cfg).map_err(|e| {
+                IwError::validation("webPageConfig", format!("invalid web_page config: {e}"))
+            })?;
+            Ok((json_str, val))
+        }
+        SubscriptionKind::LocalMaildir => {
+            if feed_cfg.is_some() || email_cfg.is_some() || web_page_cfg.is_some() {
+                return Err(IwError::validation(
+                    "localMaildirConfig",
+                    "local_maildir subscriptions must use `localMaildirConfig`",
+                ));
+            }
+            let Some(dto) = local_maildir_cfg else {
+                return Err(IwError::validation(
+                    "localMaildirConfig",
+                    "local_maildir subscriptions require `localMaildirConfig`",
+                ));
+            };
+            let mut domain_cfg: LocalMaildirConfig = dto.into();
+            domain_cfg.validate()?;
+            let val = serde_json::to_value(&domain_cfg).map_err(|e| {
+                IwError::validation(
+                    "localMaildirConfig",
+                    format!("invalid local_maildir config: {e}"),
+                )
+            })?;
+            let json_str = serde_json::to_string(&domain_cfg).map_err(|e| {
+                IwError::validation(
+                    "localMaildirConfig",
+                    format!("invalid local_maildir config: {e}"),
+                )
+            })?;
+            Ok((json_str, val))
+        }
     }
 }
 
@@ -1281,14 +1396,37 @@ fn record_to_dto(
 ) -> Result<SubscriptionDto> {
     let val: Value = serde_json::from_str(&rec.config_json)
         .map_err(|e| IwError::validation("config", format!("corrupt subscription config: {e}")))?;
-    let (config, email_config) = match rec.kind {
+    let (config, email_config, web_page_config, local_maildir_config) = match rec.kind {
         SubscriptionKind::EmailImap => {
             let cfg = EmailImapConfig::from_value(&val)?;
-            (None, Some(SubscriptionEmailConfigDto::from(cfg)))
+            (
+                None,
+                Some(SubscriptionEmailConfigDto::from(cfg)),
+                None,
+                None,
+            )
         }
-        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed | SubscriptionKind::WebPage => {
+        SubscriptionKind::WebPage => {
+            let cfg = WebPageSubscriptionConfig::from_value(&val)?;
+            (
+                None,
+                None,
+                Some(SubscriptionWebPageConfigDto::from(cfg)),
+                None,
+            )
+        }
+        SubscriptionKind::LocalMaildir => {
+            let cfg = LocalMaildirConfig::from_value(&val)?;
+            (
+                None,
+                None,
+                None,
+                Some(SubscriptionLocalMaildirConfigDto::from(cfg)),
+            )
+        }
+        SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {
             let cfg = FeedSubscriptionConfig::from_value(&val)?;
-            (Some(SubscriptionFeedConfigDto::from(cfg)), None)
+            (Some(SubscriptionFeedConfigDto::from(cfg)), None, None, None)
         }
     };
     Ok(SubscriptionDto {
@@ -1299,6 +1437,8 @@ fn record_to_dto(
         status: rec.status,
         config,
         email_config,
+        web_page_config,
+        local_maildir_config,
         credential_configured,
         poll_interval_sec: rec.poll_interval_sec,
         security_level: rec.security_level,

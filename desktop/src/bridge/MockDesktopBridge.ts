@@ -4030,6 +4030,41 @@ export class MockDesktopBridge implements DesktopBridge {
         latencyMs: 18,
       };
     }
+    if (input.kind === "local_maildir") {
+      const rootPath = input.localMaildirConfig?.rootPath.trim() ?? "";
+      if (!rootPath) {
+        throw new DesktopBridgeError("请填写本地邮件目录路径。", "validation_error", {
+          field: "rootPath",
+        });
+      }
+      const baseName = rootPath.split(/[/\\]/).filter(Boolean).pop() ?? "Maildir";
+      return {
+        ok: true,
+        resolvedTitle: baseName,
+        resolvedKind: "local_maildir",
+        sampleCount: 4,
+        mailboxes: ["INBOX", "Newsletters"],
+        latencyMs: 9,
+      };
+    }
+    if (input.kind === "web_page") {
+      let parsed: URL;
+      try {
+        parsed = new URL((input.webPageConfig?.url ?? "").trim());
+      } catch {
+        throw new DesktopBridgeError("监控网页 URL 无效。", "invalid_url", {
+          field: "url",
+        });
+      }
+      return {
+        ok: true,
+        resolvedTitle: `${parsed.hostname} Watch`,
+        resolvedKind: "web_page",
+        sampleCount: 1,
+        mailboxes: [],
+        latencyMs: 22,
+      };
+    }
     let parsed: URL;
     try {
       parsed = new URL((input.config?.url ?? "").trim());
@@ -4085,6 +4120,18 @@ export class MockDesktopBridge implements DesktopBridge {
           field: "host",
         });
       }
+    } else if (input.kind === "web_page") {
+      if (!input.webPageConfig?.url.trim()) {
+        throw new DesktopBridgeError("监控网页 URL 无效。", "invalid_url", {
+          field: "url",
+        });
+      }
+    } else if (input.kind === "local_maildir") {
+      if (!input.localMaildirConfig?.rootPath.trim()) {
+        throw new DesktopBridgeError("请填写本地邮件目录路径。", "validation_error", {
+          field: "rootPath",
+        });
+      }
     } else if (!input.config?.url.trim()) {
       throw new DesktopBridgeError("订阅源地址无效。", "invalid_url", {
         field: "url",
@@ -4103,12 +4150,23 @@ export class MockDesktopBridge implements DesktopBridge {
             mailboxes: [...input.emailConfig.mailboxes],
           }
         : undefined,
+      webPageConfig: input.webPageConfig
+        ? {
+            ...input.webPageConfig,
+            excludeSelectors: [...input.webPageConfig.excludeSelectors],
+          }
+        : undefined,
+      localMaildirConfig: input.localMaildirConfig
+        ? { ...input.localMaildirConfig }
+        : undefined,
       credentialConfigured: hasCred,
       pollIntervalSec:
         input.pollIntervalSec ??
-        (input.kind === "email_imap"
+        (input.kind === "email_imap" || input.kind === "local_maildir"
           ? 600
-          : this.subscriptionSettings.defaultPollIntervalSec),
+          : input.kind === "web_page"
+            ? 3600
+            : this.subscriptionSettings.defaultPollIntervalSec),
       securityLevel,
       cloudPolicy,
       defaultCategory: input.defaultCategory,
@@ -4171,6 +4229,15 @@ export class MockDesktopBridge implements DesktopBridge {
             mailboxes: [...input.emailConfig.mailboxes],
           }
         : current.emailConfig,
+      webPageConfig: input.webPageConfig
+        ? {
+            ...input.webPageConfig,
+            excludeSelectors: [...input.webPageConfig.excludeSelectors],
+          }
+        : current.webPageConfig,
+      localMaildirConfig: input.localMaildirConfig
+        ? { ...input.localMaildirConfig }
+        : current.localMaildirConfig,
       credentialConfigured: this.subscriptionCredentials.has(current.id),
       pollIntervalSec: input.pollIntervalSec ?? current.pollIntervalSec,
       securityLevel: nextSec,
@@ -4225,8 +4292,10 @@ export class MockDesktopBridge implements DesktopBridge {
     const sub = this.subscriptions[idx];
     const now = new Date().toISOString();
     const itemId = this.nextId();
-    const isEmail = sub.kind === "email_imap";
-    const feedUrl = sub.config?.url ?? "https://example.invalid/feed";
+    const isEmail = sub.kind === "email_imap" || sub.kind === "local_maildir";
+    const isWebPage = sub.kind === "web_page";
+    const feedUrl =
+      sub.webPageConfig?.url ?? sub.config?.url ?? "https://example.invalid/feed";
     const itemLocator = isEmail
       ? `email:${sub.id}:INBOX:1:<${itemId}@mock.inflow.local>`
       : `${feedUrl.replace(/\/+$/, "")}#${itemId}`;
@@ -4239,6 +4308,14 @@ export class MockDesktopBridge implements DesktopBridge {
       dedupedCount = 1;
     } else {
       ingestedCount = 1;
+      const mailAttachmentPolicy =
+        sub.kind === "email_imap"
+          ? sub.emailConfig?.attachmentPolicy
+          : sub.localMaildirConfig?.attachmentPolicy;
+      const mailboxName =
+        sub.kind === "email_imap"
+          ? (sub.emailConfig?.mailboxes[0] ?? "INBOX")
+          : "INBOX";
       const newItem: LibraryItem = isEmail
         ? {
             id: itemId,
@@ -4261,7 +4338,7 @@ export class MockDesktopBridge implements DesktopBridge {
               to: ["reader@example.com"],
               cc: [],
               date: now,
-              mailbox: sub.emailConfig?.mailboxes[0] ?? "INBOX",
+              mailbox: mailboxName,
               messageId: `<${itemId}@mock.inflow.local>`,
               subscriptionName: sub.name,
               attachments: [
@@ -4270,7 +4347,7 @@ export class MockDesktopBridge implements DesktopBridge {
                   mimeType: "application/pdf",
                   sizeBytes: 128_000,
                   skippedReason:
-                    sub.emailConfig?.attachmentPolicy === "save_documents"
+                    mailAttachmentPolicy === "save_documents"
                       ? undefined
                       : "policy_ignore",
                 },
@@ -4285,8 +4362,10 @@ export class MockDesktopBridge implements DesktopBridge {
         : {
             id: itemId,
             primaryType: "webpage",
-            title: `${sub.name} — 新文章摘要`,
-            content: `来自 ${sub.name} (${feedUrl}) 的示例订阅文章摘要。`,
+            title: isWebPage ? `${sub.name} — 页面变更监测` : `${sub.name} — 新文章摘要`,
+            content: isWebPage
+              ? `### 变更摘要 (+2 / -1)\n\n来自 ${sub.name} (${feedUrl}) 的网页监控快照。`
+              : `来自 ${sub.name} (${feedUrl}) 的示例订阅文章摘要。`,
             summary: `来自 ${sub.name} 的自动收入摘要。`,
             securityLevel: sub.securityLevel,
             cloudPolicy: sub.cloudPolicy,
@@ -4296,7 +4375,7 @@ export class MockDesktopBridge implements DesktopBridge {
             source: {
               kind: "url",
               label: sub.name,
-              labelKind: "subscription_feed",
+              labelKind: isWebPage ? "subscription_webpage" : "subscription_feed",
               location: itemLocator,
             },
             hasSecret: false,

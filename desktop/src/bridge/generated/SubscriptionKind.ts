@@ -3,4 +3,4 @@
 /**
  * Protocol / connector kind for an external subscription source.
  */
-export type SubscriptionKind = "rss_atom" | "json_feed" | "email_imap" | "web_page";
+export type SubscriptionKind = "rss_atom" | "json_feed" | "email_imap" | "web_page" | "local_maildir";

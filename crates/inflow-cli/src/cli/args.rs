@@ -126,6 +126,8 @@ impl Command {
             Self::Subscription(SubscriptionCommand::Test(_)) => "subscription test",
             Self::Subscription(SubscriptionCommand::Add(_)) => "subscription add",
             Self::Subscription(SubscriptionCommand::AddEmail(_)) => "subscription add-email",
+            Self::Subscription(SubscriptionCommand::AddWebpage(_)) => "subscription add-webpage",
+            Self::Subscription(SubscriptionCommand::AddMaildir(_)) => "subscription add-maildir",
             Self::Subscription(SubscriptionCommand::Sync(_)) => "subscription sync",
             Self::Subscription(SubscriptionCommand::Enable(_)) => "subscription enable",
             Self::Subscription(SubscriptionCommand::Disable(_)) => "subscription disable",
@@ -670,6 +672,10 @@ pub(super) enum SubscriptionCommand {
     Add(Box<SubscriptionAddArgs>),
     /// Add a read-only IMAP email subscription (app password / auth code; no OAuth2)
     AddEmail(Box<SubscriptionAddEmailArgs>),
+    /// Add a webpage change-monitoring subscription (URL + optional CSS selectors)
+    AddWebpage(Box<SubscriptionAddWebpageArgs>),
+    /// Add a strictly read-only local Maildir / `.eml` directory subscription
+    AddMaildir(Box<SubscriptionAddMaildirArgs>),
     /// Trigger an immediate sync for one or all subscriptions
     Sync(SubscriptionSyncArgs),
     /// Enable / resume scheduled syncing for a subscription (alias: resume)
@@ -726,14 +732,17 @@ pub(super) struct SubscriptionDiscoverArgs {
 
 #[derive(Debug, Args)]
 pub(super) struct SubscriptionTestArgs {
-    /// Direct feed URL to test
+    /// Target URL or local Maildir directory path to probe
     pub(super) url: String,
-    /// Subscription connector kind: rss_atom or json_feed
+    /// Subscription connector kind: rss_atom, json_feed, web_page, or local_maildir
     #[arg(long, default_value = "rss_atom")]
     pub(super) kind: String,
-    /// Content extraction strategy: feed_content or full_article
+    /// Content extraction strategy for feeds: feed_content or full_article
     #[arg(long, default_value = "feed_content")]
     pub(super) content_mode: String,
+    /// Optional CSS selector when testing `--kind web_page`
+    #[arg(long)]
+    pub(super) selector: Option<String>,
     /// Allow private / LAN hosts (still blocks cloud metadata endpoints)
     #[arg(long)]
     pub(super) allow_private_network: bool,
@@ -860,6 +869,134 @@ pub(super) struct SubscriptionAddEmailArgs {
     #[arg(long)]
     pub(super) require_list_unsubscribe: bool,
     /// Poll interval in seconds (minimum 300; email default 600)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) poll_interval: Option<i64>,
+    /// Maximum new items ingested per sync (1-200)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) max_items: Option<i64>,
+    /// Item security level override (normal or private; private forces local_only)
+    #[arg(long)]
+    pub(super) security_level: Option<String>,
+    /// Item cloud policy override (cloud_allowed or local_only)
+    #[arg(long)]
+    pub(super) cloud_policy: Option<String>,
+    /// Automatic pipeline policy: follow_global, local_only or always
+    #[arg(long)]
+    pub(super) auto_pipeline: Option<String>,
+    /// Default category assigned to ingested items
+    #[arg(long)]
+    pub(super) category: Option<String>,
+    /// Default tag assigned to ingested items (repeatable)
+    #[arg(long = "tag", value_name = "TAG")]
+    pub(super) tags: Vec<String>,
+    /// Create in paused state without scheduling background syncs
+    #[arg(long)]
+    pub(super) disabled: bool,
+    /// Run one initial sync immediately after creation
+    #[arg(long)]
+    pub(super) sync_now: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionAddWebpageArgs {
+    /// Monitored HTTP(S) webpage URL
+    pub(super) url: String,
+    /// Display name (defaults to the URL host)
+    #[arg(long)]
+    pub(super) name: Option<String>,
+    /// Optional CSS selector narrowing the monitored region
+    #[arg(long)]
+    pub(super) selector: Option<String>,
+    /// CSS selector(s) to exclude from extracted content (repeatable)
+    #[arg(long = "exclude-selector", value_name = "SELECTOR")]
+    pub(super) exclude_selectors: Vec<String>,
+    /// Change storage mode: update_in_place or snapshot_per_change
+    #[arg(long, default_value = "update_in_place")]
+    pub(super) change_mode: String,
+    /// Omit the Markdown diff summary block when updates are detected
+    #[arg(long)]
+    pub(super) no_diff: bool,
+    /// Minimum changed non-whitespace characters before recording an update (0-10000, default 20)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) min_change_chars: Option<i64>,
+    /// Allow private / LAN hosts (still blocks cloud metadata endpoints)
+    #[arg(long)]
+    pub(super) allow_private_network: bool,
+    /// Include keyword filter (repeatable; item ingested only if any matches)
+    #[arg(long = "include-keyword", value_name = "KEYWORD")]
+    pub(super) include_keywords: Vec<String>,
+    /// Exclude keyword filter (repeatable; matching items skipped)
+    #[arg(long = "exclude-keyword", value_name = "KEYWORD")]
+    pub(super) exclude_keywords: Vec<String>,
+    /// Poll interval in seconds (minimum 300; webpage default 3600)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) poll_interval: Option<i64>,
+    /// Item security level override (normal or private; private forces local_only)
+    #[arg(long)]
+    pub(super) security_level: Option<String>,
+    /// Item cloud policy override (cloud_allowed or local_only)
+    #[arg(long)]
+    pub(super) cloud_policy: Option<String>,
+    /// Automatic pipeline policy: follow_global, local_only or always
+    #[arg(long)]
+    pub(super) auto_pipeline: Option<String>,
+    /// Default category assigned to ingested items
+    #[arg(long)]
+    pub(super) category: Option<String>,
+    /// Default tag assigned to ingested items (repeatable)
+    #[arg(long = "tag", value_name = "TAG")]
+    pub(super) tags: Vec<String>,
+    /// Create in paused state without scheduling background syncs
+    #[arg(long)]
+    pub(super) disabled: bool,
+    /// Run one initial sync immediately after creation
+    #[arg(long)]
+    pub(super) sync_now: bool,
+    #[command(flatten)]
+    pub(super) auth: SubscriptionAuthArgs,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionAddMaildirArgs {
+    /// Absolute path to a local Maildir or `.eml` folder (read-only)
+    pub(super) path: String,
+    /// Display name (defaults to directory name)
+    #[arg(long)]
+    pub(super) name: Option<String>,
+    /// Only scan the top-level directory / root Maildir without nested folders
+    #[arg(long)]
+    pub(super) no_subfolders: bool,
+    /// Initial lookback window in days (0-3650, default 30; 0 = unlimited)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) lookback_days: Option<i64>,
+    /// Initial max messages ingested on first sync (1-200, default 30)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) initial_max_items: Option<i64>,
+    /// Safe attachment handling policy: ignore or save_documents
+    #[arg(long, default_value = "ignore")]
+    pub(super) attachment_policy: String,
+    /// Also save inline image parts when attachment-policy=save_documents
+    #[arg(long)]
+    pub(super) save_inline_images: bool,
+    /// Do not skip Auto-Submitted / auto-reply messages
+    #[arg(long)]
+    pub(super) no_skip_auto_submitted: bool,
+    /// Allowed sender filter (repeatable; email or @domain)
+    #[arg(long = "allow-sender", value_name = "SENDER")]
+    pub(super) allowed_senders: Vec<String>,
+    /// Blocked sender filter (repeatable; email or @domain)
+    #[arg(long = "block-sender", value_name = "SENDER")]
+    pub(super) blocked_senders: Vec<String>,
+    /// Include keyword filter (repeatable; item ingested only if any matches)
+    #[arg(long = "include-keyword", value_name = "KEYWORD")]
+    pub(super) include_keywords: Vec<String>,
+    /// Exclude keyword filter (repeatable; matching items skipped)
+    #[arg(long = "exclude-keyword", value_name = "KEYWORD")]
+    pub(super) exclude_keywords: Vec<String>,
+    /// Only ingest emails with a List-Unsubscribe header
+    #[arg(long)]
+    pub(super) require_list_unsubscribe: bool,
+    /// Poll interval in seconds (minimum 300; maildir default 600)
     #[arg(long, allow_negative_numbers = true)]
     pub(super) poll_interval: Option<i64>,
     /// Maximum new items ingested per sync (1-200)

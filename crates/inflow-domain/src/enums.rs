@@ -204,6 +204,7 @@ info_enum! {
         JsonFeed => "json_feed",
         EmailImap => "email_imap",
         WebPage => "web_page",
+        LocalMaildir => "local_maildir",
     }
 }
 
@@ -773,6 +774,14 @@ mod tests {
 
     #[test]
     fn subscription_digest_enum_values() {
+        assert_values!(
+            SubscriptionKind,
+            "rss_atom",
+            "json_feed",
+            "email_imap",
+            "web_page",
+            "local_maildir"
+        );
         assert_values!(
             SubscriptionDigestScopeKind,
             "all",

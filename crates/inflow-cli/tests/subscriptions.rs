@@ -986,3 +986,161 @@ fn digest_cli_add_list_run_runs_toggle_and_remove_workflow() {
     assert_eq!(zh_help.code, ExitCode::Ok as i32);
     assert!(zh_help.stdout.contains("新增定期订阅简报计划"));
 }
+
+#[test]
+fn cli_subscription_webpage_and_local_maildir_lifecycle() {
+    let dir = TempDataDir::new();
+    let maildir_root = TempDataDir::new();
+    std::fs::create_dir_all(maildir_root.path().join("new")).expect("new");
+    std::fs::write(maildir_root.path().join("邮件"), b"non-eml unicode file")
+        .expect("write unicode file");
+    let eml_path = maildir_root.path().join("new").join("cli-1.eml");
+    std::fs::write(
+        &eml_path,
+        b"From: sender@example.com\r\nTo: me@example.com\r\nSubject: CLI Maildir Briefing\r\nDate: Mon, 15 Jan 2026 09:00:00 +0000\r\nMessage-ID: <cli-mail-1@example.com>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello from CLI local Maildir test.\r\n",
+    )
+    .expect("write eml");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind webpage server");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("addr").port();
+    let web_url = format!("http://127.0.0.1:{port}/status");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(&stream);
+                    loop {
+                        let mut line = String::new();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) if line.trim().is_empty() => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    let body = b"<html><head><title>CLI Status Page</title></head><body><main id=\"box\"><p>Everything works in CLI webpage monitor.</p></main></body></html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // 1. Test + add webpage subscription
+    let web_test = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "test",
+            &web_url,
+            "--kind",
+            "web_page",
+            "--selector",
+            "#box",
+            "--allow-private-network",
+        ],
+    );
+    assert_eq!(
+        web_test.code,
+        ExitCode::Ok as i32,
+        "stderr={}",
+        web_test.stderr
+    );
+    assert_eq!(web_test.json()["data"]["resolvedKind"], "web_page");
+    assert_eq!(web_test.json()["data"]["resolvedTitle"], "CLI Status Page");
+
+    let web_add = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "add-webpage",
+            &web_url,
+            "--name",
+            "CLI Web Monitor",
+            "--selector",
+            "#box",
+            "--change-mode",
+            "update_in_place",
+            "--allow-private-network",
+            "--sync-now",
+        ],
+    );
+    assert_eq!(
+        web_add.code,
+        ExitCode::Ok as i32,
+        "stderr={}",
+        web_add.stderr
+    );
+    assert_eq!(web_add.json()["data"]["kind"], "web_page");
+    assert_eq!(web_add.json()["data"]["ingestedCount"], 1);
+
+    // 2. Test + add local Maildir subscription
+    let mail_path_str = maildir_root.path().to_string_lossy().into_owned();
+    let mail_test = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "test",
+            &mail_path_str,
+            "--kind",
+            "local_maildir",
+        ],
+    );
+    assert_eq!(
+        mail_test.code,
+        ExitCode::Ok as i32,
+        "stderr={}",
+        mail_test.stderr
+    );
+    assert_eq!(mail_test.json()["data"]["resolvedKind"], "local_maildir");
+    assert_eq!(mail_test.json()["data"]["sampleCount"], 1);
+
+    let mail_add = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "add-maildir",
+            &mail_path_str,
+            "--name",
+            "CLI Mail Archive",
+            "--lookback-days",
+            "0",
+            "--sync-now",
+        ],
+    );
+    assert_eq!(
+        mail_add.code,
+        ExitCode::Ok as i32,
+        "stderr={}",
+        mail_add.stderr
+    );
+    assert_eq!(mail_add.json()["data"]["kind"], "local_maildir");
+    assert_eq!(mail_add.json()["data"]["ingestedCount"], 1);
+    assert!(eml_path.exists());
+
+    // 3. Localized help mentions new subcommands
+    let zh_help = run_in_dir(&dir, &["--lang", "zh-CN", "subscription", "--help"]);
+    assert_eq!(zh_help.code, ExitCode::Ok as i32);
+    assert!(zh_help.stdout.contains("add-webpage"));
+    assert!(zh_help.stdout.contains("add-maildir"));
+    assert!(zh_help.stdout.contains("网页变更监控"));
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = handle.join();
+}

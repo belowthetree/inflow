@@ -34,8 +34,10 @@ use inflow_storage::subscriptions::{
 use inflow_subscriptions::{
     normalize_external_key, partition_pending_entries_with_updates, url_origin_key,
     EmailImapConfig, EmailImapConnector, FeedConnector, FeedSubscriptionConfig, FetchBatchOutcome,
-    FetchedEntry, ImapTransport, SeenEntryState, SubscriptionConnector, SubscriptionCredential,
-    SubscriptionHttpTransport, SyncCursor, SyncFetchOptions,
+    FetchedEntry, ImapTransport, LocalMaildirConfig, LocalMaildirConnector, SeenEntryState,
+    SubscriptionConnector, SubscriptionCredential, SubscriptionFilterRules,
+    SubscriptionHttpTransport, SyncCursor, SyncFetchOptions, WebPageChangeMode, WebPageConnector,
+    WebPageSubscriptionConfig,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -51,6 +53,10 @@ pub const SUBSCRIPTION_FEED_SOURCE_APP: &str = "subscription_feed";
 pub const SUBSCRIPTION_EMAIL_PARSER_ID: &str = "builtin.subscription_email";
 pub const SUBSCRIPTION_EMAIL_PARSER_VERSION: &str = "1";
 pub const SUBSCRIPTION_EMAIL_SOURCE_APP: &str = "subscription_email";
+
+pub const SUBSCRIPTION_WEBPAGE_PARSER_ID: &str = "builtin.subscription_webpage";
+pub const SUBSCRIPTION_WEBPAGE_PARSER_VERSION: &str = "1";
+pub const SUBSCRIPTION_WEBPAGE_SOURCE_APP: &str = "subscription_webpage";
 
 const BACKOFF_SCHEDULE_SEC: &[u64] = &[300, 900, 3600, 21_600, 86_400];
 const PARTIAL_FOLLOWUP_SEC: i64 = 60;
@@ -71,6 +77,8 @@ pub struct SyncExecutionResult {
 enum ParsedSyncConfig {
     Feed(FeedSubscriptionConfig),
     Email(EmailImapConfig),
+    WebPage(WebPageSubscriptionConfig),
+    LocalMaildir(LocalMaildirConfig),
 }
 
 struct PreparedAttachment {
@@ -159,10 +167,10 @@ pub fn sync_subscription_once(
             ParsedSyncConfig::Email(EmailImapConfig::from_value(&config_val)?)
         }
         SubscriptionKind::WebPage => {
-            return Err(IwError::unsupported_operation(format!(
-                "subscription kind '{}' is scheduled for a later phase",
-                sub.kind.as_str()
-            )));
+            ParsedSyncConfig::WebPage(WebPageSubscriptionConfig::from_value(&config_val)?)
+        }
+        SubscriptionKind::LocalMaildir => {
+            ParsedSyncConfig::LocalMaildir(LocalMaildirConfig::from_value(&config_val)?)
         }
     };
 
@@ -285,6 +293,37 @@ fn execute_locked_sync_body(
                 },
             )
         }
+        ParsedSyncConfig::WebPage(_) => {
+            let connector = WebPageConnector::new(Arc::clone(transport));
+            connector.fetch_incremental(
+                config_val,
+                &cursor,
+                credential,
+                &SyncFetchOptions {
+                    is_initial_sync: is_initial,
+                    batch_limit: 1,
+                    max_batch_bytes: None,
+                },
+            )
+        }
+        ParsedSyncConfig::LocalMaildir(maildir_cfg) => {
+            let connector = LocalMaildirConnector::new();
+            let batch_limit = if is_initial {
+                maildir_cfg.initial_max_items
+            } else {
+                sub.max_items_per_sync
+            };
+            connector.fetch_incremental(
+                config_val,
+                &cursor,
+                credential,
+                &SyncFetchOptions {
+                    is_initial_sync: is_initial,
+                    batch_limit,
+                    max_batch_bytes: None,
+                },
+            )
+        }
     };
 
     match outcome {
@@ -325,21 +364,34 @@ fn execute_locked_sync_body(
                 enqueued_jobs: 0,
             })
         }
-        Ok(FetchBatchOutcome::Gone) => finish_terminal_failure(
-            db,
-            sub,
-            run_id,
-            mono_start,
-            SubscriptionStatus::Gone,
-            ErrorCode::SubscriptionSyncError.as_str(),
-            "remote feed returned HTTP 410 Gone",
-            None,
-        ),
-        Ok(FetchBatchOutcome::AuthFailed { status }) => {
-            let msg = if sub.kind == SubscriptionKind::EmailImap {
-                "IMAP authentication rejected by mail server".to_owned()
+        Ok(FetchBatchOutcome::Gone) => {
+            let gone_msg = if sub.kind == SubscriptionKind::WebPage {
+                "monitored webpage returned HTTP 410 Gone"
             } else {
-                format!("feed authentication failed with HTTP {status}")
+                "remote feed returned HTTP 410 Gone"
+            };
+            finish_terminal_failure(
+                db,
+                sub,
+                run_id,
+                mono_start,
+                SubscriptionStatus::Gone,
+                ErrorCode::SubscriptionSyncError.as_str(),
+                gone_msg,
+                None,
+            )
+        }
+        Ok(FetchBatchOutcome::AuthFailed { status }) => {
+            let msg = match sub.kind {
+                SubscriptionKind::EmailImap | SubscriptionKind::LocalMaildir => {
+                    "IMAP authentication rejected by mail server".to_owned()
+                }
+                SubscriptionKind::WebPage => {
+                    format!("webpage authentication failed with HTTP {status}")
+                }
+                SubscriptionKind::RssAtom | SubscriptionKind::JsonFeed => {
+                    format!("feed authentication failed with HTTP {status}")
+                }
             };
             finish_terminal_failure(
                 db,
@@ -354,13 +406,18 @@ fn execute_locked_sync_body(
         }
         Ok(FetchBatchOutcome::RateLimited { retry_after_sec }) => {
             let wait_sec = retry_after_sec.unwrap_or(600).clamp(60, 86_400);
+            let label = if sub.kind == SubscriptionKind::WebPage {
+                "webpage"
+            } else {
+                "feed"
+            };
             finish_retryable_failure(
                 db,
                 sub,
                 run_id,
                 mono_start,
                 ErrorCode::SubscriptionSyncError.as_str(),
-                &format!("feed rate-limited sync (retry after {wait_sec}s)"),
+                &format!("{label} rate-limited sync (retry after {wait_sec}s)"),
                 Some(wait_sec),
             )
         }
@@ -391,7 +448,33 @@ fn execute_locked_sync_body(
                 objects,
                 chunker,
                 sub,
-                email_cfg,
+                email_cfg.skip_auto_submitted,
+                &email_cfg.filters,
+                run_id,
+                mono_start,
+                entries,
+                &candidate_cursor,
+                has_more,
+            ),
+            ParsedSyncConfig::WebPage(web_cfg) => process_webpage_entries_batch(
+                db,
+                chunker,
+                sub,
+                web_cfg,
+                config_val,
+                run_id,
+                mono_start,
+                entries,
+                &candidate_cursor,
+                permanent_redirect_url.as_deref(),
+            ),
+            ParsedSyncConfig::LocalMaildir(maildir_cfg) => process_email_entries_batch(
+                db,
+                objects,
+                chunker,
+                sub,
+                maildir_cfg.skip_auto_submitted,
+                &maildir_cfg.filters,
                 run_id,
                 mono_start,
                 entries,
@@ -683,12 +766,192 @@ fn process_feed_entries_batch(
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn process_webpage_entries_batch(
+    db: &Db,
+    chunker: &TextChunker,
+    sub: &SubscriptionRecord,
+    web_cfg: &WebPageSubscriptionConfig,
+    config_val: &Value,
+    run_id: &str,
+    mono_start: Instant,
+    entries: Vec<FetchedEntry>,
+    candidate_cursor: &SyncCursor,
+    permanent_redirect_url: Option<&str>,
+) -> Result<SyncExecutionResult> {
+    let fetched_count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    let keys: Vec<String> = entries
+        .iter()
+        .map(|entry| normalize_external_key(&entry.external_id))
+        .collect();
+    let existing_ledger = if keys.is_empty() {
+        HashMap::new()
+    } else {
+        db.snapshot(|conn| sub_store::subscription_items_by_keys(conn, &sub.id, &keys))?
+    };
+
+    let updated_config_json = permanent_redirect_url
+        .and_then(|new_url| rebuild_config_with_redirect(config_val, new_url));
+    let seen_now = Utc::now();
+
+    db.write(|tx| {
+        let generation = index::active_generation(tx)?;
+        if generation < 1 {
+            return Err(IwError::internal(
+                "no ready index generation is available for subscription ingestion",
+            ));
+        }
+
+        let mut ingested_count: u32 = 0;
+        let mut filtered_count: u32 = 0;
+        let mut enqueued_jobs: u32 = 0;
+
+        for entry in &entries {
+            let ext_key = normalize_external_key(&entry.external_id);
+            let passes_filters =
+                web_cfg
+                    .filters
+                    .matches_entry(&entry.title, &entry.body_markdown, None);
+
+            if !passes_filters {
+                filtered_count = filtered_count.saturating_add(1);
+                if let Some(prev) = existing_ledger.get(&ext_key) {
+                    let mut touched = prev.clone();
+                    touched.last_seen_at = seen_now;
+                    sub_store::upsert_subscription_item(tx, &touched)?;
+                } else {
+                    sub_store::upsert_subscription_item(
+                        tx,
+                        &SubscriptionItemRecord {
+                            id: Uuid::now_v7().hyphenated().to_string(),
+                            subscription_id: sub.id.clone(),
+                            external_key: ext_key,
+                            content_hash: entry.content_hash.clone(),
+                            item_id: None,
+                            ownership: SubscriptionItemOwnership::LinkedExisting,
+                            published_at: entry.published_at,
+                            first_seen_at: seen_now,
+                            last_seen_at: seen_now,
+                            status: SubscriptionItemStatus::Filtered,
+                        },
+                    )?;
+                }
+                continue;
+            }
+
+            if web_cfg.change_mode == WebPageChangeMode::UpdateInPlace {
+                if let Some(prev) = existing_ledger.get(&ext_key) {
+                    if prev.status == SubscriptionItemStatus::DeletedByUser {
+                        let mut touched = prev.clone();
+                        touched.last_seen_at = seen_now;
+                        sub_store::upsert_subscription_item(tx, &touched)?;
+                        continue;
+                    }
+                    if prev.ownership == SubscriptionItemOwnership::Created {
+                        if let Some(owned_item_id) = prev.item_id {
+                            if update_existing_entry_in_tx(
+                                tx,
+                                chunker,
+                                generation,
+                                sub,
+                                prev,
+                                owned_item_id,
+                                entry,
+                                seen_now,
+                                &mut enqueued_jobs,
+                            )? {
+                                ingested_count = ingested_count.saturating_add(1);
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Monitored webpages & `snapshot_per_change` items must remain independent of
+            // unrelated manual captures on the same URL, so create a distinct Item here.
+            let created_item_id = ingest_new_entry_in_tx(
+                tx,
+                chunker,
+                generation,
+                sub,
+                entry,
+                &[],
+                seen_now,
+                &mut enqueued_jobs,
+            )?;
+            ingested_count = ingested_count.saturating_add(1);
+            sub_store::upsert_subscription_item(
+                tx,
+                &SubscriptionItemRecord {
+                    id: Uuid::now_v7().hyphenated().to_string(),
+                    subscription_id: sub.id.clone(),
+                    external_key: ext_key,
+                    content_hash: entry.content_hash.clone(),
+                    item_id: Some(created_item_id),
+                    ownership: SubscriptionItemOwnership::Created,
+                    published_at: entry.published_at,
+                    first_seen_at: seen_now,
+                    last_seen_at: seen_now,
+                    status: SubscriptionItemStatus::Ingested,
+                },
+            )?;
+        }
+
+        let finished_at = Utc::now();
+        let duration_ms = elapsed_ms(mono_start);
+        let next_sync_at =
+            Some(finished_at + ChronoDuration::seconds(i64::from(sub.poll_interval_sec)));
+        let patch = SubscriptionSyncStatePatch {
+            id: sub.id.clone(),
+            status: SubscriptionStatus::Active,
+            config_json: updated_config_json.clone(),
+            cursor_json: candidate_cursor.to_json_string(),
+            last_synced_at: Some(finished_at),
+            next_sync_at,
+            consecutive_failures: 0,
+            backoff_until: None,
+            last_error_code: None,
+            last_error_message: None,
+            updated_at: finished_at,
+        };
+        let finish = FinishSubscriptionRun {
+            id: run_id.to_owned(),
+            status: SubscriptionRunStatus::Succeeded,
+            fetched_count,
+            ingested_count,
+            deduped_count: 0,
+            filtered_count,
+            error_code: None,
+            error_message: None,
+            finished_at,
+            duration_ms,
+        };
+
+        sub_store::update_subscription_sync_state(tx, &patch)?;
+        sub_store::finish_subscription_run(tx, &finish)?;
+        sub_store::prune_subscription_runs(tx, &sub.id, limits::MAX_SUBSCRIPTION_RUN_HISTORY)?;
+
+        let updated_sub = sub_store::get_subscription(tx, &sub.id)?
+            .ok_or_else(|| IwError::subscription_not_found(&sub.id))?;
+        let updated_run = sub_store::get_subscription_run(tx, run_id)?
+            .ok_or_else(|| IwError::internal("finished subscription run missing"))?;
+
+        Ok(SyncExecutionResult {
+            subscription: updated_sub,
+            run: updated_run,
+            enqueued_jobs,
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn process_email_entries_batch(
     db: &Db,
     objects: &ObjectStore,
     chunker: &TextChunker,
     sub: &SubscriptionRecord,
-    email_cfg: &EmailImapConfig,
+    skip_auto_submitted: bool,
+    filters: &SubscriptionFilterRules,
     run_id: &str,
     mono_start: Instant,
     entries: Vec<FetchedEntry>,
@@ -713,7 +976,9 @@ fn process_email_entries_batch(
         if existing_ledger.contains_key(&ext_key) || !seen_in_batch.insert(ext_key.clone()) {
             continue;
         }
-        if !email_entry_passes_filters(email_cfg, entry) || entry.attachments.is_empty() {
+        if !email_entry_passes_filters(skip_auto_submitted, filters, entry)
+            || entry.attachments.is_empty()
+        {
             continue;
         }
         let email_uri = format!("email:{ext_key}");
@@ -774,7 +1039,7 @@ fn process_email_entries_batch(
                 sub_store::upsert_subscription_item(tx, &touched)?;
                 continue;
             }
-            if !email_entry_passes_filters(email_cfg, entry) {
+            if !email_entry_passes_filters(skip_auto_submitted, filters, entry) {
                 filtered_count = filtered_count.saturating_add(1);
                 sub_store::upsert_subscription_item(
                     tx,
@@ -913,20 +1178,24 @@ fn process_email_entries_batch(
     })
 }
 
-fn email_entry_passes_filters(email_cfg: &EmailImapConfig, entry: &FetchedEntry) -> bool {
+fn email_entry_passes_filters(
+    skip_auto_submitted: bool,
+    filters: &SubscriptionFilterRules,
+    entry: &FetchedEntry,
+) -> bool {
     let email_meta = entry.metadata.get("email");
     let is_auto_submitted = email_meta
         .and_then(|v| v.get("isAutoSubmitted"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if email_cfg.skip_auto_submitted && is_auto_submitted {
+    if skip_auto_submitted && is_auto_submitted {
         return false;
     }
     let has_list_unsubscribe = email_meta
         .and_then(|v| v.get("hasListUnsubscribe"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    email_cfg.filters.matches_entry_with_meta(
+    filters.matches_entry_with_meta(
         &entry.title,
         &entry.body_markdown,
         entry.author.as_deref(),
@@ -953,7 +1222,10 @@ fn ingest_new_entry_in_tx(
             .unwrap_or_else(|| "Untitled subscription item".to_owned())
     });
 
-    let is_email = sub.kind == SubscriptionKind::EmailImap || entry.item_type == ItemType::Email;
+    let is_email = matches!(
+        sub.kind,
+        SubscriptionKind::EmailImap | SubscriptionKind::LocalMaildir
+    ) || entry.item_type == ItemType::Email;
     let primary_type = if is_email {
         ItemType::Email
     } else if entry.canonical_url.is_some() {
@@ -969,6 +1241,23 @@ fn ingest_new_entry_in_tx(
             SUBSCRIPTION_EMAIL_SOURCE_APP,
             SUBSCRIPTION_EMAIL_PARSER_ID,
             SUBSCRIPTION_EMAIL_PARSER_VERSION,
+        )
+    } else if sub.kind == SubscriptionKind::WebPage {
+        let uri = entry
+            .canonical_url
+            .clone()
+            .unwrap_or_else(|| format!("subscription:{}:{item_id}", sub.id));
+        let kind = if entry.canonical_url.is_some() {
+            SourceKind::Url
+        } else {
+            SourceKind::Text
+        };
+        (
+            kind,
+            uri,
+            SUBSCRIPTION_WEBPAGE_SOURCE_APP,
+            SUBSCRIPTION_WEBPAGE_PARSER_ID,
+            SUBSCRIPTION_WEBPAGE_PARSER_VERSION,
         )
     } else {
         let uri = entry
@@ -1288,13 +1577,24 @@ fn update_existing_entry_in_tx(
 
     let doc_text = entry.body_markdown.clone();
     let doc_hash = sha256_hex(doc_text.as_bytes());
+    let (parser_id, parser_version) = if sub.kind == SubscriptionKind::WebPage {
+        (
+            SUBSCRIPTION_WEBPAGE_PARSER_ID,
+            SUBSCRIPTION_WEBPAGE_PARSER_VERSION,
+        )
+    } else {
+        (
+            SUBSCRIPTION_FEED_PARSER_ID,
+            SUBSCRIPTION_FEED_PARSER_VERSION,
+        )
+    };
     let document = Document::from_parts(
         DocumentId::new_v7(),
         item_id,
         next_revision,
         &doc_text,
-        SUBSCRIPTION_FEED_PARSER_ID,
-        SUBSCRIPTION_FEED_PARSER_VERSION,
+        parser_id,
+        parser_version,
         &doc_hash,
         now,
         entry.canonical_url.as_deref(),

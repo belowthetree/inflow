@@ -141,6 +141,7 @@ describe("catalogText display and normalization", () => {
       "macos_service",
       "subscription_feed",
       "subscription_email",
+      "subscription_webpage",
       "subscription_digest",
     ];
     for (const labelKind of kinds) {
@@ -160,6 +161,12 @@ describe("catalogText display and normalization", () => {
         "en",
       ),
     ).toBe("Subscription Digest");
+    expect(
+      displaySourceLabel(
+        { label: "网页监控", labelKind: "subscription_webpage" },
+        "en",
+      ),
+    ).toBe("Web Watch");
     expect(
       displaySourceLabel(
         { label: "Morning Tech Brief", labelKind: "subscription_digest" },

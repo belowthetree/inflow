@@ -20,8 +20,10 @@ use inflow_core::dto::{
     SubscriptionDigestGenerationMode, SubscriptionDigestRunStatus, SubscriptionDigestScopeKind,
     SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto, SubscriptionFeedConfigDto,
     SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionImapSecurity,
-    SubscriptionKind, SubscriptionRunStatus, SubscriptionSettings, SubscriptionStatus,
-    TestSubscriptionInput, UpdateSubscriptionDigestInput, UpdateSubscriptionInput,
+    SubscriptionKind, SubscriptionLocalMaildirConfigDto, SubscriptionRunStatus,
+    SubscriptionSettings, SubscriptionStatus, SubscriptionWebPageChangeMode,
+    SubscriptionWebPageConfigDto, TestSubscriptionInput, UpdateSubscriptionDigestInput,
+    UpdateSubscriptionInput,
 };
 use inflow_core::webpage::ReqwestWebpageTransport;
 use inflow_core::{
@@ -246,6 +248,8 @@ fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
             name: "Bad Privacy".to_owned(),
             config: Some(default_feed_cfg(server.url("/rss.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: Some(SecurityLevel::Private),
@@ -266,6 +270,8 @@ fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
             name: "Engineering Digest".to_owned(),
             config: Some(default_feed_cfg(server.url("/rss.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -287,6 +293,8 @@ fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
             name: "Systems Atom".to_owned(),
             config: Some(default_feed_cfg(server.url("/atom.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: Some(SecurityLevel::Private),
@@ -308,6 +316,8 @@ fn rss_atom_and_json_feed_ingest_search_and_cloud_defaults() {
             name: "Compiler JSON".to_owned(),
             config: Some(default_feed_cfg(server.url("/feed.json"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -435,6 +445,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
             name: "ETag Sub".to_owned(),
             config: Some(default_feed_cfg(server_a.url("/etag"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -460,6 +472,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
             name: "Moved Sub".to_owned(),
             config: Some(default_feed_cfg(server_a.url("/perm-old"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -485,6 +499,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
             name: "RL Sub".to_owned(),
             config: Some(default_feed_cfg(server_a.url("/rate-limited"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -508,6 +524,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
             name: "Gone Sub".to_owned(),
             config: Some(default_feed_cfg(server_a.url("/gone"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -530,6 +548,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
             name: "Auth Sub".to_owned(),
             config: Some(default_feed_cfg(server_a.url("/auth-fail"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::HttpBearer {
                 header_name: None,
                 token: "super-secret-bearer".to_owned(),
@@ -556,6 +576,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
             name: "CrossOrigin Sub".to_owned(),
             config: Some(default_feed_cfg(server_a.url("/cross-redirect"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::HttpBearer {
                 header_name: None,
                 token: "origin-secret-token".to_owned(),
@@ -590,6 +612,8 @@ fn http_protocol_304_301_429_410_401_and_cross_origin_auth_stripping() {
                 name: format!("CrossPerm {path}"),
                 config: Some(default_feed_cfg(start_url.clone(), true)),
                 email_config: None,
+                web_page_config: None,
+                local_maildir_config: None,
                 credential: Some(SubscriptionCredentialInput::HttpBearer {
                     header_name: None,
                     token: "cross-perm-secret".to_owned(),
@@ -676,6 +700,8 @@ fn ssrf_public_only_vs_allow_private_no_metadata_and_redirect_blocking() {
             kind: SubscriptionKind::RssAtom,
             config: Some(default_feed_cfg(server.url("/rss.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
         })
         .expect("AllowPrivateNoMetadata permits loopback server");
@@ -695,6 +721,8 @@ fn ssrf_public_only_vs_allow_private_no_metadata_and_redirect_blocking() {
                 kind: SubscriptionKind::RssAtom,
                 config: Some(default_feed_cfg(blocked.to_owned(), true)),
                 email_config: None,
+                web_page_config: None,
+                local_maildir_config: None,
                 credential: None,
             })
             .expect_err("AllowPrivateNoMetadata must reject metadata target");
@@ -708,6 +736,8 @@ fn ssrf_public_only_vs_allow_private_no_metadata_and_redirect_blocking() {
             name: "IMDS Redirect".to_owned(),
             config: Some(default_feed_cfg(server.url("/redirect-to-imds"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -785,6 +815,8 @@ fn full_article_success_upgrades_to_r2_and_failure_retains_r1_summary() {
             name: "Full Mode Journal".to_owned(),
             config: Some(cfg),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -897,6 +929,8 @@ fn large_backlog_drains_oldest_first_without_advancing_etag_until_finished() {
             name: "Backlog Feed".to_owned(),
             config: Some(default_feed_cfg(server.url("/rss.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -982,6 +1016,8 @@ fn soft_delete_non_resurrection_cross_sub_dedup_and_ownership_deletion() {
             name: "Feed A".to_owned(),
             config: Some(default_feed_cfg(server.url("/feed-a.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1004,6 +1040,8 @@ fn soft_delete_non_resurrection_cross_sub_dedup_and_ownership_deletion() {
             name: "Feed B".to_owned(),
             config: Some(default_feed_cfg(server.url("/feed-b.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1230,6 +1268,8 @@ fn concurrent_sync_serializes_without_missing_run_or_duplicates() {
             name: "Concurrent Sub".to_owned(),
             config: Some(default_feed_cfg(server.url("/slow.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1299,6 +1339,8 @@ fn error_status_subscriptions_remain_eligible_for_sync_all_and_scheduled_retry()
             name: "Flaky Sub".to_owned(),
             config: Some(default_feed_cfg(server.url("/flaky.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: Some(300),
             security_level: None,
@@ -1430,6 +1472,8 @@ fn follow_item_updates_creates_revisions_only_when_enabled_and_preserves_shared_
             name: "Follow Sub".to_owned(),
             config: Some(cfg_follow),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1450,6 +1494,8 @@ fn follow_item_updates_creates_revisions_only_when_enabled_and_preserves_shared_
             name: "Static Sub".to_owned(),
             config: Some(default_feed_cfg(server.url("/updates.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -1569,6 +1615,8 @@ fn library_mutated_hook_fires_only_when_items_are_ingested_manually_or_in_backgr
             name: "Hook Sub".to_owned(),
             config: Some(default_feed_cfg(server.url("/hook.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: Some(300),
             security_level: None,
@@ -2042,6 +2090,8 @@ fn email_imap_probe_sync_multi_mailbox_backlog_uidvalidity_and_policies() {
             kind: SubscriptionKind::EmailImap,
             config: None,
             email_config: Some(email_cfg.clone()),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::ImapPassword {
                 username: "alice@example.com".to_owned(),
                 password: "wrong-password".to_owned(),
@@ -2059,6 +2109,8 @@ fn email_imap_probe_sync_multi_mailbox_backlog_uidvalidity_and_policies() {
             kind: SubscriptionKind::EmailImap,
             config: None,
             email_config: Some(email_cfg.clone()),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(good_cred.clone()),
         })
         .expect("good probe");
@@ -2074,6 +2126,8 @@ fn email_imap_probe_sync_multi_mailbox_backlog_uidvalidity_and_policies() {
             name: "Private Conflict".to_owned(),
             config: None,
             email_config: Some(email_cfg.clone()),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(good_cred.clone()),
             poll_interval_sec: None,
             security_level: Some(SecurityLevel::Private),
@@ -2094,6 +2148,8 @@ fn email_imap_probe_sync_multi_mailbox_backlog_uidvalidity_and_policies() {
             name: "Work Digest".to_owned(),
             config: None,
             email_config: Some(email_cfg),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(good_cred),
             poll_interval_sec: None,
             security_level: None,
@@ -2236,6 +2292,8 @@ fn email_imap_cross_sub_dedup_attachments_and_ssrf_blocking() {
                 allow_private_network: true,
                 ..Default::default()
             }),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::ImapPassword {
                 username: "u@example.com".to_owned(),
                 password: "pw".to_owned(),
@@ -2255,6 +2313,8 @@ fn email_imap_cross_sub_dedup_attachments_and_ssrf_blocking() {
                 allow_private_network: true,
                 ..Default::default()
             }),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::ImapPassword {
                 username: "u@example.com".to_owned(),
                 password: "pw".to_owned(),
@@ -2325,6 +2385,8 @@ fn email_imap_cross_sub_dedup_attachments_and_ssrf_blocking() {
                 attachment_policy: SubscriptionEmailAttachmentPolicy::Ignore,
                 ..Default::default()
             }),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::ImapPassword {
                 username: "a@example.com".to_owned(),
                 password: "pw-a".to_owned(),
@@ -2358,6 +2420,8 @@ fn email_imap_cross_sub_dedup_attachments_and_ssrf_blocking() {
                 save_inline_images: false,
                 ..Default::default()
             }),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::ImapPassword {
                 username: "b@example.com".to_owned(),
                 password: "pw-b".to_owned(),
@@ -2445,6 +2509,8 @@ fn email_default_poll_interval_is_600_and_changing_server_or_account_resets_curs
                 false,
             )),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -2538,6 +2604,8 @@ fn email_default_poll_interval_is_600_and_changing_server_or_account_resets_curs
                 allow_private_network: true,
                 ..Default::default()
             }),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::ImapPassword {
                 username: "alice@example.com".to_owned(),
                 password: "pw-1".to_owned(),
@@ -2914,6 +2982,8 @@ fn local_extractive_digest_ingests_feed_and_email_with_citations_and_embed_only_
             name: "Digest Feed".to_owned(),
             config: Some(default_feed_cfg(server.url("/feed.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -2938,6 +3008,8 @@ fn local_extractive_digest_ingests_feed_and_email_with_citations_and_embed_only_
                 allow_private_network: true,
                 ..Default::default()
             }),
+            web_page_config: None,
+            local_maildir_config: None,
             credential: Some(SubscriptionCredentialInput::ImapPassword {
                 username: "reader@example.com".to_owned(),
                 password: "pw".to_owned(),
@@ -3119,6 +3191,8 @@ fn remote_llm_digest_honors_language_filters_private_items_and_sanitizes_citatio
             name: "Cloud Feed".to_owned(),
             config: Some(default_feed_cfg(server.url("/cloud.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -3137,6 +3211,8 @@ fn remote_llm_digest_honors_language_filters_private_items_and_sanitizes_citatio
             name: "Private Feed".to_owned(),
             config: Some(default_feed_cfg(server.url("/private.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: Some(SecurityLevel::Private),
@@ -3258,6 +3334,8 @@ fn local_only_digest_never_calls_remote_llm_and_falls_back_to_extractive() {
             name: "Normal Feed".to_owned(),
             config: Some(default_feed_cfg(server.url("/feed.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -3357,6 +3435,8 @@ fn local_ollama_llm_can_summarize_private_items_and_inherits_private_local_only(
             name: "Private Local Feed".to_owned(),
             config: Some(default_feed_cfg(server.url("/feed.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: Some(SecurityLevel::Private),
@@ -3466,6 +3546,8 @@ fn digest_scope_dedup_skip_empty_and_explicit_lookback_override() {
             name: "Tech Feed A".to_owned(),
             config: Some(default_feed_cfg(server.url("/feed_a.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -3484,6 +3566,8 @@ fn digest_scope_dedup_skip_empty_and_explicit_lookback_override() {
             name: "Tech Feed B".to_owned(),
             config: Some(default_feed_cfg(server.url("/feed_b.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -3502,6 +3586,8 @@ fn digest_scope_dedup_skip_empty_and_explicit_lookback_override() {
             name: "Finance Feed".to_owned(),
             config: Some(default_feed_cfg(server.url("/finance.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -3623,6 +3709,8 @@ fn delete_subscription_digest_only_deletes_generated_items_never_sources() {
             name: "Source Keep".to_owned(),
             config: Some(default_feed_cfg(server.url("/keep.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -3745,6 +3833,8 @@ fn background_scheduler_fires_due_digest_and_emits_library_mutated_hook() {
             name: "Scheduled Digest Feed".to_owned(),
             config: Some(default_feed_cfg(server.url("/sched.xml"), true)),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: Some(1800),
             security_level: None,
@@ -4006,6 +4096,8 @@ fn digest_create_run_immediately_preserves_schedule_and_records_llm_failure_meta
                     follow_item_updates: false,
                 }),
                 email_config: None,
+                web_page_config: None,
+                local_maildir_config: None,
                 credential: None,
                 poll_interval_sec: None,
                 security_level: Some(sec),
@@ -4124,6 +4216,8 @@ fn digest_lock_ownership_lost_before_commit_aborts_without_duplicate_item() {
                 follow_item_updates: false,
             }),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -4260,6 +4354,8 @@ fn digest_unicode_category_and_tag_scope_matches_case_insensitively() {
                 follow_item_updates: false,
             }),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -4285,6 +4381,8 @@ fn digest_unicode_category_and_tag_scope_matches_case_insensitively() {
                 follow_item_updates: false,
             }),
             email_config: None,
+            web_page_config: None,
+            local_maildir_config: None,
             credential: None,
             poll_interval_sec: None,
             security_level: None,
@@ -4377,5 +4475,519 @@ fn digest_unicode_category_and_tag_scope_matches_case_insensitively() {
     assert_eq!(
         tag_item.digest_meta.unwrap().citations[0].title,
         "Été Article Headline"
+    );
+}
+
+// =========================================================================
+// Phase 4: WebPage Change Monitor & Local Maildir/.eml Tests
+// =========================================================================
+
+#[test]
+fn webpage_monitor_initial_unchanged_change_diff_and_in_place_revision() {
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_ref = Arc::clone(&phase);
+
+    let server = SubTestServer::start(move |req| {
+        if req.path == "/releases" {
+            let p = phase_ref.load(Ordering::SeqCst);
+            if p == 2 && req.headers.get("if-none-match").map(String::as_str) == Some("\"rel-v1\"")
+            {
+                return (304, Vec::new(), Vec::new());
+            }
+            if p == 1 || p == 2 {
+                return (
+                    200,
+                    vec![
+                        ("Content-Type", "text/html; charset=utf-8".to_owned()),
+                        ("ETag", "\"rel-v1\"".to_owned()),
+                    ],
+                    br#"<html><head><title>Engine Changelog</title></head><body>
+                        <nav><a href="/login">Sign in</a></nav>
+                        <main id="notes">
+                          <div class="promo">Ignore sidebar promo</div>
+                          <h2>v1.0.0 Release</h2>
+                          <p>Initial launch of the local workspace knowledge engine.</p>
+                        </main>
+                    </body></html>"#
+                        .to_vec(),
+                );
+            }
+            return (
+                200,
+                vec![
+                    ("Content-Type", "text/html; charset=utf-8".to_owned()),
+                    ("ETag", "\"rel-v2\"".to_owned()),
+                ],
+                br#"<html><head><title>Engine Changelog</title></head><body>
+                    <main id="notes">
+                      <div class="promo">Ignore sidebar promo</div>
+                      <h2>v1.1.0 Release</h2>
+                      <p>Initial launch of the local workspace knowledge engine.</p>
+                      <p>Added CSS-scoped webpage change monitoring with unified Markdown diffs.</p>
+                    </main>
+                </body></html>"#
+                    .to_vec(),
+            );
+        }
+        (404, Vec::new(), b"not found".to_vec())
+    });
+
+    let (_dir, core) = open_test_core();
+
+    let web_cfg = SubscriptionWebPageConfigDto {
+        url: server.url("/releases"),
+        css_selector: Some("#notes".to_owned()),
+        exclude_selectors: vec![".promo".to_owned()],
+        allow_private_network: true,
+        change_mode: SubscriptionWebPageChangeMode::UpdateInPlace,
+        include_diff: true,
+        min_change_chars: 10,
+        filters: SubscriptionFilterRulesDto::default(),
+    };
+
+    let probe = core
+        .test_subscription_connection(TestSubscriptionInput {
+            kind: SubscriptionKind::WebPage,
+            config: None,
+            email_config: None,
+            web_page_config: Some(web_cfg.clone()),
+            local_maildir_config: None,
+            credential: None,
+        })
+        .expect("probe webpage");
+    assert!(probe.ok);
+    assert_eq!(probe.resolved_kind, SubscriptionKind::WebPage);
+    assert_eq!(probe.resolved_title.as_deref(), Some("Engine Changelog"));
+
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::WebPage,
+            name: "Changelog Watch".to_owned(),
+            config: None,
+            email_config: None,
+            web_page_config: Some(web_cfg),
+            local_maildir_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: Some("Tech".to_owned()),
+            default_tags: vec!["changelog".to_owned()],
+            auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create webpage subscription");
+    assert_eq!(sub.poll_interval_sec, 3600);
+    assert!(sub.web_page_config.is_some());
+
+    // 1. Initial baseline sync -> Item created at revision 1
+    let s1 = core.sync_subscription_now(&sub.id).expect("initial sync");
+    assert_eq!(s1.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(s1.run.ingested_count, 1);
+
+    let hits = core
+        .search("local workspace knowledge engine", 10)
+        .expect("search v1");
+    assert_eq!(hits.len(), 1);
+    let item_id = hits[0].id.clone();
+    let d1 = core.get_item(&item_id).expect("get").expect("item");
+    assert_eq!(d1.primary_type, ItemType::Webpage);
+    assert_eq!(d1.revision, 1);
+    assert_eq!(d1.source.label, "Changelog Watch");
+    assert_eq!(
+        d1.source.label_kind.as_deref(),
+        Some("subscription_webpage")
+    );
+    assert!(d1.content.contains("v1.0.0 Release"));
+    assert!(!d1.content.contains("Ignore sidebar promo"));
+
+    // 2. Conditional 304 NotModified -> 0 new items, revision unchanged at 1
+    phase.store(2, Ordering::SeqCst);
+    let s2 = core.sync_subscription_now(&sub.id).expect("304 sync");
+    assert_eq!(s2.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(s2.run.ingested_count, 0);
+    let d2 = core.get_item(&item_id).expect("get").expect("item");
+    assert_eq!(d2.revision, 1);
+
+    // 3. Meaningful upstream update -> same Item advances cleanly to revision 2 with Markdown diff
+    phase.store(3, Ordering::SeqCst);
+    let s3 = core.sync_subscription_now(&sub.id).expect("update sync");
+    assert_eq!(s3.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(s3.run.ingested_count, 1);
+    let d3 = core.get_item(&item_id).expect("get").expect("item");
+    assert_eq!(d3.revision, 2);
+    assert!(d3.content.contains("### Change Summary"));
+    assert!(d3
+        .content
+        .contains("Added CSS-scoped webpage change monitoring"));
+    assert!(d3.content.contains("```diff"));
+}
+
+#[test]
+fn webpage_monitor_snapshot_per_change_and_selector_reset_on_update() {
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_ref = Arc::clone(&phase);
+
+    let server = SubTestServer::start(move |req| {
+        if req.path == "/board" {
+            let p = phase_ref.load(Ordering::SeqCst);
+            let body = if p == 1 {
+                r#"<html><head><title>Notice Board</title></head><body>
+                    <div id="a">Alpha Notice One: Scheduled upgrade on Friday morning.</div>
+                    <div id="b">Beta Section Initial Content Ready For Testing Now.</div>
+                </body></html>"#
+            } else {
+                r#"<html><head><title>Notice Board</title></head><body>
+                    <div id="a">Alpha Notice Two: Upgrade completed successfully with zero downtime!</div>
+                    <div id="b">Beta Section Initial Content Ready For Testing Now.</div>
+                </body></html>"#
+            };
+            return (
+                200,
+                vec![("Content-Type", "text/html; charset=utf-8".to_owned())],
+                body.as_bytes().to_vec(),
+            );
+        }
+        (404, Vec::new(), b"not found".to_vec())
+    });
+
+    let (_dir, core) = open_test_core();
+
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::WebPage,
+            name: "Board Snapshots".to_owned(),
+            config: None,
+            email_config: None,
+            web_page_config: Some(SubscriptionWebPageConfigDto {
+                url: server.url("/board"),
+                css_selector: Some("#a".to_owned()),
+                exclude_selectors: Vec::new(),
+                allow_private_network: true,
+                change_mode: SubscriptionWebPageChangeMode::SnapshotPerChange,
+                include_diff: true,
+                min_change_chars: 10,
+                filters: SubscriptionFilterRulesDto::default(),
+            }),
+            local_maildir_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create snapshot sub");
+
+    let s1 = core.sync_subscription_now(&sub.id).expect("sync 1");
+    assert_eq!(s1.run.ingested_count, 1);
+
+    phase.store(2, Ordering::SeqCst);
+    let s2 = core.sync_subscription_now(&sub.id).expect("sync 2");
+    assert_eq!(s2.run.ingested_count, 1);
+    assert_eq!(s2.subscription.ingested_count, 2);
+
+    // Updating `cssSelector` from `#a` to `#b` MUST reset cursor & last_synced_at so
+    // the new region establishes a clean fresh baseline.
+    let updated = core
+        .update_subscription(UpdateSubscriptionInput {
+            id: sub.id.clone(),
+            web_page_config: Some(SubscriptionWebPageConfigDto {
+                url: server.url("/board"),
+                css_selector: Some("#b".to_owned()),
+                exclude_selectors: Vec::new(),
+                allow_private_network: true,
+                change_mode: SubscriptionWebPageChangeMode::SnapshotPerChange,
+                include_diff: true,
+                min_change_chars: 10,
+                filters: SubscriptionFilterRulesDto::default(),
+            }),
+            ..Default::default()
+        })
+        .expect("update selector");
+    assert!(updated.last_synced_at.is_none());
+
+    let s3 = core.sync_subscription_now(&sub.id).expect("sync 3");
+    assert_eq!(s3.run.ingested_count, 1);
+    assert!(!core
+        .search("Beta Section Initial Content", 5)
+        .expect("search")
+        .is_empty());
+}
+
+#[test]
+fn webpage_monitor_private_policy_auth_and_cross_origin_redirect_safety() {
+    let auth_srv = SubTestServer::start(|req| {
+        if req.path == "/protected" {
+            let auth = req.headers.get("authorization").map(String::as_str);
+            if auth == Some("Bearer secret-web-tok") {
+                return (
+                    200,
+                    vec![("Content-Type", "text/html".to_owned())],
+                    b"<html><body><main><p>Protected team status dashboard is green.</p></main></body></html>".to_vec(),
+                );
+            }
+            return (401, Vec::new(), b"unauthorized".to_vec());
+        }
+        (404, Vec::new(), b"not found".to_vec())
+    });
+
+    let target_url = auth_srv.url("/protected");
+    let redir_srv = SubTestServer::start(move |req| {
+        if req.path == "/moved" {
+            return (
+                308,
+                vec![("Location", target_url.clone())],
+                b"moved permanently".to_vec(),
+            );
+        }
+        (404, Vec::new(), b"not found".to_vec())
+    });
+
+    let (_dir, core) = open_test_core();
+
+    // PublicOnly blocks loopback webpage monitor URL
+    let pub_err = core
+        .test_subscription_connection(TestSubscriptionInput {
+            kind: SubscriptionKind::WebPage,
+            config: None,
+            email_config: None,
+            web_page_config: Some(SubscriptionWebPageConfigDto {
+                url: auth_srv.url("/protected"),
+                allow_private_network: false,
+                ..Default::default()
+            }),
+            local_maildir_config: None,
+            credential: None,
+        })
+        .expect_err("PublicOnly must block loopback");
+    assert_eq!(pub_err.code(), ErrorCode::SecurityViolation);
+
+    // Metadata endpoint rejected even when allowPrivateNetwork = true
+    let imds_err = core
+        .test_subscription_connection(TestSubscriptionInput {
+            kind: SubscriptionKind::WebPage,
+            config: None,
+            email_config: None,
+            web_page_config: Some(SubscriptionWebPageConfigDto {
+                url: "http://169.254.169.254/latest/meta-data/".to_owned(),
+                allow_private_network: true,
+                ..Default::default()
+            }),
+            local_maildir_config: None,
+            credential: None,
+        })
+        .expect_err("IMDS must remain blocked");
+    assert_eq!(imds_err.code(), ErrorCode::SecurityViolation);
+
+    // Cross-origin 308 redirect does NOT leak auth header nor overwrite subscription URL
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::WebPage,
+            name: "Cross Origin Redirect Safety".to_owned(),
+            config: None,
+            email_config: None,
+            web_page_config: Some(SubscriptionWebPageConfigDto {
+                url: redir_srv.url("/moved"),
+                allow_private_network: true,
+                ..Default::default()
+            }),
+            local_maildir_config: None,
+            credential: Some(SubscriptionCredentialInput::HttpBearer {
+                header_name: None,
+                token: "secret-web-tok".to_owned(),
+            }),
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create");
+    let res = core.sync_subscription_now(&sub.id).expect("sync");
+    assert_eq!(res.run.status, SubscriptionRunStatus::Failed);
+    assert_eq!(res.subscription.status, SubscriptionStatus::AuthRequired);
+    assert_eq!(
+        res.subscription.web_page_config.unwrap().url,
+        redir_srv.url("/moved"),
+        "cross-origin 308 must NOT rewrite stored URL"
+    );
+}
+
+#[test]
+fn local_maildir_sync_attachments_dedup_and_delete_cleanup() {
+    let mail_root_a = TempDataDir::new();
+    let mail_root_b = TempDataDir::new();
+
+    std::fs::create_dir_all(mail_root_a.path().join("new")).expect("new a");
+    std::fs::create_dir_all(mail_root_a.path().join("cur")).expect("cur a");
+    std::fs::create_dir_all(mail_root_b.path().join("new")).expect("new b");
+
+    let shared_path_a = mail_root_a.path().join("new").join("shared.msg");
+    let shared_path_b = mail_root_b.path().join("new").join("shared.msg");
+    let excl_path_b = mail_root_b.path().join("new").join("exclusive.msg");
+
+    let shared_raw = build_email_with_attachments(
+        "maildir-shared-1@example.com",
+        "dispatch@example.com",
+        "Maildir Shared Report",
+    );
+    let excl_raw = build_email_with_attachments(
+        "maildir-excl-2@example.com",
+        "dispatch@example.com",
+        "Maildir Exclusive Report",
+    );
+    std::fs::write(&shared_path_a, &shared_raw).expect("write a shared");
+    std::fs::write(&shared_path_b, &shared_raw).expect("write b shared");
+    std::fs::write(&excl_path_b, &excl_raw).expect("write b excl");
+
+    let (_dir, core) = open_test_core();
+
+    // Credentials must be rejected for local_maildir
+    let cred_err = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::LocalMaildir,
+            name: "Bad Cred Maildir".to_owned(),
+            config: None,
+            email_config: None,
+            web_page_config: None,
+            local_maildir_config: Some(SubscriptionLocalMaildirConfigDto {
+                root_path: mail_root_a.path().to_string_lossy().to_string(),
+                lookback_days: 0,
+                ..Default::default()
+            }),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "u".to_owned(),
+                password: "p".to_owned(),
+            }),
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect_err("local_maildir refuses credentials");
+    assert_eq!(cred_err.code(), ErrorCode::ValidationError);
+
+    let sub_a = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::LocalMaildir,
+            name: "Archive A".to_owned(),
+            config: None,
+            email_config: None,
+            web_page_config: None,
+            local_maildir_config: Some(SubscriptionLocalMaildirConfigDto {
+                root_path: mail_root_a.path().to_string_lossy().to_string(),
+                lookback_days: 0,
+                attachment_policy: SubscriptionEmailAttachmentPolicy::Ignore,
+                ..Default::default()
+            }),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: None,
+            default_category: Some("Emails".to_owned()),
+            default_tags: vec!["maildir".to_owned()],
+            auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create sub_a");
+    assert_eq!(sub_a.poll_interval_sec, 600);
+    assert_eq!(sub_a.cloud_policy, CloudPolicy::LocalOnly);
+
+    let s_a = core.sync_subscription_now(&sub_a.id).expect("sync a");
+    assert_eq!(s_a.run.status, SubscriptionRunStatus::Succeeded);
+    assert_eq!(s_a.run.ingested_count, 1);
+
+    // Source files remain untouched in `new/`
+    assert!(shared_path_a.exists());
+
+    // Sub B with SaveDocuments: shared email dedups by Message-ID across subscriptions,
+    // while exclusive email saves `report.pdf` child attachment item (skipping `payload.exe`).
+    let sub_b = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::LocalMaildir,
+            name: "Archive B".to_owned(),
+            config: None,
+            email_config: None,
+            web_page_config: None,
+            local_maildir_config: Some(SubscriptionLocalMaildirConfigDto {
+                root_path: mail_root_b.path().to_string_lossy().to_string(),
+                lookback_days: 0,
+                attachment_policy: SubscriptionEmailAttachmentPolicy::SaveDocuments,
+                save_inline_images: false,
+                ..Default::default()
+            }),
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .expect("create sub_b");
+    let s_b = core.sync_subscription_now(&sub_b.id).expect("sync b");
+    assert_eq!(s_b.run.ingested_count, 1);
+    assert_eq!(s_b.run.deduped_count, 1);
+
+    let excl_hits = core
+        .search("Maildir Exclusive Report", 5)
+        .expect("search excl");
+    assert_eq!(excl_hits.len(), 1);
+    let excl_detail = core.get_item(&excl_hits[0].id).expect("get").expect("item");
+    assert_eq!(excl_detail.primary_type, ItemType::Email);
+    let email_meta = excl_detail.email_meta.expect("email meta");
+    assert_eq!(email_meta.attachments.len(), 3);
+    let saved_pdf = email_meta
+        .attachments
+        .iter()
+        .find(|a| a.filename == "report.pdf")
+        .expect("pdf attachment");
+    let pdf_item_id = saved_pdf.saved_item_id.as_deref().expect("saved pdf item");
+    assert!(core.get_item(pdf_item_id).expect("get pdf").is_some());
+
+    // Deleting Sub B with delete_ingested_items = true deletes its exclusive email + child PDF,
+    // while retaining the shared email owned by Sub A.
+    let del = core
+        .delete_subscription(DeleteSubscriptionInput {
+            id: sub_b.id,
+            delete_ingested_items: true,
+        })
+        .expect("delete sub b");
+    assert_eq!(del.deleted_exclusive_items, 1);
+    assert_eq!(del.retained_shared_items, 1);
+    assert!(core
+        .get_item(&excl_hits[0].id)
+        .expect("get deleted excl")
+        .is_none());
+    assert!(core
+        .get_item(pdf_item_id)
+        .expect("get deleted pdf")
+        .is_none());
+    assert_eq!(
+        core.search("Maildir Shared Report", 5)
+            .expect("shared preserved")
+            .len(),
+        1
     );
 }

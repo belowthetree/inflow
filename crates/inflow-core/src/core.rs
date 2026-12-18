@@ -3852,6 +3852,13 @@ fn item_source(detail: &ItemDetail) -> ItemSource {
                 .unwrap_or_else(|| "邮件订阅".to_owned()),
             Some("subscription_email".to_owned()),
         ),
+        Some("subscription_webpage") => (
+            sub_name
+                .map(str::to_owned)
+                .or_else(|| location.as_deref().and_then(url_host))
+                .unwrap_or_else(|| "网页监控".to_owned()),
+            Some("subscription_webpage".to_owned()),
+        ),
         Some("subscription_digest") => (
             sub_name
                 .map(str::to_owned)
@@ -4140,6 +4147,12 @@ mod tests {
                 "subscription_email",
                 "邮件订阅",
                 "subscription_email",
+            ),
+            (
+                "subscription:sub1:item1",
+                "subscription_webpage",
+                "网页监控",
+                "subscription_webpage",
             ),
             (
                 "subscription-digest:dig1/run1",

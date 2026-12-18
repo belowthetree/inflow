@@ -17,7 +17,8 @@ pub use imap_wire::{
     UID_SEARCH_WINDOW,
 };
 pub use mime::{
-    decode_rfc2047_text, fold_email_quotes, parse_raw_email, EmailAttachmentRecord, ParsedEmail,
-    MAX_ATTACHMENTS_PER_EMAIL, MAX_ATTACHMENT_BYTES, MAX_EMAIL_RAW_BYTES,
+    decode_rfc2047_text, fold_email_quotes, parse_raw_email, parse_raw_email_with_options,
+    EmailAttachmentRecord, EmailParseOptions, ParsedEmail, MAX_ATTACHMENTS_PER_EMAIL,
+    MAX_ATTACHMENT_BYTES, MAX_EMAIL_RAW_BYTES,
 };
 pub use utf7::{decode_mailbox_name, encode_mailbox_name};

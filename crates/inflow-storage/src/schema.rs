@@ -24,7 +24,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 16;
+pub const SCHEMA_VERSION: i32 = 17;
 
 /// Maximum Unicode scalar / SQLite length accepted by `narratives.purpose`
 /// (matches `inflow-pipeline`'s `max_purpose_chars` option upper bound).
@@ -600,7 +600,7 @@ pub(crate) const SUBSCRIPTIONS_DDL: &str = "
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         CHECK (length(id) = 36),
-        CHECK (kind IN ('rss_atom', 'json_feed', 'email_imap', 'web_page')),
+        CHECK (kind IN ('rss_atom', 'json_feed', 'email_imap', 'web_page', 'local_maildir')),
         CHECK (length(trim(name)) BETWEEN 1 AND 200),
         CHECK (enabled IN (0, 1)),
         CHECK (status IN ('active', 'paused', 'error', 'auth_required', 'gone')),
@@ -666,6 +666,73 @@ pub(crate) const SUBSCRIPTIONS_DDL: &str = "
     );
     CREATE INDEX IF NOT EXISTS idx_subscription_runs_sub
         ON subscription_runs(subscription_id, started_at DESC);
+";
+
+/// Rebuild `subscriptions` in place when upgrading from v15/v16 to v17 so
+/// `kind` CHECK allows `'local_maildir'`.
+///
+/// Foreign-key enforcement MUST be disabled by the caller beforehand (`PRAGMA
+/// foreign_keys = OFF;` before opening the transaction) so `DROP TABLE
+/// subscriptions` does not cascade-delete rows in `subscription_items` /
+/// `subscription_runs`.
+pub(crate) const SUBSCRIPTIONS_REBUILD_V17_DDL: &str = "
+    CREATE TABLE subscriptions_v17 (
+        id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active',
+        config_json TEXT NOT NULL DEFAULT '{}',
+        cursor_json TEXT NOT NULL DEFAULT '{}',
+        poll_interval_sec INTEGER NOT NULL DEFAULT 1800,
+        security_level TEXT NOT NULL DEFAULT 'normal',
+        cloud_policy TEXT NOT NULL DEFAULT 'cloud_allowed',
+        default_category TEXT,
+        default_tags_json TEXT NOT NULL DEFAULT '[]',
+        auto_pipeline_mode TEXT NOT NULL DEFAULT 'follow_global',
+        max_items_per_sync INTEGER NOT NULL DEFAULT 20,
+        last_synced_at INTEGER,
+        next_sync_at INTEGER,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        backoff_until INTEGER,
+        last_error_code TEXT,
+        last_error_message TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (kind IN ('rss_atom', 'json_feed', 'email_imap', 'web_page', 'local_maildir')),
+        CHECK (length(trim(name)) BETWEEN 1 AND 200),
+        CHECK (enabled IN (0, 1)),
+        CHECK (status IN ('active', 'paused', 'error', 'auth_required', 'gone')),
+        CHECK (json_valid(config_json)),
+        CHECK (json_valid(cursor_json)),
+        CHECK (poll_interval_sec >= 300),
+        CHECK (security_level IN ('normal', 'private')),
+        CHECK (cloud_policy IN ('local_only', 'cloud_allowed')),
+        CHECK (NOT (security_level = 'private' AND cloud_policy = 'cloud_allowed')),
+        CHECK (json_valid(default_tags_json)),
+        CHECK (auto_pipeline_mode IN ('follow_global', 'local_only', 'always')),
+        CHECK (max_items_per_sync BETWEEN 1 AND 200),
+        CHECK (consecutive_failures >= 0)
+    );
+    INSERT INTO subscriptions_v17 (
+        id, kind, name, enabled, status, config_json, cursor_json,
+        poll_interval_sec, security_level, cloud_policy, default_category,
+        default_tags_json, auto_pipeline_mode, max_items_per_sync,
+        last_synced_at, next_sync_at, consecutive_failures, backoff_until,
+        last_error_code, last_error_message, created_at, updated_at
+    )
+    SELECT
+        id, kind, name, enabled, status, config_json, cursor_json,
+        poll_interval_sec, security_level, cloud_policy, default_category,
+        default_tags_json, auto_pipeline_mode, max_items_per_sync,
+        last_synced_at, next_sync_at, consecutive_failures, backoff_until,
+        last_error_code, last_error_message, created_at, updated_at
+    FROM subscriptions;
+    DROP TABLE subscriptions;
+    ALTER TABLE subscriptions_v17 RENAME TO subscriptions;
+    CREATE INDEX IF NOT EXISTS idx_subscriptions_schedule
+        ON subscriptions(enabled, status, next_sync_at);
 ";
 
 /// Scheduled AI subscription digest definitions and execution audit runs,

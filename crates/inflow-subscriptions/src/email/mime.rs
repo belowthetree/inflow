@@ -117,6 +117,22 @@ impl ParsedEmail {
     }
 }
 
+/// Shared attachment extraction flags usable by both IMAP and local Maildir connectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EmailParseOptions {
+    pub attachment_policy: EmailAttachmentPolicy,
+    pub save_inline_images: bool,
+}
+
+impl From<&EmailImapConfig> for EmailParseOptions {
+    fn from(config: &EmailImapConfig) -> Self {
+        Self {
+            attachment_policy: config.attachment_policy,
+            save_inline_images: config.save_inline_images,
+        }
+    }
+}
+
 /// Parse one raw RFC 2822 / MIME message fetched via `UID FETCH ... BODY.PEEK[]`.
 pub fn parse_raw_email(
     raw: &[u8],
@@ -124,6 +140,17 @@ pub fn parse_raw_email(
     mailbox: &str,
     uid: u32,
     config: &EmailImapConfig,
+) -> Result<ParsedEmail> {
+    parse_raw_email_with_options(raw, internal_date, mailbox, uid, config.into())
+}
+
+/// Parse one raw RFC 2822 / MIME message from IMAP or local Maildir/`.eml` storage.
+pub fn parse_raw_email_with_options(
+    raw: &[u8],
+    internal_date: Option<DateTime<Utc>>,
+    mailbox: &str,
+    uid: u32,
+    options: EmailParseOptions,
 ) -> Result<ParsedEmail> {
     if raw.len() > MAX_EMAIL_RAW_BYTES {
         return Err(IwError::new(
@@ -201,7 +228,7 @@ pub fn parse_raw_email(
         }
     };
 
-    let (attachment_records, attachments) = evaluate_attachments(collector.attachments, config);
+    let (attachment_records, attachments) = evaluate_attachments(collector.attachments, options);
 
     Ok(ParsedEmail {
         external_id,
@@ -224,14 +251,14 @@ pub fn parse_raw_email(
 
 fn evaluate_attachments(
     raw_attachments: Vec<RawAttachment>,
-    config: &EmailImapConfig,
+    options: EmailParseOptions,
 ) -> (Vec<EmailAttachmentRecord>, Vec<FetchedAttachment>) {
     let mut records = Vec::with_capacity(raw_attachments.len());
     let mut saved = Vec::new();
 
     for att in raw_attachments {
         let size_bytes = att.bytes.len() as u64;
-        if config.attachment_policy == EmailAttachmentPolicy::Ignore {
+        if options.attachment_policy == EmailAttachmentPolicy::Ignore {
             records.push(EmailAttachmentRecord {
                 filename: att.filename,
                 mime_type: att.mime_type,
@@ -241,7 +268,7 @@ fn evaluate_attachments(
             });
             continue;
         }
-        if att.is_inline && !config.save_inline_images {
+        if att.is_inline && !options.save_inline_images {
             records.push(EmailAttachmentRecord {
                 filename: att.filename,
                 mime_type: att.mime_type,

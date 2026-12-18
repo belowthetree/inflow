@@ -5,8 +5,10 @@ import type { SubscriptionAutoPipelineMode } from "./SubscriptionAutoPipelineMod
 import type { SubscriptionCredentialInput } from "./SubscriptionCredentialInput";
 import type { SubscriptionEmailConfigDto } from "./SubscriptionEmailConfigDto";
 import type { SubscriptionFeedConfigDto } from "./SubscriptionFeedConfigDto";
+import type { SubscriptionLocalMaildirConfigDto } from "./SubscriptionLocalMaildirConfigDto";
+import type { SubscriptionWebPageConfigDto } from "./SubscriptionWebPageConfigDto";
 
 /**
  * Partial update accepted by `update_subscription`.
  */
-export type UpdateSubscriptionInput = { id: string, name?: string, enabled?: boolean, config?: SubscriptionFeedConfigDto, emailConfig?: SubscriptionEmailConfigDto, credential?: SubscriptionCredentialInput, clearCredential?: boolean, pollIntervalSec?: number, securityLevel?: SecurityLevel, cloudPolicy?: CloudPolicy, defaultCategory?: string, clearDefaultCategory?: boolean, defaultTags?: Array<string>, autoPipelineMode?: SubscriptionAutoPipelineMode, maxItemsPerSync?: number, };
+export type UpdateSubscriptionInput = { id: string, name?: string, enabled?: boolean, config?: SubscriptionFeedConfigDto, emailConfig?: SubscriptionEmailConfigDto, webPageConfig?: SubscriptionWebPageConfigDto, localMaildirConfig?: SubscriptionLocalMaildirConfigDto, credential?: SubscriptionCredentialInput, clearCredential?: boolean, pollIntervalSec?: number, securityLevel?: SecurityLevel, cloudPolicy?: CloudPolicy, defaultCategory?: string, clearDefaultCategory?: boolean, defaultTags?: Array<string>, autoPipelineMode?: SubscriptionAutoPipelineMode, maxItemsPerSync?: number, };
