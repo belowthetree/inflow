@@ -1,7 +1,7 @@
 //! Background power-aware scheduler for periodic external subscription polling
 //! (OS power state listener, 15s resume catch-up, bounded concurrency, EcoQoS).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -20,6 +20,7 @@ use inflow_subscriptions::{ImapTransport, SubscriptionHttpTransport};
 use crate::core::LibraryMutatedHookSlot;
 use crate::watch::{EcoQosGuard, PowerEvent, PowerListenerHandle, PowerMonitor, PowerState};
 
+use super::digest::{run_subscription_digest_once, DigestChatOverrideSlot};
 use super::ingest::sync_subscription_once;
 use super::settings::{load_subscription_settings, SubscriptionSettings};
 
@@ -70,6 +71,8 @@ impl SubscriptionService {
         wakeup: WorkerWakeup,
         power_monitor: Arc<dyn PowerMonitor>,
         library_mutated_hook: LibraryMutatedHookSlot,
+        runtime_locale: Arc<AtomicU8>,
+        digest_chat_override: DigestChatOverrideSlot,
     ) -> Result<Self> {
         let settings = load_subscription_settings(&db)?;
         let power = power_monitor.current_state();
@@ -151,6 +154,8 @@ impl SubscriptionService {
                         imap_transport,
                         wakeup,
                         library_mutated_hook,
+                        runtime_locale,
+                        digest_chat_override,
                         sched_shared,
                     );
                 })
@@ -247,16 +252,18 @@ fn compute_initial_snapshot(
     power: &PowerState,
     active_syncs: u32,
 ) -> Result<SubscriptionRuntimeSnapshot> {
-    let subs = db.snapshot(sub_store::list_subscriptions)?;
+    let (subs, digests) = db.snapshot(|conn| {
+        Ok((
+            sub_store::list_subscriptions(conn)?,
+            sub_store::list_subscription_digests(conn)?,
+        ))
+    })?;
     let pause_reason = compute_power_pause_reason(power, settings);
     let enabled_subs: Vec<_> = subs
         .iter()
         .filter(|s| is_schedulable_subscription(s))
         .collect();
-    let next_due_at = enabled_subs
-        .iter()
-        .filter_map(|s| effective_due_at(s))
-        .min();
+    let next_due_at = next_overall_due_at(&subs, &digests);
 
     Ok(SubscriptionRuntimeSnapshot {
         running: true,
@@ -270,6 +277,28 @@ fn compute_initial_snapshot(
     })
 }
 
+pub(crate) fn next_overall_due_at(
+    subs: &[sub_store::SubscriptionRecord],
+    digests: &[sub_store::SubscriptionDigestRecord],
+) -> Option<DateTime<Utc>> {
+    let sub_due = subs
+        .iter()
+        .filter(|s| is_schedulable_subscription(s))
+        .filter_map(effective_due_at)
+        .min();
+    let digest_due = digests
+        .iter()
+        .filter(|d| d.enabled)
+        .filter_map(|d| d.next_run_at)
+        .min();
+    match (sub_due, digest_due) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_scheduler_loop(
     db: Arc<Db>,
@@ -280,6 +309,8 @@ fn run_scheduler_loop(
     imap_transport: Arc<dyn ImapTransport>,
     wakeup: WorkerWakeup,
     library_mutated_hook: LibraryMutatedHookSlot,
+    runtime_locale: Arc<AtomicU8>,
+    digest_chat_override: DigestChatOverrideSlot,
     shared: Arc<(Mutex<SharedState>, Condvar)>,
 ) {
     let (lock, cvar) = &*shared;
@@ -315,6 +346,7 @@ fn run_scheduler_loop(
 
         let mut wait_dur = MAX_WAIT_SLICE;
         let mut due_ids: Vec<(String, SubscriptionRunTrigger)> = Vec::new();
+        let mut due_digest_ids: Vec<(String, SubscriptionRunTrigger)> = Vec::new();
 
         if settings.enabled && !paused_by_power {
             if let Some(target_resume) = resume_until {
@@ -329,17 +361,19 @@ fn run_scheduler_loop(
                         guard.resume_catchup_until = None;
                     }
                     due_ids = collect_due_subscriptions(&db, now, SubscriptionRunTrigger::Wake);
+                    due_digest_ids = collect_due_digests(&db, now, SubscriptionRunTrigger::Wake);
                 }
             } else {
                 due_ids = collect_due_subscriptions(&db, now, SubscriptionRunTrigger::Schedule);
-                if due_ids.is_empty() {
-                    if let Ok(subs) = db.snapshot(sub_store::list_subscriptions) {
-                        let next_due = subs
-                            .iter()
-                            .filter(|s| is_schedulable_subscription(s))
-                            .filter_map(effective_due_at)
-                            .min();
-                        if let Some(next_at) = next_due {
+                due_digest_ids = collect_due_digests(&db, now, SubscriptionRunTrigger::Schedule);
+                if due_ids.is_empty() && due_digest_ids.is_empty() {
+                    if let Ok((subs, digests)) = db.snapshot(|conn| {
+                        Ok((
+                            sub_store::list_subscriptions(conn)?,
+                            sub_store::list_subscription_digests(conn)?,
+                        ))
+                    }) {
+                        if let Some(next_at) = next_overall_due_at(&subs, &digests) {
                             let rem_ms = (next_at - now).num_milliseconds().max(50) as u64;
                             wait_dur = MAX_WAIT_SLICE.min(Duration::from_millis(rem_ms));
                         }
@@ -348,20 +382,35 @@ fn run_scheduler_loop(
             }
         }
 
-        if !due_ids.is_empty() {
-            execute_due_batch(
-                &db,
-                &objects,
-                chunker,
-                &secrets,
-                &transport,
-                &imap_transport,
-                &wakeup,
-                &library_mutated_hook,
-                &shared,
-                due_ids,
-                settings.max_concurrent_syncs,
-            );
+        if !due_ids.is_empty() || !due_digest_ids.is_empty() {
+            if !due_ids.is_empty() {
+                execute_due_batch(
+                    &db,
+                    &objects,
+                    chunker,
+                    &secrets,
+                    &transport,
+                    &imap_transport,
+                    &wakeup,
+                    &library_mutated_hook,
+                    &shared,
+                    due_ids,
+                    settings.max_concurrent_syncs,
+                );
+            }
+            if !due_digest_ids.is_empty() {
+                execute_due_digests(
+                    &db,
+                    &chunker,
+                    &secrets,
+                    &runtime_locale,
+                    &digest_chat_override,
+                    &wakeup,
+                    &library_mutated_hook,
+                    &shared,
+                    due_digest_ids,
+                );
+            }
             continue;
         }
 
@@ -416,6 +465,98 @@ fn collect_due_subscriptions(
         .collect();
     due.sort_by_key(|(due_at, _)| *due_at);
     due.into_iter().map(|(_, id)| (id, trigger)).collect()
+}
+
+fn collect_due_digests(
+    db: &Db,
+    now: DateTime<Utc>,
+    trigger: SubscriptionRunTrigger,
+) -> Vec<(String, SubscriptionRunTrigger)> {
+    let Ok(digests) = db.snapshot(sub_store::list_subscription_digests) else {
+        return Vec::new();
+    };
+    let mut due: Vec<_> = digests
+        .into_iter()
+        .filter(|d| d.enabled)
+        .filter_map(|d| {
+            let next_at = d.next_run_at?;
+            (next_at <= now).then_some((next_at, d.id))
+        })
+        .collect();
+    due.sort_by_key(|(due_at, _)| *due_at);
+    due.into_iter().map(|(_, id)| (id, trigger)).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_due_digests(
+    db: &Arc<Db>,
+    chunker: &TextChunker,
+    secrets: &Arc<SecretFile>,
+    runtime_locale: &Arc<AtomicU8>,
+    digest_chat_override: &DigestChatOverrideSlot,
+    wakeup: &WorkerWakeup,
+    library_mutated_hook: &LibraryMutatedHookSlot,
+    shared: &Arc<(Mutex<SharedState>, Condvar)>,
+    due: Vec<(String, SubscriptionRunTrigger)>,
+) {
+    let (lock, _) = &**shared;
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.active_syncs = 1;
+        guard.snapshot.active_syncs = 1;
+    }
+
+    let mut total_enqueued = 0u32;
+    let mut created_digests = 0u32;
+    for (digest_id, trigger) in due {
+        {
+            if lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .stopping
+            {
+                break;
+            }
+        }
+        if let Ok(res) = run_subscription_digest_once(
+            db,
+            chunker,
+            secrets,
+            runtime_locale,
+            digest_chat_override,
+            &digest_id,
+            trigger,
+            None,
+            Utc::now(),
+        ) {
+            total_enqueued = total_enqueued.saturating_add(res.enqueued_jobs);
+            if res.digest_item_id.is_some() {
+                created_digests = created_digests.saturating_add(1);
+            }
+        }
+    }
+
+    if total_enqueued > 0 {
+        wakeup.notify_work();
+    }
+    if created_digests > 0 {
+        let hook = library_mutated_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(Arc::clone);
+        if let Some(callback) = hook {
+            callback();
+        }
+    }
+
+    let mut guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.active_syncs = 0;
+    guard.snapshot.active_syncs = 0;
 }
 
 #[allow(clippy::too_many_arguments)]

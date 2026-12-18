@@ -24,43 +24,48 @@ use crate::dto::{
     AssetPreviewMeta, BackgroundJob, CaptureFileInput, CaptureFileResult, CaptureFolderInput,
     CaptureFolderResult, CapturePathResult, CaptureSecretInput, CaptureSecretResult,
     CaptureTextInput, CaptureTextResult, CaptureUrlInput, CaptureUrlResult, CategorySummary,
-    ClearJobsResult, ClearSearchHistoryInput, ClearSearchHistoryResult, CreateSubscriptionInput,
-    DeleteItemResult, DeleteJobResult, DeleteSearchHistoryResult, DeleteSubscriptionInput,
-    DeleteSubscriptionResult, DiscoverFeedsInput, DiscoveredEntryPreviewDto, DiscoveredFeedDto,
-    EmailAttachmentSummaryDto, EmailItemMetaDto, EmbeddingDownloadCancelResult,
-    EmbeddingDownloadProgress, EmbeddingModelInfo, EmbeddingModelsStatus, EmbeddingPage,
-    EmbeddingRebuildProgress, EmbeddingRuntimeStatus, EmbeddingSettingsInput,
-    EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit, EntitySearchInput,
-    EntitySearchResult, ExportOpmlResult, FolderAnalysisDto, FolderCardSummary, FolderDiffDto,
-    FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto, FolderFormatBreakdownDto,
-    FolderHealth, FolderLargestFileDto, FolderPreviewImageDto, FolderRecommendedFileDto,
-    FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto, HybridSearchHit,
-    HybridSearchInput, HybridSearchResult, ImportOpmlInput, ImportOpmlResult, ItemRelationSummary,
-    ItemWatchStatus, JobCounts, JobDetails, JobStatus, LibraryItem, LinkedWebpageSummary,
-    ListFolderEntriesInput, ListSubscriptionRunsInput, Locale, LocalePreference,
-    LocaleSettingsInput, LocaleSettingsView, MemoryClearBehaviorHistoryInput,
-    MemoryClearBehaviorHistoryResult, MemoryConfirmationInput, MemoryConfirmationResult,
-    MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary, MemoryFeedbackInput,
-    MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList, ModelListInput, ModelProbe,
-    ModelProbeInput, ModelProviderInput, ModelProviderKeyInput, ModelProviderKind,
-    ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
+    ClearJobsResult, ClearSearchHistoryInput, ClearSearchHistoryResult,
+    CreateSubscriptionDigestInput, CreateSubscriptionInput, DeleteItemResult, DeleteJobResult,
+    DeleteSearchHistoryResult, DeleteSubscriptionDigestInput, DeleteSubscriptionDigestResult,
+    DeleteSubscriptionInput, DeleteSubscriptionResult, DiscoverFeedsInput,
+    DiscoveredEntryPreviewDto, DiscoveredFeedDto, EmailAttachmentSummaryDto, EmailItemMetaDto,
+    EmbeddingDownloadCancelResult, EmbeddingDownloadProgress, EmbeddingModelInfo,
+    EmbeddingModelsStatus, EmbeddingPage, EmbeddingRebuildProgress, EmbeddingRuntimeStatus,
+    EmbeddingSettingsInput, EmbeddingSettingsView, EmbeddingVectorStatus, EntitySearchHit,
+    EntitySearchInput, EntitySearchResult, ExportOpmlResult, FolderAnalysisDto, FolderCardSummary,
+    FolderDiffDto, FolderEntryDto, FolderEntryPageDto, FolderExtensionStatDto,
+    FolderFormatBreakdownDto, FolderHealth, FolderLargestFileDto, FolderPreviewImageDto,
+    FolderRecommendedFileDto, FolderSnapshotView, FolderStructureNoteDto, FolderSubdirStatDto,
+    HybridSearchHit, HybridSearchInput, HybridSearchResult, ImportOpmlInput, ImportOpmlResult,
+    ItemRelationSummary, ItemWatchStatus, JobCounts, JobDetails, JobStatus, LibraryItem,
+    LinkedWebpageSummary, ListFolderEntriesInput, ListSubscriptionDigestRunsInput,
+    ListSubscriptionRunsInput, Locale, LocalePreference, LocaleSettingsInput, LocaleSettingsView,
+    MemoryClearBehaviorHistoryInput, MemoryClearBehaviorHistoryResult, MemoryConfirmationInput,
+    MemoryConfirmationResult, MemoryEntryDetail, MemoryEntryPage, MemoryEntrySummary,
+    MemoryFeedbackInput, MemorySettingsInput, MemorySettingsView, Model3dSummary, ModelList,
+    ModelListInput, ModelProbe, ModelProbeInput, ModelProviderInput, ModelProviderKeyInput,
+    ModelProviderKind, ModelProviderSettings, ModelProvidersPatch, ModelSettings, NarrativeSummary,
     OpenItemLocationInput, OpenItemUrlInput, ParsingEngineStatus, ParsingSettings, ParsingStatus,
     PinSearchHistoryInput, PipelineLogEntryDetails, PipelineModelInput, PipelineModelOption,
     PipelineModelSettings, PipelineOptionDefinition, PipelineOptionKind, PipelineRunDetails,
     PipelineSettingValue, PipelineSettings, PipelineSettingsView, PipelineStageDefinition,
     PipelineStageRunDetails, PipelineStageSetting, PowerProfile, PromoteFolderFileInput,
     PromoteFolderFileResult, ReanalyzeItemResult, RecordSearchHistoryInput, RelocateFolderInput,
-    RescanFolderResult, RevealSecretResult, SearchHistoryEntry, SearchHistoryFilters,
-    SearchHistoryKind, SearchHistoryPage, SearchItemsResult, SetItemWatchModeInput,
-    SnapshotPreviewMeta, StorageSettings, StorageSource, SubscriptionAutoPipelineMode,
-    SubscriptionCredentialInput, SubscriptionDto, SubscriptionEmailAttachmentPolicy,
-    SubscriptionEmailConfigDto, SubscriptionFeedConfigDto, SubscriptionFeedContentMode,
-    SubscriptionFilterRulesDto, SubscriptionImapSecurity, SubscriptionKind, SubscriptionRunDto,
-    SubscriptionRunStatus, SubscriptionRunTrigger, SubscriptionRuntimeStatus, SubscriptionSettings,
-    SubscriptionStatus, SubscriptionSyncResult, SyncAllSubscriptionsResult, TestSubscriptionInput,
-    TestSubscriptionResult, TestWebToolsInput, TestWebToolsResult, UpdateItemInput,
-    UpdateSecretInput, UpdateSubscriptionInput, UpdateWebToolsSettingsInput, WatchAutoPipelineMode,
-    WatchPowerMode, WatchReconcileResult, WatchRuntimeStatus, WatchSettings, WebToolsSettings,
+    RescanFolderResult, RevealSecretResult, RunSubscriptionDigestInput, SearchHistoryEntry,
+    SearchHistoryFilters, SearchHistoryKind, SearchHistoryPage, SearchItemsResult,
+    SetItemWatchModeInput, SnapshotPreviewMeta, StorageSettings, StorageSource,
+    SubscriptionAutoPipelineMode, SubscriptionCredentialInput, SubscriptionDigestCadence,
+    SubscriptionDigestCitationDto, SubscriptionDigestDto, SubscriptionDigestGenerationMode,
+    SubscriptionDigestMetaDto, SubscriptionDigestRunDto, SubscriptionDigestRunResult,
+    SubscriptionDigestRunStatus, SubscriptionDigestScopeKind, SubscriptionDto,
+    SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto, SubscriptionFeedConfigDto,
+    SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionImapSecurity,
+    SubscriptionKind, SubscriptionRunDto, SubscriptionRunStatus, SubscriptionRunTrigger,
+    SubscriptionRuntimeStatus, SubscriptionSettings, SubscriptionStatus, SubscriptionSyncResult,
+    SyncAllSubscriptionsResult, TestSubscriptionInput, TestSubscriptionResult, TestWebToolsInput,
+    TestWebToolsResult, UpdateItemInput, UpdateSecretInput, UpdateSubscriptionDigestInput,
+    UpdateSubscriptionInput, UpdateWebToolsSettingsInput, WatchAutoPipelineMode, WatchPowerMode,
+    WatchReconcileResult, WatchRuntimeStatus, WatchSettings, WebToolsSettings,
     WhisperDownloadCancelResult, WhisperDownloadProgress, WhisperModelInfo, WhisperModelOrigin,
     WhisperModelProfileInfo, WhisperModelStatus,
 };
@@ -278,6 +283,22 @@ pub fn export_bindings_to(output: &Path) -> Result<Vec<String>, ExportError> {
     ImportOpmlInput::export_all(&config)?;
     ImportOpmlResult::export_all(&config)?;
     ExportOpmlResult::export_all(&config)?;
+    // Phase 3: Periodic subscription digests.
+    SubscriptionDigestScopeKind::export_all(&config)?;
+    SubscriptionDigestCadence::export_all(&config)?;
+    SubscriptionDigestRunStatus::export_all(&config)?;
+    SubscriptionDigestGenerationMode::export_all(&config)?;
+    SubscriptionDigestCitationDto::export_all(&config)?;
+    SubscriptionDigestMetaDto::export_all(&config)?;
+    SubscriptionDigestRunDto::export_all(&config)?;
+    SubscriptionDigestDto::export_all(&config)?;
+    CreateSubscriptionDigestInput::export_all(&config)?;
+    UpdateSubscriptionDigestInput::export_all(&config)?;
+    DeleteSubscriptionDigestInput::export_all(&config)?;
+    DeleteSubscriptionDigestResult::export_all(&config)?;
+    RunSubscriptionDigestInput::export_all(&config)?;
+    SubscriptionDigestRunResult::export_all(&config)?;
+    ListSubscriptionDigestRunsInput::export_all(&config)?;
     write_index(output)
 }
 

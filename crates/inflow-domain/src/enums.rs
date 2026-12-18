@@ -247,6 +247,43 @@ info_enum! {
     }
 }
 
+info_enum! {
+    /// Scope selector determining which subscriptions feed into a periodic digest.
+    SubscriptionDigestScopeKind {
+        All => "all",
+        Subscriptions => "subscriptions",
+        Category => "category",
+        Tag => "tag",
+    }
+}
+
+info_enum! {
+    /// Delivery cadence for a scheduled subscription digest.
+    SubscriptionDigestCadence {
+        Daily => "daily",
+        Weekly => "weekly",
+    }
+}
+
+info_enum! {
+    /// Outcome status of one recorded subscription digest run.
+    SubscriptionDigestRunStatus {
+        Running => "running",
+        Succeeded => "succeeded",
+        SkippedEmpty => "skipped_empty",
+        Failed => "failed",
+        SkippedPower => "skipped_power",
+    }
+}
+
+info_enum! {
+    /// Engine mode used to produce one subscription digest run.
+    SubscriptionDigestGenerationMode {
+        Llm => "llm",
+        LocalExtractive => "local_extractive",
+    }
+}
+
 /// Static metadata for one [`JobType`].
 ///
 /// [`JOB_TYPE_SPECS`] is the single source of truth for the subject a job type
@@ -728,6 +765,31 @@ mod tests {
         assert_unique(SubscriptionAutoPipelineMode::ALL);
         assert_unique(SubscriptionRunTrigger::ALL);
         assert_unique(SubscriptionRunStatus::ALL);
+        assert_unique(SubscriptionDigestScopeKind::ALL);
+        assert_unique(SubscriptionDigestCadence::ALL);
+        assert_unique(SubscriptionDigestRunStatus::ALL);
+        assert_unique(SubscriptionDigestGenerationMode::ALL);
+    }
+
+    #[test]
+    fn subscription_digest_enum_values() {
+        assert_values!(
+            SubscriptionDigestScopeKind,
+            "all",
+            "subscriptions",
+            "category",
+            "tag"
+        );
+        assert_values!(SubscriptionDigestCadence, "daily", "weekly");
+        assert_values!(
+            SubscriptionDigestRunStatus,
+            "running",
+            "succeeded",
+            "skipped_empty",
+            "failed",
+            "skipped_power"
+        );
+        assert_values!(SubscriptionDigestGenerationMode, "llm", "local_extractive");
     }
 
     #[test]

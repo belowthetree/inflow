@@ -8,6 +8,10 @@ import type {
   SecurityLevel,
   SubscriptionAutoPipelineMode,
   SubscriptionCredentialInput,
+  SubscriptionDigestCadence,
+  SubscriptionDigestDto,
+  SubscriptionDigestRunDto,
+  SubscriptionDigestScopeKind,
   SubscriptionDto,
   SubscriptionEmailAttachmentPolicy,
   SubscriptionEmailConfigDto,
@@ -32,6 +36,7 @@ interface SubscriptionsSettingsSectionProps {
   mock?: boolean;
   onRefresh: () => void;
   onLibraryMutated?: () => void;
+  onOpenItem?: (itemId: string) => void;
   onClose: () => void;
 }
 
@@ -170,6 +175,117 @@ function splitCommaList(raw: string): string[] {
     .split(/[,，\n]+/)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+interface DigestFormState {
+  editingId: string | null;
+  name: string;
+  scopeKind: SubscriptionDigestScopeKind;
+  scopeSubscriptionIds: string[];
+  scopeValue: string;
+  cadence: SubscriptionDigestCadence;
+  scheduleHour: number;
+  scheduleMinute: number;
+  scheduleWeekday: number;
+  tzOffsetMinutes: number;
+  maxSourceItems: number;
+  skipWhenEmpty: boolean;
+  customPrompt: string;
+  securityLevel: SecurityLevel;
+  cloudPolicy: CloudPolicy;
+  outputCategory: string;
+  outputTagsText: string;
+  runImmediately: boolean;
+}
+
+function localTimezoneOffsetMinutes(): number {
+  const offset = -new Date().getTimezoneOffset();
+  const normalized = offset === 0 ? 0 : offset;
+  return Math.max(-720, Math.min(840, normalized));
+}
+
+function emptyDigestForm(): DigestFormState {
+  return {
+    editingId: null,
+    name: "",
+    scopeKind: "all",
+    scopeSubscriptionIds: [],
+    scopeValue: "",
+    cadence: "daily",
+    scheduleHour: 9,
+    scheduleMinute: 0,
+    scheduleWeekday: 1,
+    tzOffsetMinutes: localTimezoneOffsetMinutes(),
+    maxSourceItems: 30,
+    skipWhenEmpty: true,
+    customPrompt: "",
+    securityLevel: "normal",
+    cloudPolicy: "cloud_allowed",
+    outputCategory: "",
+    outputTagsText: "",
+    runImmediately: false,
+  };
+}
+
+function digestToForm(digest: SubscriptionDigestDto): DigestFormState {
+  return {
+    editingId: digest.id,
+    name: digest.name,
+    scopeKind: digest.scopeKind,
+    scopeSubscriptionIds: [...digest.scopeSubscriptionIds],
+    scopeValue: digest.scopeValue ?? "",
+    cadence: digest.cadence,
+    scheduleHour: digest.scheduleHour,
+    scheduleMinute: digest.scheduleMinute,
+    scheduleWeekday: digest.scheduleWeekday,
+    tzOffsetMinutes: digest.tzOffsetMinutes,
+    maxSourceItems: digest.maxSourceItems,
+    skipWhenEmpty: digest.skipWhenEmpty,
+    customPrompt: digest.customPrompt ?? "",
+    securityLevel: digest.securityLevel,
+    cloudPolicy: digest.cloudPolicy,
+    outputCategory: digest.outputCategory ?? "",
+    outputTagsText: digest.outputTags.join(", "),
+    runImmediately: false,
+  };
+}
+
+function padTwo(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function digestWeekdayKey(weekday: number) {
+  switch (weekday) {
+    case 2:
+      return "settings.subscriptions.digests.weekday.2" as const;
+    case 3:
+      return "settings.subscriptions.digests.weekday.3" as const;
+    case 4:
+      return "settings.subscriptions.digests.weekday.4" as const;
+    case 5:
+      return "settings.subscriptions.digests.weekday.5" as const;
+    case 6:
+      return "settings.subscriptions.digests.weekday.6" as const;
+    case 7:
+      return "settings.subscriptions.digests.weekday.7" as const;
+    default:
+      return "settings.subscriptions.digests.weekday.1" as const;
+  }
+}
+
+function digestRunStatusKey(status: SubscriptionDigestRunDto["status"]) {
+  switch (status) {
+    case "running":
+      return "settings.subscriptions.digests.runStatus.running" as const;
+    case "skipped_empty":
+      return "settings.subscriptions.digests.runStatus.skipped_empty" as const;
+    case "failed":
+      return "settings.subscriptions.digests.runStatus.failed" as const;
+    case "skipped_power":
+      return "settings.subscriptions.digests.runStatus.skipped_power" as const;
+    default:
+      return "settings.subscriptions.digests.runStatus.succeeded" as const;
+  }
 }
 
 function emailPresetGuideKey(presetId: string) {
@@ -326,6 +442,7 @@ export function SubscriptionsSettingsSection({
   mock = false,
   onRefresh,
   onLibraryMutated,
+  onOpenItem,
   onClose,
 }: SubscriptionsSettingsSectionProps) {
   const { t, locale } = useI18n();
@@ -374,18 +491,37 @@ export function SubscriptionsSettingsSection({
     exportedCount: number;
   } | null>(null);
 
+  const [digests, setDigests] = useState<SubscriptionDigestDto[]>([]);
+  const [digestFormOpen, setDigestFormOpen] = useState(false);
+  const [digestForm, setDigestForm] = useState<DigestFormState>(() =>
+    emptyDigestForm(),
+  );
+  const [runningDigestIds, setRunningDigestIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [digestRunsOpenId, setDigestRunsOpenId] = useState<string | null>(null);
+  const [digestRunsById, setDigestRunsById] = useState<
+    Record<string, SubscriptionDigestRunDto[]>
+  >({});
+  const [digestDeleteTarget, setDigestDeleteTarget] =
+    useState<SubscriptionDigestDto | null>(null);
+  const [digestDeleteItemsToo, setDigestDeleteItemsToo] = useState(false);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [loadedSettings, loadedRuntime, loadedSubs] = await Promise.all([
-        bridge.getSubscriptionSettings(),
-        bridge.getSubscriptionRuntimeStatus(),
-        bridge.listSubscriptions(),
-      ]);
+      const [loadedSettings, loadedRuntime, loadedSubs, loadedDigests] =
+        await Promise.all([
+          bridge.getSubscriptionSettings(),
+          bridge.getSubscriptionRuntimeStatus(),
+          bridge.listSubscriptions(),
+          bridge.listSubscriptionDigests(),
+        ]);
       setSettings(loadedSettings);
       setSettingsDraft(loadedSettings);
       setRuntime(loadedRuntime);
       setSubscriptions(loadedSubs);
+      setDigests(loadedDigests);
       setError(null);
     } catch (err) {
       setError(describeError(err));
@@ -782,6 +918,299 @@ export function SubscriptionsSettingsSection({
     } finally {
       setBusy(false);
     }
+  };
+
+  const openCreateDigestForm = () => {
+    clearFeedback();
+    setDigestDeleteTarget(null);
+    setDigestForm(emptyDigestForm());
+    setDigestFormOpen(true);
+  };
+
+  const openEditDigestForm = (digest: SubscriptionDigestDto) => {
+    clearFeedback();
+    setDigestDeleteTarget(null);
+    setDigestForm(digestToForm(digest));
+    setDigestFormOpen(true);
+  };
+
+  const toggleDigestScopeSub = (subId: string) => {
+    setDigestForm((prev) => {
+      const has = prev.scopeSubscriptionIds.includes(subId);
+      const nextIds = has
+        ? prev.scopeSubscriptionIds.filter((id) => id !== subId)
+        : [...prev.scopeSubscriptionIds, subId];
+      return { ...prev, scopeSubscriptionIds: nextIds };
+    });
+  };
+
+  const handleSubmitDigestForm = async (event: FormEvent) => {
+    event.preventDefault();
+    clearFeedback();
+    const trimmedName = digestForm.name.trim();
+    if (!trimmedName) {
+      setError(t("settings.subscriptions.digests.nameRequiredError"));
+      return;
+    }
+    if (
+      digestForm.scopeKind === "subscriptions" &&
+      digestForm.scopeSubscriptionIds.length === 0
+    ) {
+      setError(t("settings.subscriptions.digests.scopeSubsRequiredError"));
+      return;
+    }
+    if (
+      (digestForm.scopeKind === "category" || digestForm.scopeKind === "tag") &&
+      !digestForm.scopeValue.trim()
+    ) {
+      setError(t("settings.subscriptions.digests.scopeValueRequiredError"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const effectiveCloudPolicy: CloudPolicy =
+        digestForm.securityLevel === "private"
+          ? "local_only"
+          : digestForm.cloudPolicy;
+      const scopeValue =
+        digestForm.scopeKind === "category" || digestForm.scopeKind === "tag"
+          ? digestForm.scopeValue.trim()
+          : undefined;
+      const scopeSubscriptionIds =
+        digestForm.scopeKind === "subscriptions"
+          ? digestForm.scopeSubscriptionIds
+          : [];
+      const customPrompt = digestForm.customPrompt.trim() || undefined;
+      const outputCategory = digestForm.outputCategory.trim() || undefined;
+      const outputTags = splitCommaList(digestForm.outputTagsText);
+
+      if (digestForm.editingId) {
+        await bridge.updateSubscriptionDigest({
+          id: digestForm.editingId,
+          name: trimmedName,
+          scopeKind: digestForm.scopeKind,
+          scopeSubscriptionIds,
+          scopeValue,
+          clearScopeValue: scopeValue === undefined ? true : undefined,
+          cadence: digestForm.cadence,
+          scheduleHour: digestForm.scheduleHour,
+          scheduleMinute: digestForm.scheduleMinute,
+          scheduleWeekday: digestForm.scheduleWeekday,
+          tzOffsetMinutes: digestForm.tzOffsetMinutes,
+          maxSourceItems: digestForm.maxSourceItems,
+          skipWhenEmpty: digestForm.skipWhenEmpty,
+          customPrompt,
+          clearCustomPrompt: customPrompt === undefined ? true : undefined,
+          securityLevel: digestForm.securityLevel,
+          cloudPolicy: effectiveCloudPolicy,
+          outputCategory,
+          clearOutputCategory: outputCategory === undefined ? true : undefined,
+          outputTags,
+        });
+        setDigestFormOpen(false);
+        await loadAll();
+        setNotice(t("settings.subscriptions.digests.noticeUpdated"));
+      } else {
+        const created = await bridge.createSubscriptionDigest({
+          name: trimmedName,
+          scopeKind: digestForm.scopeKind,
+          scopeSubscriptionIds,
+          scopeValue,
+          cadence: digestForm.cadence,
+          scheduleHour: digestForm.scheduleHour,
+          scheduleMinute: digestForm.scheduleMinute,
+          scheduleWeekday: digestForm.scheduleWeekday,
+          tzOffsetMinutes: digestForm.tzOffsetMinutes,
+          maxSourceItems: digestForm.maxSourceItems,
+          skipWhenEmpty: digestForm.skipWhenEmpty,
+          customPrompt,
+          securityLevel: digestForm.securityLevel,
+          cloudPolicy: effectiveCloudPolicy,
+          outputCategory,
+          outputTags,
+          enabled: true,
+          runImmediately: digestForm.runImmediately,
+        });
+        setDigestFormOpen(false);
+        await loadAll();
+        setNotice(t("settings.subscriptions.digests.noticeCreated"));
+        if (
+          created.lastErrorMessage ||
+          created.latestRun?.status === "failed"
+        ) {
+          setError(
+            t("settings.subscriptions.digests.noticeCreatedRunFailed", {
+              error:
+                created.lastErrorMessage ??
+                created.latestRun?.errorMessage ??
+                "",
+            }),
+          );
+        } else if (created.lastDigestItemId) {
+          onRefresh();
+          onLibraryMutated?.();
+        }
+      }
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunDigestNow = async (digest: SubscriptionDigestDto) => {
+    if (runningDigestIds[digest.id]) {
+      return;
+    }
+    clearFeedback();
+    setRunningDigestIds((prev) => ({ ...prev, [digest.id]: true }));
+    try {
+      const res = await bridge.runSubscriptionDigestNow({
+        digestId: digest.id,
+      });
+      if (res.run.status === "skipped_empty") {
+        setNotice(t("settings.subscriptions.digests.noticeSkippedEmpty"));
+      } else {
+        setNotice(
+          t("settings.subscriptions.digests.noticeGenerated", {
+            cited: res.run.citedItemCount,
+            mode:
+              res.run.generationMode === "llm"
+                ? t("settings.subscriptions.digests.mode.llm")
+                : t("settings.subscriptions.digests.mode.localExtractive"),
+          }),
+        );
+      }
+      await loadAll();
+      if (digestRunsOpenId === digest.id) {
+        const latestRuns = await bridge.listSubscriptionDigestRuns({
+          digestId: digest.id,
+          limit: 10,
+        });
+        setDigestRunsById((prev) => ({ ...prev, [digest.id]: latestRuns }));
+      }
+      if (res.digestItemId) {
+        onRefresh();
+        onLibraryMutated?.();
+      }
+    } catch (err) {
+      const message = describeError(err);
+      await loadAll().catch(() => {});
+      if (digestRunsOpenId === digest.id) {
+        try {
+          const latestRuns = await bridge.listSubscriptionDigestRuns({
+            digestId: digest.id,
+            limit: 10,
+          });
+          setDigestRunsById((prev) => ({ ...prev, [digest.id]: latestRuns }));
+        } catch {
+          // ignore secondary refresh failure
+        }
+      }
+      setError(message);
+    } finally {
+      setRunningDigestIds((prev) => {
+        if (!prev[digest.id]) return prev;
+        const next = { ...prev };
+        delete next[digest.id];
+        return next;
+      });
+    }
+  };
+
+  const handleToggleDigestEnabled = async (digest: SubscriptionDigestDto) => {
+    clearFeedback();
+    setBusy(true);
+    try {
+      await bridge.updateSubscriptionDigest({
+        id: digest.id,
+        enabled: !digest.enabled,
+      });
+      setNotice(t("settings.subscriptions.digests.noticeUpdated"));
+      await loadAll();
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleDigestRuns = async (digest: SubscriptionDigestDto) => {
+    clearFeedback();
+    if (digestRunsOpenId === digest.id) {
+      setDigestRunsOpenId(null);
+      return;
+    }
+    try {
+      const list = await bridge.listSubscriptionDigestRuns({
+        digestId: digest.id,
+        limit: 10,
+      });
+      setDigestRunsById((prev) => ({ ...prev, [digest.id]: list }));
+      setDigestRunsOpenId(digest.id);
+    } catch (err) {
+      setError(describeError(err));
+    }
+  };
+
+  const handleConfirmDeleteDigest = async () => {
+    if (!digestDeleteTarget) return;
+    clearFeedback();
+    setBusy(true);
+    try {
+      const res = await bridge.deleteSubscriptionDigest({
+        id: digestDeleteTarget.id,
+        deleteGeneratedItems: digestDeleteItemsToo,
+      });
+      setNotice(
+        t("settings.subscriptions.digests.noticeDeleted", {
+          deleted: res.deletedDigestItems,
+        }),
+      );
+      setDigestDeleteTarget(null);
+      setDigestDeleteItemsToo(false);
+      await loadAll();
+      if (res.deletedDigestItems > 0) {
+        onRefresh();
+        onLibraryMutated?.();
+      }
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const formatDigestScope = (digest: SubscriptionDigestDto): string => {
+    switch (digest.scopeKind) {
+      case "subscriptions":
+        return t("settings.subscriptions.digests.scopeSummary.subscriptions", {
+          count: digest.scopeSubscriptionIds.length,
+        });
+      case "category":
+        return t("settings.subscriptions.digests.scopeSummary.category", {
+          value: digest.scopeValue ?? "",
+        });
+      case "tag":
+        return t("settings.subscriptions.digests.scopeSummary.tag", {
+          value: digest.scopeValue ?? "",
+        });
+      default:
+        return t("settings.subscriptions.digests.scopeSummary.all");
+    }
+  };
+
+  const formatDigestSchedule = (digest: SubscriptionDigestDto): string => {
+    const timeText = `${padTwo(digest.scheduleHour)}:${padTwo(digest.scheduleMinute)}`;
+    if (digest.cadence === "weekly") {
+      return t("settings.subscriptions.digests.scheduleWeekly", {
+        weekday: t(digestWeekdayKey(digest.scheduleWeekday)),
+        time: timeText,
+      });
+    }
+    return t("settings.subscriptions.digests.scheduleDaily", {
+      time: timeText,
+    });
   };
 
   const runtimeBadgeLabel = !runtime
@@ -2068,6 +2497,658 @@ export function SubscriptionsSettingsSection({
                                   filtered: run.filteredCount,
                                 })}
                               </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="sub-digest-section" data-testid="digest-section">
+        <div className="sub-digest-section-head">
+          <div>
+            <h4>
+              {t("settings.subscriptions.digests.heading", {
+                count: digests.length,
+              })}
+            </h4>
+            <p className="settings-hint">
+              {t("settings.subscriptions.digests.subheading")}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="primary-button"
+            data-testid="digest-new-btn"
+            disabled={busy}
+            onClick={openCreateDigestForm}
+          >
+            {t("settings.subscriptions.digests.newBtn")}
+          </button>
+        </div>
+
+        {digestFormOpen ? (
+          <form
+            className="watch-settings-card sub-form-card"
+            data-testid="digest-form"
+            onSubmit={(event) => void handleSubmitDigestForm(event)}
+          >
+            <h4>
+              {digestForm.editingId
+                ? t("settings.subscriptions.digests.formEditHeading")
+                : t("settings.subscriptions.digests.formCreateHeading")}
+            </h4>
+
+            <div className="watch-fields-grid">
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.digests.nameLabel")}</span>
+                <input
+                  type="text"
+                  data-testid="digest-name-input"
+                  value={digestForm.name}
+                  placeholder={t(
+                    "settings.subscriptions.digests.namePlaceholder",
+                  )}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      name: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.digests.scopeKindLabel")}</span>
+                <select
+                  data-testid="digest-scope-select"
+                  value={digestForm.scopeKind}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      scopeKind: event.target.value as SubscriptionDigestScopeKind,
+                    }))
+                  }
+                >
+                  <option value="all">
+                    {t("settings.subscriptions.digests.scopeKind.all")}
+                  </option>
+                  <option value="subscriptions">
+                    {t("settings.subscriptions.digests.scopeKind.subscriptions")}
+                  </option>
+                  <option value="category">
+                    {t("settings.subscriptions.digests.scopeKind.category")}
+                  </option>
+                  <option value="tag">
+                    {t("settings.subscriptions.digests.scopeKind.tag")}
+                  </option>
+                </select>
+              </label>
+            </div>
+
+            {digestForm.scopeKind === "subscriptions" ? (
+              <div className="settings-field">
+                <span>
+                  {t("settings.subscriptions.digests.scopeSubsHeading")}
+                </span>
+                {subscriptions.length === 0 ? (
+                  <p className="settings-hint">
+                    {t("settings.subscriptions.digests.scopeSubsEmpty")}
+                  </p>
+                ) : (
+                  <div className="sub-digest-scope-grid">
+                    {subscriptions.map((sub) => (
+                      <label key={sub.id} className="watch-check-row">
+                        <input
+                          type="checkbox"
+                          data-testid={`digest-scope-sub-${sub.id}`}
+                          checked={digestForm.scopeSubscriptionIds.includes(
+                            sub.id,
+                          )}
+                          onChange={() => toggleDigestScopeSub(sub.id)}
+                        />
+                        <span>{sub.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {digestForm.scopeKind === "category" ||
+            digestForm.scopeKind === "tag" ? (
+              <label className="settings-field">
+                <span>
+                  {digestForm.scopeKind === "category"
+                    ? t("settings.subscriptions.digests.scopeCategoryLabel")
+                    : t("settings.subscriptions.digests.scopeTagLabel")}
+                </span>
+                <input
+                  type="text"
+                  data-testid="digest-scope-value-input"
+                  value={digestForm.scopeValue}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      scopeValue: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+            ) : null}
+
+            <div className="sub-digest-time-row">
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.digests.cadenceLabel")}</span>
+                <select
+                  data-testid="digest-cadence-select"
+                  value={digestForm.cadence}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      cadence: event.target.value as SubscriptionDigestCadence,
+                    }))
+                  }
+                >
+                  <option value="daily">
+                    {t("settings.subscriptions.digests.cadence.daily")}
+                  </option>
+                  <option value="weekly">
+                    {t("settings.subscriptions.digests.cadence.weekly")}
+                  </option>
+                </select>
+              </label>
+
+              {digestForm.cadence === "weekly" ? (
+                <label className="settings-field">
+                  <span>{t("settings.subscriptions.digests.weekdayLabel")}</span>
+                  <select
+                    data-testid="digest-weekday-select"
+                    value={digestForm.scheduleWeekday}
+                    onChange={(event) =>
+                      setDigestForm((prev) => ({
+                        ...prev,
+                        scheduleWeekday: Number(event.target.value) || 1,
+                      }))
+                    }
+                  >
+                    {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
+                      <option key={wd} value={wd}>
+                        {t(digestWeekdayKey(wd))}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.digests.hourLabel")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  data-testid="digest-hour-input"
+                  value={digestForm.scheduleHour}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      scheduleHour: Math.max(
+                        0,
+                        Math.min(23, Number(event.target.value) || 0),
+                      ),
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.digests.minuteLabel")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={59}
+                  data-testid="digest-minute-input"
+                  value={digestForm.scheduleMinute}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      scheduleMinute: Math.max(
+                        0,
+                        Math.min(59, Number(event.target.value) || 0),
+                      ),
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.digests.maxItemsLabel")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  data-testid="digest-max-items-input"
+                  value={digestForm.maxSourceItems}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      maxSourceItems: Math.max(
+                        1,
+                        Math.min(100, Number(event.target.value) || 30),
+                      ),
+                    }))
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="watch-fields-grid">
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.securityLabel")}</span>
+                <select
+                  data-testid="digest-security-select"
+                  value={digestForm.securityLevel}
+                  onChange={(event) => {
+                    const sec = event.target.value as SecurityLevel;
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      securityLevel: sec,
+                      cloudPolicy:
+                        sec === "private" ? "local_only" : prev.cloudPolicy,
+                    }));
+                  }}
+                >
+                  <option value="normal">
+                    {t("settings.subscriptions.securityNormal")}
+                  </option>
+                  <option value="private">
+                    {t("settings.subscriptions.securityPrivate")}
+                  </option>
+                </select>
+              </label>
+
+              <label className="settings-field">
+                <span>{t("settings.subscriptions.cloudLabel")}</span>
+                <select
+                  data-testid="digest-cloud-select"
+                  value={
+                    digestForm.securityLevel === "private"
+                      ? "local_only"
+                      : digestForm.cloudPolicy
+                  }
+                  disabled={digestForm.securityLevel === "private"}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      cloudPolicy: event.target.value as CloudPolicy,
+                    }))
+                  }
+                >
+                  <option value="cloud_allowed">
+                    {t("settings.subscriptions.cloudAllowed")}
+                  </option>
+                  <option value="local_only">
+                    {t("settings.subscriptions.cloudLocalOnly")}
+                  </option>
+                </select>
+              </label>
+
+              <label className="settings-field">
+                <span>
+                  {t("settings.subscriptions.digests.outputCategoryLabel")}
+                </span>
+                <input
+                  type="text"
+                  data-testid="digest-category-input"
+                  value={digestForm.outputCategory}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      outputCategory: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="settings-field">
+                <span>
+                  {t("settings.subscriptions.digests.outputTagsLabel")}
+                </span>
+                <input
+                  type="text"
+                  data-testid="digest-tags-input"
+                  value={digestForm.outputTagsText}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      outputTagsText: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+            </div>
+
+            <label className="settings-field">
+              <span>{t("settings.subscriptions.digests.promptLabel")}</span>
+              <textarea
+                className="sub-digest-prompt"
+                data-testid="digest-prompt-input"
+                maxLength={500}
+                value={digestForm.customPrompt}
+                placeholder={t("settings.subscriptions.digests.promptPlaceholder")}
+                onChange={(event) =>
+                  setDigestForm((prev) => ({
+                    ...prev,
+                    customPrompt: event.target.value,
+                  }))
+                }
+              />
+            </label>
+
+            <label className="watch-check-row">
+              <input
+                type="checkbox"
+                data-testid="digest-skip-empty-checkbox"
+                checked={digestForm.skipWhenEmpty}
+                onChange={(event) =>
+                  setDigestForm((prev) => ({
+                    ...prev,
+                    skipWhenEmpty: event.target.checked,
+                  }))
+                }
+              />
+              <span>{t("settings.subscriptions.digests.skipEmptyLabel")}</span>
+            </label>
+
+            {!digestForm.editingId ? (
+              <label className="watch-check-row">
+                <input
+                  type="checkbox"
+                  data-testid="digest-run-immediately-checkbox"
+                  checked={digestForm.runImmediately}
+                  onChange={(event) =>
+                    setDigestForm((prev) => ({
+                      ...prev,
+                      runImmediately: event.target.checked,
+                    }))
+                  }
+                />
+                <span>
+                  {t("settings.subscriptions.digests.runImmediatelyLabel")}
+                </span>
+              </label>
+            ) : null}
+
+            <div className="sub-inline-actions">
+              <button
+                type="submit"
+                className="primary-button"
+                data-testid="digest-form-save"
+                disabled={busy}
+              >
+                {t("settings.subscriptions.digests.saveBtn")}
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => setDigestFormOpen(false)}
+              >
+                {t("settings.subscriptions.cancelBtn")}
+              </button>
+            </div>
+          </form>
+        ) : null}
+
+        {digests.length === 0 ? (
+          <p className="settings-hint">
+            {t("settings.subscriptions.digests.emptyList")}
+          </p>
+        ) : (
+          <div className="sub-list" data-testid="digest-list">
+            {digests.map((digest) => {
+              const runs = digestRunsById[digest.id] ?? [];
+              const showRuns = digestRunsOpenId === digest.id;
+              const isDeleting = digestDeleteTarget?.id === digest.id;
+              const privacyBadge =
+                digest.securityLevel === "private"
+                  ? t("settings.subscriptions.privateLocalBadge")
+                  : digest.cloudPolicy === "cloud_allowed"
+                    ? t("settings.subscriptions.normalCloudBadge")
+                    : t("settings.subscriptions.normalLocalBadge");
+
+              return (
+                <article
+                  key={digest.id}
+                  className="watch-settings-card sub-item-card"
+                  data-testid={`digest-row-${digest.id}`}
+                >
+                  <div className="sub-item-head">
+                    <div className="sub-item-title">
+                      <strong>{digest.name}</strong>
+                      <span
+                        className={`sub-pill ${
+                          digest.enabled
+                            ? "sub-status-active"
+                            : "sub-status-paused"
+                        }`}
+                        data-testid={`digest-status-${digest.id}`}
+                      >
+                        {digest.enabled
+                          ? t("settings.subscriptions.digests.status.enabled")
+                          : t("settings.subscriptions.digests.status.paused")}
+                      </span>
+                      <span className="sub-pill">
+                        {formatDigestSchedule(digest)}
+                      </span>
+                      <span className="sub-pill">
+                        {formatDigestScope(digest)}
+                      </span>
+                      <span className="sub-pill">{privacyBadge}</span>
+                    </div>
+                  </div>
+
+                  <div className="sub-item-meta">
+                    <span>
+                      {digest.lastRunAt
+                        ? t("settings.subscriptions.digests.lastRunAt", {
+                            time: formatTime(digest.lastRunAt),
+                          })
+                        : t("settings.subscriptions.digests.neverRun")}
+                    </span>
+                    {digest.nextRunAt ? (
+                      <span>
+                        {t("settings.subscriptions.digests.nextRunAt", {
+                          time: formatTime(digest.nextRunAt),
+                        })}
+                      </span>
+                    ) : null}
+                    {digest.latestRun ? (
+                      <span>
+                        {t("settings.subscriptions.digests.latestSummary", {
+                          status: t(
+                            digestRunStatusKey(digest.latestRun.status),
+                          ),
+                          sources: digest.latestRun.sourceItemCount,
+                          cited: digest.latestRun.citedItemCount,
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {digest.lastErrorMessage ? (
+                    <p className="field-error">{digest.lastErrorMessage}</p>
+                  ) : null}
+
+                  <div className="sub-inline-actions">
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      data-testid={`digest-run-${digest.id}`}
+                      disabled={Boolean(runningDigestIds[digest.id])}
+                      onClick={() => void handleRunDigestNow(digest)}
+                    >
+                      {runningDigestIds[digest.id]
+                        ? t("settings.subscriptions.digests.action.running")
+                        : t("settings.subscriptions.digests.action.runNow")}
+                    </button>
+                    {digest.lastDigestItemId && onOpenItem ? (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        data-testid={`digest-open-latest-${digest.id}`}
+                        onClick={() => onOpenItem(digest.lastDigestItemId!)}
+                      >
+                        {t("settings.subscriptions.digests.action.openLatest")}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      data-testid={`digest-toggle-${digest.id}`}
+                      disabled={busy}
+                      onClick={() => void handleToggleDigestEnabled(digest)}
+                    >
+                      {digest.enabled
+                        ? t("settings.subscriptions.action.pause")
+                        : t("settings.subscriptions.action.resume")}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      data-testid={`digest-edit-${digest.id}`}
+                      onClick={() => openEditDigestForm(digest)}
+                    >
+                      {t("settings.subscriptions.action.edit")}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      data-testid={`digest-runs-${digest.id}`}
+                      onClick={() => void handleToggleDigestRuns(digest)}
+                    >
+                      {showRuns
+                        ? t("settings.subscriptions.action.hideRuns")
+                        : t("settings.subscriptions.action.runs")}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button sub-danger-btn"
+                      data-testid={`digest-delete-${digest.id}`}
+                      onClick={() => {
+                        setDigestDeleteTarget(digest);
+                        setDigestDeleteItemsToo(false);
+                      }}
+                    >
+                      {t("settings.subscriptions.action.delete")}
+                    </button>
+                  </div>
+
+                  {isDeleting ? (
+                    <div
+                      className="sub-delete-confirm"
+                      data-testid={`digest-delete-confirm-${digest.id}`}
+                    >
+                      <p>
+                        {t("settings.subscriptions.digests.deleteConfirmPrompt", {
+                          name: digest.name,
+                        })}
+                      </p>
+                      <label className="watch-check-row">
+                        <input
+                          type="checkbox"
+                          data-testid={`digest-delete-items-checkbox-${digest.id}`}
+                          checked={digestDeleteItemsToo}
+                          onChange={(event) =>
+                            setDigestDeleteItemsToo(event.target.checked)
+                          }
+                        />
+                        <span>
+                          {t("settings.subscriptions.digests.deleteItemsCheckbox")}
+                        </span>
+                      </label>
+                      <div className="sub-inline-actions">
+                        <button
+                          type="button"
+                          className="primary-button"
+                          data-testid={`digest-delete-confirm-btn-${digest.id}`}
+                          disabled={busy}
+                          onClick={() => void handleConfirmDeleteDigest()}
+                        >
+                          {t("settings.subscriptions.deleteConfirmBtn")}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-button"
+                          onClick={() => setDigestDeleteTarget(null)}
+                        >
+                          {t("settings.subscriptions.cancelBtn")}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {showRuns ? (
+                    <div
+                      className="sub-runs-box"
+                      data-testid={`digest-runs-list-${digest.id}`}
+                    >
+                      <strong>
+                        {t("settings.subscriptions.digests.runsHeading")}
+                      </strong>
+                      {runs.length === 0 ? (
+                        <p className="settings-hint">
+                          {t("settings.subscriptions.runsEmpty")}
+                        </p>
+                      ) : (
+                        <ul>
+                          {runs.map((run) => (
+                            <li key={run.id}>
+                              <span>{t(digestRunStatusKey(run.status))}</span>
+                              <span>
+                                {run.generationMode === "llm"
+                                  ? t("settings.subscriptions.digests.mode.llm")
+                                  : t(
+                                      "settings.subscriptions.digests.mode.localExtractive",
+                                    )}
+                              </span>
+                              <span>{formatTime(run.startedAt)}</span>
+                              <span>
+                                {t("settings.subscriptions.digests.runStats", {
+                                  sources: run.sourceItemCount,
+                                  cited: run.citedItemCount,
+                                })}
+                              </span>
+                              {run.excludedPrivateCount > 0 ? (
+                                <span>
+                                  {t(
+                                    "settings.subscriptions.digests.runExcludedPrivate",
+                                    { count: run.excludedPrivateCount },
+                                  )}
+                                </span>
+                              ) : null}
+                              {run.errorMessage ? (
+                                <span className="field-error">
+                                  {run.errorMessage}
+                                </span>
+                              ) : null}
+                              {run.digestItemId && onOpenItem ? (
+                                <button
+                                  type="button"
+                                  className="ghost-button compact-btn"
+                                  data-testid={`digest-run-open-${run.id}`}
+                                  onClick={() => onOpenItem(run.digestItemId!)}
+                                >
+                                  {t(
+                                    "settings.subscriptions.digests.action.openDigest",
+                                  )}
+                                </button>
+                              ) : null}
                             </li>
                           ))}
                         </ul>

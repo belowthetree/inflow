@@ -59,7 +59,7 @@ pub use inflow_domain::{
 };
 pub use inflow_jobs::models::Job;
 pub use inflow_pipeline::Narrative;
-pub use inflow_rag::{AnswerMode, SearchMode};
+pub use inflow_rag::{AnswerMode, ChatProvider, ChatReply, SearchMode};
 pub use inflow_storage::platform::preferred_ui_languages;
 
 /// Returns `true` when `text` consists solely of a single HTTP(S) URL or

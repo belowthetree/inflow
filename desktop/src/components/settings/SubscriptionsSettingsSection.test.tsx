@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { DesktopBridgeError } from "../../bridge/DesktopBridge";
 import { MockDesktopBridge } from "../../bridge/MockDesktopBridge";
 import { createBridgeStub } from "../../test/bridgeStub";
 import { SubscriptionsSettingsSection } from "./SubscriptionsSettingsSection";
@@ -243,6 +244,270 @@ describe("SubscriptionsSettingsSection", () => {
         "新增收入 1 条",
       );
       expect(onLibraryMutated).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("supports creating, running (opening latest & run history), pausing, and deleting AI subscription digests", async () => {
+    const user = userEvent.setup();
+    const mockBridge = new MockDesktopBridge({ seed: false, latencyMs: 0 });
+    const sub = await mockBridge.createSubscription({
+      kind: "rss_atom",
+      name: "Rust Release Blog",
+      config: {
+        url: "https://blog.rust-lang.org/feed.xml",
+        contentMode: "feed_content",
+        allowPrivateNetwork: false,
+        filters: {
+          includeKeywords: [],
+          excludeKeywords: [],
+          allowedSenders: [],
+          blockedSenders: [],
+          requireListUnsubscribe: false,
+        },
+        initialMaxItems: 20,
+        followItemUpdates: false,
+      },
+      defaultCategory: "技术",
+      defaultTags: ["rust"],
+      syncImmediately: true,
+    });
+
+    const onRefresh = vi.fn();
+    const onLibraryMutated = vi.fn();
+    const onOpenItem = vi.fn();
+
+    render(
+      <SubscriptionsSettingsSection
+        active
+        bridge={mockBridge}
+        onRefresh={onRefresh}
+        onLibraryMutated={onLibraryMutated}
+        onOpenItem={onOpenItem}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("digest-section");
+    await user.click(screen.getByTestId("digest-new-btn"));
+
+    // Selecting private security forces cloud_policy = local_only and disables dropdown
+    await user.selectOptions(
+      screen.getByTestId("digest-security-select"),
+      "private",
+    );
+    expect(screen.getByTestId("digest-cloud-select")).toHaveValue("local_only");
+    expect(screen.getByTestId("digest-cloud-select")).toBeDisabled();
+    await user.selectOptions(
+      screen.getByTestId("digest-security-select"),
+      "normal",
+    );
+
+    await user.type(screen.getByTestId("digest-name-input"), "Rust Weekly");
+    await user.selectOptions(
+      screen.getByTestId("digest-scope-select"),
+      "subscriptions",
+    );
+    await user.click(screen.getByTestId(`digest-scope-sub-${sub.id}`));
+    await user.selectOptions(
+      screen.getByTestId("digest-cadence-select"),
+      "weekly",
+    );
+    await user.selectOptions(screen.getByTestId("digest-weekday-select"), "5");
+    await user.type(screen.getByTestId("digest-prompt-input"), "Focus on std");
+    await user.click(screen.getByTestId("digest-form-save"));
+
+    expect(await screen.findByTestId("sub-notice")).toHaveTextContent(
+      "已创建订阅简报计划",
+    );
+    const digests = await mockBridge.listSubscriptionDigests();
+    expect(digests).toHaveLength(1);
+    const digest = digests[0];
+    expect(digest.scopeSubscriptionIds).toEqual([sub.id]);
+    expect(digest.cadence).toBe("weekly");
+    expect(digest.scheduleWeekday).toBe(5);
+
+    // Run digest immediately and verify library mutation + clickable latest digest
+    await user.click(await screen.findByTestId(`digest-run-${digest.id}`));
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-notice")).toHaveTextContent(
+        "已生成简报",
+      );
+      expect(onLibraryMutated).toHaveBeenCalledTimes(1);
+    });
+    const openLatestBtn = await screen.findByTestId(
+      `digest-open-latest-${digest.id}`,
+    );
+    await user.click(openLatestBtn);
+    expect(onOpenItem).toHaveBeenCalledTimes(1);
+    const generatedItemId = onOpenItem.mock.calls[0]?.[0] as string;
+    const loadedItem = await mockBridge.getItem(generatedItemId);
+    expect(loadedItem).not.toBeNull();
+    expect(loadedItem?.digestMeta?.digestId).toBe(digest.id);
+    expect(loadedItem?.digestMeta?.citations).toHaveLength(1);
+
+    // Inspect run history drawer & open item from run row
+    await user.click(screen.getByTestId(`digest-runs-${digest.id}`));
+    const runsBox = await screen.findByTestId(`digest-runs-list-${digest.id}`);
+    expect(runsBox).toHaveTextContent("成功");
+    expect(runsBox).toHaveTextContent("来源 1 / 引用 1");
+
+    // Pause then delete including generated digest items (leaving source article intact)
+    await user.click(screen.getByTestId(`digest-toggle-${digest.id}`));
+    expect(await screen.findByTestId(`digest-status-${digest.id}`)).toHaveTextContent(
+      "已暂停",
+    );
+
+    await user.click(screen.getByTestId(`digest-delete-${digest.id}`));
+    await user.click(
+      await screen.findByTestId(`digest-delete-items-checkbox-${digest.id}`),
+    );
+    await user.click(screen.getByTestId(`digest-delete-confirm-btn-${digest.id}`));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-notice")).toHaveTextContent(
+        "同时清理 1 篇简报条目",
+      );
+    });
+    expect(await mockBridge.listSubscriptionDigests()).toHaveLength(0);
+    // Original subscribed article must remain untouched
+    const listAfter = await mockBridge.searchItems({});
+    expect(listAfter.items.some((it) => it.title.includes("Rust Release Blog"))).toBe(
+      true,
+    );
+  });
+
+  it("preserves created schedule when runImmediately fails and lets user retry without duplicating", async () => {
+    const user = userEvent.setup();
+    const mockBridge = new MockDesktopBridge({ seed: false, latencyMs: 0 });
+    await mockBridge.createSubscription({
+      kind: "rss_atom",
+      name: "Retry Source Feed",
+      config: {
+        url: "https://example.org/feed.xml",
+        contentMode: "feed_content",
+        allowPrivateNetwork: false,
+        filters: {
+          includeKeywords: [],
+          excludeKeywords: [],
+          allowedSenders: [],
+          blockedSenders: [],
+          requireListUnsubscribe: false,
+        },
+        initialMaxItems: 20,
+        followItemUpdates: false,
+      },
+      defaultTags: [],
+      syncImmediately: true,
+    });
+
+    const origRun = mockBridge.runSubscriptionDigestNow.bind(mockBridge);
+    vi.spyOn(mockBridge, "runSubscriptionDigestNow")
+      .mockRejectedValueOnce(
+        new DesktopBridgeError("远端大模型超时", "internal_error"),
+      )
+      .mockImplementation((input) => origRun(input));
+
+    render(
+      <SubscriptionsSettingsSection
+        active
+        bridge={mockBridge}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("digest-section");
+    await user.click(screen.getByTestId("digest-new-btn"));
+    await user.type(screen.getByTestId("digest-name-input"), "Retryable Brief");
+    await user.click(screen.getByTestId("digest-run-immediately-checkbox"));
+    await user.click(screen.getByTestId("digest-form-save"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("digest-form")).not.toBeInTheDocument();
+      expect(screen.getByTestId("digest-list")).toHaveTextContent(
+        "Retryable Brief",
+      );
+      expect(screen.getByTestId("sub-notice")).toHaveTextContent(
+        "已创建订阅简报计划",
+      );
+      expect(screen.getByTestId("sub-error")).toHaveTextContent(
+        "首次立即生成失败",
+      );
+    });
+
+    const created = (await mockBridge.listSubscriptionDigests())[0];
+    await user.click(await screen.findByTestId(`digest-run-${created.id}`));
+    await waitFor(() => {
+      expect(screen.getByTestId("sub-notice")).toHaveTextContent("已生成简报");
+    });
+    expect(await mockBridge.listSubscriptionDigests()).toHaveLength(1);
+  });
+
+  it("tracks concurrent digest runs per digest ID without premature button re-enable", async () => {
+    const user = userEvent.setup();
+    const mockBridge = new MockDesktopBridge({ seed: false, latencyMs: 0 });
+    const digestA = await mockBridge.createSubscriptionDigest({
+      name: "Digest Alpha",
+      scopeKind: "all",
+      scopeSubscriptionIds: [],
+      cadence: "daily",
+      outputTags: [],
+    });
+    const digestB = await mockBridge.createSubscriptionDigest({
+      name: "Digest Beta",
+      scopeKind: "all",
+      scopeSubscriptionIds: [],
+      cadence: "daily",
+      outputTags: [],
+    });
+
+    const origRun = mockBridge.runSubscriptionDigestNow.bind(mockBridge);
+    const resolvers = new Map<string, () => void>();
+    vi.spyOn(mockBridge, "runSubscriptionDigestNow").mockImplementation(
+      (input) =>
+        new Promise((resolve, reject) => {
+          resolvers.set(input.digestId, () => {
+            void origRun(input).then(resolve, reject);
+          });
+        }),
+    );
+
+    render(
+      <SubscriptionsSettingsSection
+        active
+        bridge={mockBridge}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const runBtnA = await screen.findByTestId(`digest-run-${digestA.id}`);
+    const runBtnB = await screen.findByTestId(`digest-run-${digestB.id}`);
+
+    await user.click(runBtnA);
+    await user.click(runBtnB);
+
+    await waitFor(() => {
+      expect(runBtnA).toBeDisabled();
+      expect(runBtnB).toBeDisabled();
+      expect(runBtnA).toHaveTextContent("生成中…");
+      expect(runBtnB).toHaveTextContent("生成中…");
+    });
+
+    // Finish A while B is still in flight; B must stay disabled.
+    resolvers.get(digestA.id)?.();
+    await waitFor(() => {
+      expect(runBtnA).not.toBeDisabled();
+      expect(runBtnA).toHaveTextContent("立即生成");
+    });
+    expect(runBtnB).toBeDisabled();
+    expect(runBtnB).toHaveTextContent("生成中…");
+
+    // Finish B.
+    resolvers.get(digestB.id)?.();
+    await waitFor(() => {
+      expect(runBtnB).not.toBeDisabled();
+      expect(runBtnB).toHaveTextContent("立即生成");
     });
   });
 });

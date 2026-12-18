@@ -12,6 +12,7 @@ import type { Model3dSummary } from "./Model3dSummary";
 import type { SecurityLevel } from "./SecurityLevel";
 import type { SnapshotPreviewMeta } from "./SnapshotPreviewMeta";
 import type { StorageMode } from "./StorageMode";
+import type { SubscriptionDigestMetaDto } from "./SubscriptionDigestMetaDto";
 
 export type LibraryItem = { id: string, title: string, primaryType: ItemType, content: string, 
 /**
@@ -62,7 +63,11 @@ linkedWebpages?: Array<LinkedWebpageSummary>,
 /**
  * Structured email envelope and attachment manifest for `primary_type = "email"` items.
  */
-emailMeta?: EmailItemMetaDto, createdAt: string, updatedAt: string, revision: number, 
+emailMeta?: EmailItemMetaDto, 
+/**
+ * Periodic subscription digest provenance and clickable citations (`source_app = "subscription_digest"`).
+ */
+digestMeta?: SubscriptionDigestMetaDto, createdAt: string, updatedAt: string, revision: number, 
 /**
  * Soft-deletion timestamp; only populated by `include_deleted` reads.
  */

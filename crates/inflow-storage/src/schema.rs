@@ -24,7 +24,7 @@
 //! still hold at the storage boundary.
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 15;
+pub const SCHEMA_VERSION: i32 = 16;
 
 /// Maximum Unicode scalar / SQLite length accepted by `narratives.purpose`
 /// (matches `inflow-pipeline`'s `max_purpose_chars` option upper bound).
@@ -666,6 +666,90 @@ pub(crate) const SUBSCRIPTIONS_DDL: &str = "
     );
     CREATE INDEX IF NOT EXISTS idx_subscription_runs_sub
         ON subscription_runs(subscription_id, started_at DESC);
+";
+
+/// Scheduled AI subscription digest definitions and execution audit runs,
+/// introduced in schema v16 (Phase 3).
+pub(crate) const SUBSCRIPTION_DIGESTS_DDL: &str = "
+    CREATE TABLE IF NOT EXISTS subscription_digests (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        scope_kind TEXT NOT NULL,
+        scope_subscription_ids_json TEXT NOT NULL DEFAULT '[]',
+        scope_value TEXT,
+        cadence TEXT NOT NULL DEFAULT 'daily',
+        schedule_hour INTEGER NOT NULL DEFAULT 9,
+        schedule_minute INTEGER NOT NULL DEFAULT 0,
+        schedule_weekday INTEGER NOT NULL DEFAULT 1,
+        tz_offset_minutes INTEGER NOT NULL DEFAULT 480,
+        max_source_items INTEGER NOT NULL DEFAULT 30,
+        skip_when_empty INTEGER NOT NULL DEFAULT 1,
+        custom_prompt TEXT,
+        security_level TEXT NOT NULL DEFAULT 'normal',
+        cloud_policy TEXT NOT NULL DEFAULT 'cloud_allowed',
+        output_category TEXT,
+        output_tags_json TEXT NOT NULL DEFAULT '[]',
+        last_run_at INTEGER,
+        last_window_end_at INTEGER,
+        next_run_at INTEGER,
+        last_digest_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        last_error_code TEXT,
+        last_error_message TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        CHECK (length(id) = 36),
+        CHECK (length(trim(name)) BETWEEN 1 AND 120),
+        CHECK (enabled IN (0, 1)),
+        CHECK (scope_kind IN ('all', 'subscriptions', 'category', 'tag')),
+        CHECK (json_valid(scope_subscription_ids_json)),
+        CHECK (cadence IN ('daily', 'weekly')),
+        CHECK (schedule_hour BETWEEN 0 AND 23),
+        CHECK (schedule_minute BETWEEN 0 AND 59),
+        CHECK (schedule_weekday BETWEEN 1 AND 7),
+        CHECK (tz_offset_minutes BETWEEN -720 AND 840),
+        CHECK (max_source_items BETWEEN 1 AND 100),
+        CHECK (skip_when_empty IN (0, 1)),
+        CHECK (custom_prompt IS NULL OR length(custom_prompt) <= 500),
+        CHECK (security_level IN ('normal', 'private')),
+        CHECK (cloud_policy IN ('local_only', 'cloud_allowed')),
+        CHECK (NOT (security_level = 'private' AND cloud_policy = 'cloud_allowed')),
+        CHECK (json_valid(output_tags_json)),
+        CHECK (last_digest_item_id IS NULL OR length(last_digest_item_id) = 36)
+    );
+    CREATE INDEX IF NOT EXISTS idx_subscription_digests_schedule
+        ON subscription_digests(enabled, next_run_at);
+
+    CREATE TABLE IF NOT EXISTS subscription_digest_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        digest_id TEXT NOT NULL REFERENCES subscription_digests(id) ON DELETE CASCADE,
+        trigger TEXT NOT NULL,
+        status TEXT NOT NULL,
+        generation_mode TEXT NOT NULL DEFAULT 'llm',
+        window_start_at INTEGER NOT NULL,
+        window_end_at INTEGER NOT NULL,
+        source_item_count INTEGER NOT NULL DEFAULT 0,
+        cited_item_count INTEGER NOT NULL DEFAULT 0,
+        excluded_private_count INTEGER NOT NULL DEFAULT 0,
+        digest_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        model_id TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        duration_ms INTEGER,
+        CHECK (length(id) = 36),
+        CHECK (length(digest_id) = 36),
+        CHECK (trigger IN ('schedule', 'manual', 'wake')),
+        CHECK (status IN ('running', 'succeeded', 'skipped_empty', 'failed', 'skipped_power')),
+        CHECK (generation_mode IN ('llm', 'local_extractive')),
+        CHECK (window_end_at >= window_start_at),
+        CHECK (source_item_count >= 0 AND cited_item_count >= 0 AND excluded_private_count >= 0),
+        CHECK (digest_item_id IS NULL OR length(digest_item_id) = 36),
+        CHECK (duration_ms IS NULL OR duration_ms >= 0)
+    );
+    CREATE INDEX IF NOT EXISTS idx_subscription_digest_runs_digest
+        ON subscription_digest_runs(digest_id, started_at DESC);
 ";
 
 /// Ordered DDL statements for a fresh database.
@@ -1434,6 +1518,7 @@ pub(crate) const STATEMENTS: &[&str] = &[
     WATCH_TARGETS_DDL,
     ITEM_LINKS_DDL,
     SUBSCRIPTIONS_DDL,
+    SUBSCRIPTION_DIGESTS_DDL,
 ];
 
 /// Every table created by [`STATEMENTS`], including the two FTS5 virtual tables.
@@ -1488,4 +1573,6 @@ pub const TABLES: &[&str] = &[
     "subscriptions",
     "subscription_items",
     "subscription_runs",
+    "subscription_digests",
+    "subscription_digest_runs",
 ];

@@ -13,16 +13,22 @@ use std::thread;
 use std::time::Duration;
 
 use inflow_core::dto::{
-    CaptureUrlInput, CreateSubscriptionInput, DeleteSubscriptionInput, DiscoverFeedsInput,
-    ImportOpmlInput, ListSubscriptionRunsInput, SubscriptionCredentialInput,
+    CaptureUrlInput, CreateSubscriptionDigestInput, CreateSubscriptionInput,
+    DeleteSubscriptionDigestInput, DeleteSubscriptionInput, DiscoverFeedsInput, ImportOpmlInput,
+    ListSubscriptionDigestRunsInput, ListSubscriptionRunsInput, RunSubscriptionDigestInput,
+    SubscriptionAutoPipelineMode, SubscriptionCredentialInput, SubscriptionDigestCadence,
+    SubscriptionDigestGenerationMode, SubscriptionDigestRunStatus, SubscriptionDigestScopeKind,
     SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto, SubscriptionFeedConfigDto,
     SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionImapSecurity,
     SubscriptionKind, SubscriptionRunStatus, SubscriptionSettings, SubscriptionStatus,
-    TestSubscriptionInput, UpdateSubscriptionInput,
+    TestSubscriptionInput, UpdateSubscriptionDigestInput, UpdateSubscriptionInput,
 };
 use inflow_core::webpage::ReqwestWebpageTransport;
-use inflow_core::{IwCore, PowerEvent, PowerListenerHandle, PowerMonitor, PowerState};
-use inflow_domain::enums::{CloudPolicy, ItemType, JobStatus, JobType, SecurityLevel};
+use inflow_core::{
+    AiOutputLanguage, ChatProvider, ChatReply, IwCore, PowerEvent, PowerListenerHandle,
+    PowerMonitor, PowerState,
+};
+use inflow_domain::enums::{CloudPolicy, ItemFormat, ItemType, JobStatus, JobType, SecurityLevel};
 use inflow_domain::ErrorCode;
 use inflow_testkit::TempDataDir;
 
@@ -61,6 +67,7 @@ impl SubTestServer {
                     Ok((mut stream, _)) => {
                         let handler = Arc::clone(&handler);
                         thread::spawn(move || {
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                             let mut buf = [0u8; 4096];
                             let mut received = Vec::new();
@@ -2644,4 +2651,1731 @@ fn email_default_poll_interval_is_600_and_changing_server_or_account_resets_curs
     let s3 = core.sync_subscription_now(&email_sub.id).unwrap();
     assert_eq!(s3.run.ingested_count, 1);
     assert!(!core.search("Bob Lower UID 5", 5).unwrap().is_empty());
+}
+
+// =========================================================================
+// Phase 3: AI Periodic Subscription Digest Tests
+// =========================================================================
+
+type CapturedChatCalls = Arc<Mutex<Vec<Vec<serde_json::Map<String, serde_json::Value>>>>>;
+
+struct RecordingDigestChatProvider {
+    remote: bool,
+    calls: CapturedChatCalls,
+    reply_text: Mutex<String>,
+}
+
+impl RecordingDigestChatProvider {
+    fn new(remote: bool, reply_text: &str) -> Self {
+        Self {
+            remote,
+            calls: Arc::new(Mutex::new(Vec::new())),
+            reply_text: Mutex::new(reply_text.to_owned()),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+impl ChatProvider for RecordingDigestChatProvider {
+    fn provider_id(&self) -> &str {
+        if self.remote {
+            "mock_remote"
+        } else {
+            "ollama"
+        }
+    }
+
+    fn model(&self) -> &str {
+        "mock-digest-model"
+    }
+
+    fn supports_tools(&self) -> bool {
+        false
+    }
+
+    fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn chat(
+        &self,
+        messages: &[serde_json::Map<String, serde_json::Value>],
+        _tools: Option<&[serde_json::Map<String, serde_json::Value>]>,
+    ) -> inflow_core::Result<ChatReply> {
+        self.calls.lock().unwrap().push(messages.to_vec());
+        Ok(ChatReply {
+            text: Some(self.reply_text.lock().unwrap().clone()),
+            tool_calls: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn digest_crud_validation_enforces_privacy_scope_and_schedule_bounds() {
+    let (_dir, core) = open_test_core();
+
+    // private + cloud_allowed must be refused
+    let err = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Invalid Private Cloud".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(9),
+            schedule_minute: Some(0),
+            schedule_weekday: None,
+            tz_offset_minutes: Some(480),
+            max_source_items: None,
+            skip_when_empty: None,
+            custom_prompt: None,
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .expect_err("private + cloud_allowed must fail validation");
+    assert_eq!(err.code(), ErrorCode::ValidationError);
+
+    // secret security level must be rejected
+    let sec_err = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Secret Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: None,
+            schedule_minute: None,
+            schedule_weekday: None,
+            tz_offset_minutes: None,
+            max_source_items: None,
+            skip_when_empty: None,
+            custom_prompt: None,
+            security_level: Some(SecurityLevel::Secret),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .expect_err("secret must fail");
+    assert_eq!(sec_err.code(), ErrorCode::SecretNotSupported);
+
+    // invalid hour, weekday, tz, max_items, and scope checks
+    let bad_hour = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Bad Hour".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(24),
+            schedule_minute: None,
+            schedule_weekday: None,
+            tz_offset_minutes: None,
+            max_source_items: None,
+            skip_when_empty: None,
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap_err();
+    assert_eq!(bad_hour.code(), ErrorCode::ValidationError);
+
+    let bad_scope = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Empty Sub Scope".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::Subscriptions,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: None,
+            schedule_minute: None,
+            schedule_weekday: None,
+            tz_offset_minutes: None,
+            max_source_items: None,
+            skip_when_empty: None,
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap_err();
+    assert_eq!(bad_scope.code(), ErrorCode::ValidationError);
+
+    // Valid private digest omits cloud_policy -> auto-locks to local_only and populates next_run_at
+    let created = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Private Research Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Weekly,
+            schedule_hour: Some(8),
+            schedule_minute: Some(30),
+            schedule_weekday: Some(5),
+            tz_offset_minutes: Some(480),
+            max_source_items: Some(25),
+            skip_when_empty: Some(true),
+            custom_prompt: Some("Highlight systems papers".to_owned()),
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: None,
+            output_category: Some("Tech".to_owned()),
+            output_tags: vec!["brief".to_owned()],
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+    assert_eq!(created.security_level, SecurityLevel::Private);
+    assert_eq!(created.cloud_policy, CloudPolicy::LocalOnly);
+    assert!(created.next_run_at.is_some());
+
+    let updated = core
+        .update_subscription_digest(UpdateSubscriptionDigestInput {
+            id: created.id.clone(),
+            enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!updated.enabled);
+    assert!(updated.next_run_at.is_none());
+}
+
+#[test]
+fn local_extractive_digest_ingests_feed_and_email_with_citations_and_embed_only_job() {
+    let rss_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel>
+      <title>Digest Feed</title>
+      <item>
+        <guid>df-1</guid>
+        <title>Async Runtime Benchmark</title>
+        <link>__BASE__/posts/async-bench</link>
+        <description><![CDATA[<p>Work-stealing latency dropped by 18%.</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 09:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        if req.path == "/feed.xml" {
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                rss_xml.replace("__BASE__", &base).into_bytes(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let mut boxes = std::collections::BTreeMap::new();
+    boxes.insert(
+        "INBOX".to_owned(),
+        CoreMockMailbox {
+            uid_validity: 31,
+            messages: vec![CoreMockEmail {
+                uid: 101,
+                internal_date: "17-Dec-2026 10:00:00 +0000",
+                raw: build_plain_email(
+                    "digest-mail-101@example.com",
+                    "newsletter@example.com",
+                    "Weekly Database Dispatch",
+                    "SQLite WAL concurrency patterns for desktop apps.",
+                    "",
+                ),
+            }],
+        },
+    );
+    let imap_srv = CoreMockImapServer::start("reader@example.com", "pw", boxes);
+
+    let (_dir, core) = open_test_core();
+    let feed_sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Digest Feed".to_owned(),
+            config: Some(default_feed_cfg(server.url("/feed.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    let email_sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::EmailImap,
+            name: "Digest Mailbox".to_owned(),
+            config: None,
+            email_config: Some(SubscriptionEmailConfigDto {
+                host: "127.0.0.1".to_owned(),
+                port: imap_srv.port,
+                security: SubscriptionImapSecurity::PlaintextLocalOnly,
+                allow_private_network: true,
+                ..Default::default()
+            }),
+            credential: Some(SubscriptionCredentialInput::ImapPassword {
+                username: "reader@example.com".to_owned(),
+                password: "pw".to_owned(),
+            }),
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+
+    assert_eq!(
+        core.sync_subscription_now(&feed_sub.id)
+            .unwrap()
+            .run
+            .ingested_count,
+        1
+    );
+    assert_eq!(
+        core.sync_subscription_now(&email_sub.id)
+            .unwrap()
+            .run
+            .ingested_count,
+        1
+    );
+
+    let digest = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Morning Synthesis".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(9),
+            schedule_minute: Some(0),
+            schedule_weekday: None,
+            tz_offset_minutes: Some(480),
+            max_source_items: Some(20),
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: vec!["briefing".to_owned()],
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+
+    let run_res = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: digest.id.clone(),
+            lookback_hours: Some(48),
+        })
+        .unwrap();
+    assert_eq!(run_res.run.status, SubscriptionDigestRunStatus::Succeeded);
+    assert_eq!(
+        run_res.run.generation_mode,
+        SubscriptionDigestGenerationMode::LocalExtractive
+    );
+    assert_eq!(run_res.run.source_item_count, 2);
+    assert_eq!(run_res.run.cited_item_count, 2);
+    assert_eq!(run_res.enqueued_jobs, 1);
+
+    let digest_item_id = run_res.digest_item_id.expect("digest item created");
+    let item = core
+        .get_item(&digest_item_id)
+        .unwrap()
+        .expect("item exists");
+    assert_eq!(item.primary_type, ItemType::Note);
+    assert_eq!(item.format, Some(ItemFormat::Markdown));
+    assert_eq!(item.security_level, SecurityLevel::Normal);
+    assert_eq!(item.cloud_policy, CloudPolicy::CloudAllowed);
+    assert_eq!(
+        item.source.label_kind.as_deref(),
+        Some("subscription_digest")
+    );
+    assert_eq!(item.source.label, "Morning Synthesis");
+    assert_eq!(
+        item.source.location, None,
+        "internal digest uri stays hidden"
+    );
+
+    let meta = item.digest_meta.expect("digest_meta populated");
+    assert_eq!(meta.citations.len(), 2);
+    assert!(meta.citations.iter().all(|c| c.cited));
+    for c in &meta.citations {
+        assert!(
+            core.get_item(&c.item_id).unwrap().is_some(),
+            "citation item_id {} must exist",
+            c.item_id
+        );
+    }
+
+    // Must enqueue ONLY EmbedDocument (never ProcessPipeline)
+    let jobs_payload = core.list_jobs(None, Some(&digest_item_id), 20, 0).unwrap();
+    let job_rows = jobs_payload["jobs"].as_array().expect("jobs array");
+    assert_eq!(job_rows.len(), 1);
+    assert_eq!(job_rows[0]["type"], "embed_document");
+
+    // Generated digest is FTS5 searchable
+    let search_hits = core.search("Async Runtime Benchmark", 10).unwrap();
+    assert!(
+        search_hits.iter().any(|h| h.id == digest_item_id),
+        "generated digest must be indexed into FTS5"
+    );
+}
+
+#[test]
+fn remote_llm_digest_honors_language_filters_private_items_and_sanitizes_citations() {
+    let public_rss = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Cloud Feed</title>
+      <item>
+        <guid>c-1</guid>
+        <title>Cloud Article One</title>
+        <link>__BASE__/posts/one</link>
+        <description><![CDATA[<p>Distributed storage insights.</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 08:00:00 +0000</pubDate>
+      </item>
+      <item>
+        <guid>c-2</guid>
+        <title>Cloud Article Two</title>
+        <link>__BASE__/posts/two</link>
+        <description><![CDATA[<p>Query planner internals.</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 09:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+    let private_rss = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Private Feed</title>
+      <item>
+        <guid>p-1</guid>
+        <title>Internal Secrets Note</title>
+        <link>__BASE__/posts/secret</link>
+        <description><![CDATA[<p>TOP_SECRET_LOCAL_ONLY_PAYLOAD</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 10:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        match req.path.as_str() {
+            "/cloud.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                public_rss.replace("__BASE__", &base).into_bytes(),
+            ),
+            "/private.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                private_rss.replace("__BASE__", &base).into_bytes(),
+            ),
+            _ => (404, Vec::new(), Vec::new()),
+        }
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let mock_chat = Arc::new(RecordingDigestChatProvider::new(
+        true,
+        "## Daily Highlights\n\nGreat engineering progress landed in [1], while bogus [99] was hallucinated.\n",
+    ));
+    let dir = TempDataDir::new();
+    let core = IwCore::open(Some(dir.path()))
+        .unwrap()
+        .with_digest_chat_provider(Arc::clone(&mock_chat) as Arc<dyn ChatProvider>, true);
+
+    core.desktop_apply_language_settings(Some(AiOutputLanguage::En), || Ok(()))
+        .unwrap();
+
+    let cloud_sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Cloud Feed".to_owned(),
+            config: Some(default_feed_cfg(server.url("/cloud.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    let private_sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Private Feed".to_owned(),
+            config: Some(default_feed_cfg(server.url("/private.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+
+    core.sync_subscription_now(&cloud_sub.id).unwrap();
+    core.sync_subscription_now(&private_sub.id).unwrap();
+
+    let digest = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Remote LLM Briefing".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(9),
+            schedule_minute: Some(0),
+            schedule_weekday: None,
+            tz_offset_minutes: Some(0),
+            max_source_items: Some(20),
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: Some(SecurityLevel::Normal),
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+
+    let res = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: digest.id.clone(),
+            lookback_hours: Some(48),
+        })
+        .unwrap();
+
+    assert_eq!(mock_chat.call_count(), 1);
+    let recorded = mock_chat.calls.lock().unwrap();
+    let sys_prompt = recorded[0][0]["content"].as_str().unwrap();
+    let usr_prompt = recorded[0][1]["content"].as_str().unwrap();
+    assert!(sys_prompt.contains("Always answer") || sys_prompt.contains("English"));
+    assert!(usr_prompt.contains("\"untrusted_data\""));
+    assert!(
+        !usr_prompt.contains("TOP_SECRET_LOCAL_ONLY_PAYLOAD")
+            && !sys_prompt.contains("TOP_SECRET_LOCAL_ONLY_PAYLOAD"),
+        "local_only/private item content must NEVER reach remote LLM"
+    );
+
+    assert_eq!(
+        res.run.generation_mode,
+        SubscriptionDigestGenerationMode::Llm
+    );
+    assert_eq!(res.run.source_item_count, 2);
+    assert_eq!(res.run.cited_item_count, 1);
+    assert_eq!(res.run.excluded_private_count, 1);
+
+    let item = core
+        .get_item(res.digest_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(!item.content.contains("[99]"));
+    let meta = item.digest_meta.unwrap();
+    assert_eq!(meta.excluded_private_count, 1);
+    assert_eq!(meta.citations.len(), 2);
+    assert!(meta.citations[0].cited);
+    assert!(!meta.citations[1].cited);
+}
+
+#[test]
+fn local_only_digest_never_calls_remote_llm_and_falls_back_to_extractive() {
+    let rss = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Normal Feed</title>
+      <item>
+        <guid>n-1</guid>
+        <title>Systems Engineering Essay</title>
+        <link>__BASE__/posts/sys</link>
+        <description><![CDATA[<p>Deterministic tests eliminate flakiness.</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 08:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        if req.path == "/feed.xml" {
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                rss.replace("__BASE__", &base).into_bytes(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let remote_llm = Arc::new(RecordingDigestChatProvider::new(
+        true,
+        "SHOULD NEVER BE CALLED",
+    ));
+    let dir = TempDataDir::new();
+    let core = IwCore::open(Some(dir.path()))
+        .unwrap()
+        .with_digest_chat_provider(Arc::clone(&remote_llm) as Arc<dyn ChatProvider>, true);
+
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Normal Feed".to_owned(),
+            config: Some(default_feed_cfg(server.url("/feed.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    core.sync_subscription_now(&sub.id).unwrap();
+
+    let digest = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Local Only Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: None,
+            schedule_minute: None,
+            schedule_weekday: None,
+            tz_offset_minutes: None,
+            max_source_items: None,
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: Some(SecurityLevel::Normal),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+
+    let res = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: digest.id,
+            lookback_hours: Some(48),
+        })
+        .unwrap();
+    assert_eq!(remote_llm.call_count(), 0);
+    assert_eq!(
+        res.run.generation_mode,
+        SubscriptionDigestGenerationMode::LocalExtractive
+    );
+    let item = core
+        .get_item(res.digest_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.cloud_policy, CloudPolicy::LocalOnly);
+    assert_eq!(item.digest_meta.unwrap().citations.len(), 1);
+}
+
+#[test]
+fn local_ollama_llm_can_summarize_private_items_and_inherits_private_local_only() {
+    let rss = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Private Local Feed</title>
+      <item>
+        <guid>priv-1</guid>
+        <title>Confidential Architecture Draft</title>
+        <link>__BASE__/posts/arch</link>
+        <description><![CDATA[<p>LOCAL_CONFIDENTIAL_CONTENT</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 08:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        if req.path == "/feed.xml" {
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                rss.replace("__BASE__", &base).into_bytes(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let local_ollama = Arc::new(RecordingDigestChatProvider::new(
+        false,
+        "## Overview\n\nSummarized confidential architecture locally [1].",
+    ));
+    let dir = TempDataDir::new();
+    let core = IwCore::open(Some(dir.path()))
+        .unwrap()
+        .with_digest_chat_provider(Arc::clone(&local_ollama) as Arc<dyn ChatProvider>, false);
+
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Private Local Feed".to_owned(),
+            config: Some(default_feed_cfg(server.url("/feed.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: Some(SecurityLevel::Private),
+            cloud_policy: Some(CloudPolicy::LocalOnly),
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    core.sync_subscription_now(&sub.id).unwrap();
+
+    // Digest itself starts Normal + CloudAllowed; after summarizing Private + LocalOnly source items locally,
+    // the output item automatically tightens to Private + LocalOnly!
+    let digest = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Mixed Local LLM Brief".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: None,
+            schedule_minute: None,
+            schedule_weekday: None,
+            tz_offset_minutes: None,
+            max_source_items: None,
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: Some(SecurityLevel::Normal),
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+
+    let res = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: digest.id,
+            lookback_hours: Some(48),
+        })
+        .unwrap();
+    assert_eq!(local_ollama.call_count(), 1);
+    assert_eq!(
+        res.run.generation_mode,
+        SubscriptionDigestGenerationMode::Llm
+    );
+    assert_eq!(res.run.excluded_private_count, 0);
+    let item = core
+        .get_item(res.digest_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.security_level, SecurityLevel::Private);
+    assert_eq!(item.cloud_policy, CloudPolicy::LocalOnly);
+}
+
+#[test]
+fn digest_scope_dedup_skip_empty_and_explicit_lookback_override() {
+    let shared_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Shared</title>
+      <item>
+        <guid>same-url-1</guid>
+        <title>Shared Release Announcement</title>
+        <link>__BASE__/shared-article</link>
+        <description><![CDATA[<p>Shared across both feeds.</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 08:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+    let finance_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Finance</title>
+      <item>
+        <guid>fin-1</guid>
+        <title>Quarterly Earnings Report</title>
+        <link>__BASE__/earnings</link>
+        <description><![CDATA[<p>Revenue guidance updated.</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 09:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        match req.path.as_str() {
+            "/feed_a.xml" | "/feed_b.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                shared_xml.replace("__BASE__", &base).into_bytes(),
+            ),
+            "/finance.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                finance_xml.replace("__BASE__", &base).into_bytes(),
+            ),
+            _ => (404, Vec::new(), Vec::new()),
+        }
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let (_dir, core) = open_test_core();
+    let sub_a = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Tech Feed A".to_owned(),
+            config: Some(default_feed_cfg(server.url("/feed_a.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: Some("Tech".to_owned()),
+            default_tags: vec!["rust".to_owned()],
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    let sub_b = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Tech Feed B".to_owned(),
+            config: Some(default_feed_cfg(server.url("/feed_b.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: Some("Tech".to_owned()),
+            default_tags: vec!["systems".to_owned()],
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    let sub_fin = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Finance Feed".to_owned(),
+            config: Some(default_feed_cfg(server.url("/finance.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: Some("Finance".to_owned()),
+            default_tags: vec!["markets".to_owned()],
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+
+    core.sync_subscription_now(&sub_a.id).unwrap();
+    core.sync_subscription_now(&sub_b.id).unwrap();
+    core.sync_subscription_now(&sub_fin.id).unwrap();
+
+    // Category scope ("tech") includes sub_a + sub_b, dedups shared item to 1, excludes finance
+    let tech_digest = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Tech Category Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::Category,
+            scope_subscription_ids: Vec::new(),
+            scope_value: Some("tech".to_owned()),
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: None,
+            schedule_minute: None,
+            schedule_weekday: None,
+            tz_offset_minutes: None,
+            max_source_items: None,
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+
+    let r1 = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: tech_digest.id.clone(),
+            lookback_hours: None,
+        })
+        .unwrap();
+    assert_eq!(r1.run.status, SubscriptionDigestRunStatus::Succeeded);
+    assert_eq!(r1.run.source_item_count, 1);
+    let first_item_id = r1.digest_item_id.clone().unwrap();
+
+    // Immediate incremental run has 0 new items since last_window_end_at -> SkippedEmpty, preserves last_digest_item_id
+    let r2 = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: tech_digest.id.clone(),
+            lookback_hours: None,
+        })
+        .unwrap();
+    assert_eq!(r2.run.status, SubscriptionDigestRunStatus::SkippedEmpty);
+    assert!(r2.digest_item_id.is_none());
+    assert_eq!(
+        r2.digest.last_digest_item_id.as_deref(),
+        Some(first_item_id.as_str())
+    );
+
+    // Explicit lookback_hours re-includes window and creates a second digest item
+    let r3 = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: tech_digest.id.clone(),
+            lookback_hours: Some(24),
+        })
+        .unwrap();
+    assert_eq!(r3.run.status, SubscriptionDigestRunStatus::Succeeded);
+    assert_eq!(r3.run.source_item_count, 1);
+    assert_ne!(r3.digest_item_id, Some(first_item_id));
+
+    let runs = core
+        .list_subscription_digest_runs(ListSubscriptionDigestRunsInput {
+            digest_id: tech_digest.id,
+            limit: Some(10),
+            offset: None,
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 3);
+}
+
+#[test]
+fn delete_subscription_digest_only_deletes_generated_items_never_sources() {
+    let rss = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Source Keep</title>
+      <item>
+        <guid>keep-1</guid>
+        <title>Important Original Article</title>
+        <link>__BASE__/posts/orig</link>
+        <description><![CDATA[<p>Must never be deleted when digest is deleted.</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 08:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        if req.path == "/keep.xml" {
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                rss.replace("__BASE__", &base).into_bytes(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let (_dir, core) = open_test_core();
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Source Keep".to_owned(),
+            config: Some(default_feed_cfg(server.url("/keep.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    core.sync_subscription_now(&sub.id).unwrap();
+    let orig_id = core.search("Important Original Article", 5).unwrap()[0]
+        .id
+        .clone();
+
+    let digest = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Disposable Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::Subscriptions,
+            scope_subscription_ids: vec![sub.id.clone()],
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: None,
+            schedule_minute: None,
+            schedule_weekday: None,
+            tz_offset_minutes: None,
+            max_source_items: None,
+            skip_when_empty: Some(false),
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+
+    let d1 = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: digest.id.clone(),
+            lookback_hours: Some(24),
+        })
+        .unwrap()
+        .digest_item_id
+        .unwrap();
+    let d2 = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: digest.id.clone(),
+            lookback_hours: Some(24),
+        })
+        .unwrap()
+        .digest_item_id
+        .unwrap();
+
+    let del = core
+        .delete_subscription_digest(DeleteSubscriptionDigestInput {
+            id: digest.id.clone(),
+            delete_generated_items: true,
+        })
+        .unwrap();
+    assert_eq!(del.deleted_digest_items, 2);
+    assert!(core.get_item(&d1).unwrap().is_none());
+    assert!(core.get_item(&d2).unwrap().is_none());
+    assert!(
+        core.get_item(&orig_id).unwrap().is_some(),
+        "original subscribed item must remain intact"
+    );
+}
+
+#[test]
+fn background_scheduler_fires_due_digest_and_emits_library_mutated_hook() {
+    let rss = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Scheduled Digest Feed</title>
+      <item>
+        <guid>sd-1</guid>
+        <title>Background Scheduler Story</title>
+        <link>__BASE__/posts/bg</link>
+        <description><![CDATA[<p>Triggered automatically when due.</p>]]></description>
+        <pubDate>Thu, 17 Dec 2026 08:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        if req.path == "/sched.xml" {
+            return (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                rss.replace("__BASE__", &base).into_bytes(),
+            );
+        }
+        (404, Vec::new(), Vec::new())
+    });
+    *addr_slot.lock().unwrap() = Some(format!("http://{}", server.addr));
+
+    let hook_hits = Arc::new(AtomicUsize::new(0));
+    let hook_hits_ref = Arc::clone(&hook_hits);
+
+    let dir = TempDataDir::new();
+    let monitor = Arc::new(MockPowerMonitor::new(PowerState {
+        on_ac: true,
+        battery_percent: Some(100),
+        energy_saver: false,
+    }));
+    let core = IwCore::open(Some(dir.path()))
+        .unwrap()
+        .with_power_monitor(monitor);
+    core.set_library_mutated_hook(Arc::new(move || {
+        hook_hits_ref.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Scheduled Digest Feed".to_owned(),
+            config: Some(default_feed_cfg(server.url("/sched.xml"), true)),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: Some(1800),
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: None,
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    core.sync_subscription_now(&sub.id).unwrap();
+    assert_eq!(hook_hits.load(Ordering::SeqCst), 1);
+
+    let digest = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Auto Scheduled Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(9),
+            schedule_minute: Some(0),
+            schedule_weekday: None,
+            tz_offset_minutes: Some(480),
+            max_source_items: None,
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+
+    // Mark digest next_run_at as due in the past and keep subscription far in the future so
+    // only the digest schedule fires in background worker.
+    let now = chrono::Utc::now();
+    let raw_db = inflow_storage::db::Db::open(dir.path().join("infoworld.db")).unwrap();
+    raw_db
+        .write(|tx| {
+            inflow_storage::subscriptions::update_subscription_sync_state(
+                tx,
+                &inflow_storage::subscriptions::SubscriptionSyncStatePatch {
+                    id: sub.id.clone(),
+                    status: SubscriptionStatus::Active,
+                    config_json: None,
+                    cursor_json: "{}".to_owned(),
+                    last_synced_at: Some(now),
+                    next_sync_at: Some(now + chrono::Duration::hours(2)),
+                    consecutive_failures: 0,
+                    backoff_until: None,
+                    last_error_code: None,
+                    last_error_message: None,
+                    updated_at: now,
+                },
+            )?;
+            inflow_storage::subscriptions::update_subscription_digest_state(
+                tx,
+                &inflow_storage::subscriptions::SubscriptionDigestStatePatch {
+                    id: digest.id.clone(),
+                    last_run_at: None,
+                    last_window_end_at: None,
+                    next_run_at: Some(now - chrono::Duration::seconds(10)),
+                    last_digest_item_id: None,
+                    last_error_code: None,
+                    last_error_message: None,
+                    updated_at: now,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    drop(raw_db);
+
+    core.start_worker().expect("start worker");
+    let mut fired = false;
+    for _ in 0..40 {
+        if hook_hits.load(Ordering::SeqCst) >= 2 {
+            fired = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    core.stop_worker().expect("stop worker");
+    assert!(
+        fired,
+        "background SubscriptionService must fire due digest schedule and invoke library_mutated_hook"
+    );
+
+    let after = core
+        .list_subscription_digests()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == digest.id)
+        .unwrap();
+    assert!(after.last_digest_item_id.is_some());
+    assert!(after.next_run_at.is_some());
+}
+
+struct FailingRemoteDigestChatProvider {
+    model_name: String,
+    error_message: String,
+}
+
+impl ChatProvider for FailingRemoteDigestChatProvider {
+    fn provider_id(&self) -> &str {
+        "mock_remote"
+    }
+
+    fn model(&self) -> &str {
+        &self.model_name
+    }
+
+    fn supports_tools(&self) -> bool {
+        false
+    }
+
+    fn is_remote(&self) -> bool {
+        true
+    }
+
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn chat(
+        &self,
+        _messages: &[serde_json::Map<String, serde_json::Value>],
+        _tools: Option<&[serde_json::Map<String, serde_json::Value>]>,
+    ) -> inflow_core::Result<ChatReply> {
+        Err(inflow_core::IwError::internal(&self.error_message))
+    }
+}
+
+struct LockHijackingChatProvider {
+    db_path: std::path::PathBuf,
+    digest_id: String,
+}
+
+impl ChatProvider for LockHijackingChatProvider {
+    fn provider_id(&self) -> &str {
+        "ollama"
+    }
+
+    fn model(&self) -> &str {
+        "mock-local-model"
+    }
+
+    fn supports_tools(&self) -> bool {
+        false
+    }
+
+    fn is_remote(&self) -> bool {
+        false
+    }
+
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn chat(
+        &self,
+        _messages: &[serde_json::Map<String, serde_json::Value>],
+        _tools: Option<&[serde_json::Map<String, serde_json::Value>]>,
+    ) -> inflow_core::Result<ChatReply> {
+        let lock_name = format!("subscription.digest.{}", self.digest_id);
+        let hijack_db = inflow_storage::db::Db::open(&self.db_path).expect("open hijack db");
+        hijack_db
+            .write(|tx| {
+                tx.execute_batch(&format!(
+                    "UPDATE locks
+                     SET owner_id = '11111111-1111-4111-8111-111111111111',
+                         fencing_token = fencing_token + 1
+                     WHERE name = '{lock_name}'"
+                ))
+                .map_err(|e| inflow_core::IwError::storage(format!("hijack lock: {e}")))?;
+                Ok(())
+            })
+            .expect("hijack lock row");
+        Ok(ChatReply {
+            text: Some("## Overview\n\nStale output that must be fenced [1].".to_owned()),
+            tool_calls: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn digest_create_run_immediately_preserves_schedule_and_records_llm_failure_metadata() {
+    let normal_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Normal News</title>
+      <item>
+        <guid>n-1</guid>
+        <title>Public Cloud Article</title>
+        <link>__BASE__/posts/n1</link>
+        <description>Cloud allowed summary.</description>
+      </item>
+    </channel></rss>"#;
+    let private_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Private Notes</title>
+      <item>
+        <guid>p-1</guid>
+        <title>Private Local Article</title>
+        <link>__BASE__/posts/p1</link>
+        <description>Private sensitive content.</description>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        match req.path.as_str() {
+            "/normal.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                normal_xml.replace("__BASE__", &base).into_bytes(),
+            ),
+            "/private.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                private_xml.replace("__BASE__", &base).into_bytes(),
+            ),
+            _ => (404, Vec::new(), b"not found".to_vec()),
+        }
+    });
+    let base = format!("http://{}", server.addr);
+    *addr_slot.lock().unwrap() = Some(base.clone());
+
+    let (_dir, core) = open_test_core();
+
+    for (name, path, sec, cloud) in [
+        (
+            "Normal Source",
+            "/normal.xml",
+            SecurityLevel::Normal,
+            CloudPolicy::CloudAllowed,
+        ),
+        (
+            "Private Source",
+            "/private.xml",
+            SecurityLevel::Private,
+            CloudPolicy::LocalOnly,
+        ),
+    ] {
+        let sub = core
+            .create_subscription(CreateSubscriptionInput {
+                kind: SubscriptionKind::RssAtom,
+                name: name.to_owned(),
+                config: Some(SubscriptionFeedConfigDto {
+                    url: format!("{base}{path}"),
+                    content_mode: SubscriptionFeedContentMode::FeedContent,
+                    allow_private_network: true,
+                    filters: SubscriptionFilterRulesDto::default(),
+                    initial_max_items: 20,
+                    follow_item_updates: false,
+                }),
+                email_config: None,
+                credential: None,
+                poll_interval_sec: None,
+                security_level: Some(sec),
+                cloud_policy: Some(cloud),
+                default_category: None,
+                default_tags: Vec::new(),
+                auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+                max_items_per_sync: None,
+                enabled: Some(true),
+                sync_immediately: Some(false),
+            })
+            .unwrap();
+        core.sync_subscription_now(&sub.id).unwrap();
+    }
+
+    let provider: Arc<dyn ChatProvider> = Arc::new(FailingRemoteDigestChatProvider {
+        model_name: "failing-model".to_owned(),
+        error_message: "upstream chat HTTP 503".to_owned(),
+    });
+    let core = core.with_digest_chat_provider(provider, true);
+
+    // Creating with run_immediately = true when the run fails must STILL return Ok with the saved schedule.
+    let created = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Immediate Fail Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(9),
+            schedule_minute: Some(0),
+            schedule_weekday: None,
+            tz_offset_minutes: Some(480),
+            max_source_items: None,
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: Some(SecurityLevel::Normal),
+            cloud_policy: Some(CloudPolicy::CloudAllowed),
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(true),
+        })
+        .expect("created schedule must be returned even if initial run fails");
+
+    assert_eq!(created.last_error_code.as_deref(), Some("internal_error"));
+    assert!(created
+        .last_error_message
+        .as_deref()
+        .is_some_and(|m| m.contains("503")));
+
+    let digests = core.list_subscription_digests().unwrap();
+    assert_eq!(digests.len(), 1);
+    assert_eq!(digests[0].id, created.id);
+
+    let runs = core
+        .list_subscription_digest_runs(ListSubscriptionDigestRunsInput {
+            digest_id: created.id.clone(),
+            limit: Some(10),
+            offset: None,
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, SubscriptionDigestRunStatus::Failed);
+    assert_eq!(
+        runs[0].generation_mode,
+        SubscriptionDigestGenerationMode::Llm
+    );
+    assert_eq!(runs[0].model_id.as_deref(), Some("test-model"));
+    assert_eq!(runs[0].source_item_count, 1);
+    assert_eq!(runs[0].cited_item_count, 0);
+    assert_eq!(runs[0].excluded_private_count, 1);
+    assert!(runs[0].digest_item_id.is_none());
+}
+
+#[test]
+fn digest_lock_ownership_lost_before_commit_aborts_without_duplicate_item() {
+    let rss_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Lock Fence Feed</title>
+      <item>
+        <guid>lf-1</guid>
+        <title>Fenced Source Article</title>
+        <link>__BASE__/posts/lf1</link>
+        <description>Body for lock fencing check.</description>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        if req.path == "/feed.xml" {
+            (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                rss_xml.replace("__BASE__", &base).into_bytes(),
+            )
+        } else {
+            (404, Vec::new(), b"not found".to_vec())
+        }
+    });
+    let base = format!("http://{}", server.addr);
+    *addr_slot.lock().unwrap() = Some(base.clone());
+
+    let (dir, core) = open_test_core();
+    let sub = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Fenced Sub".to_owned(),
+            config: Some(SubscriptionFeedConfigDto {
+                url: format!("{base}/feed.xml"),
+                content_mode: SubscriptionFeedContentMode::FeedContent,
+                allow_private_network: true,
+                filters: SubscriptionFilterRulesDto::default(),
+                initial_max_items: 20,
+                follow_item_updates: false,
+            }),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: None,
+            default_tags: Vec::new(),
+            auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    core.sync_subscription_now(&sub.id).unwrap();
+
+    let digest = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Fenced Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::All,
+            scope_subscription_ids: Vec::new(),
+            scope_value: None,
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(9),
+            schedule_minute: Some(0),
+            schedule_weekday: None,
+            tz_offset_minutes: Some(480),
+            max_source_items: None,
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+
+    let hijacker: Arc<dyn ChatProvider> = Arc::new(LockHijackingChatProvider {
+        db_path: dir.path().join("infoworld.db"),
+        digest_id: digest.id.clone(),
+    });
+    let core = core.with_digest_chat_provider(hijacker, false);
+
+    let err = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: digest.id.clone(),
+            lookback_hours: None,
+        })
+        .expect_err("stale runner must abort when lock was taken over");
+    assert_eq!(err.code(), ErrorCode::SubscriptionSyncError);
+    assert_eq!(
+        err.details().get("reason").and_then(|v| v.as_str()),
+        Some("digest_lock_lost")
+    );
+
+    // No digest note item should have been written.
+    let all_items = core.list_filtered(50, 0, None, None, false).unwrap();
+    assert_eq!(all_items.len(), 1);
+
+    // Run row transitioned cleanly out of Running, and stale runner did not overwrite digest state.
+    let runs = core
+        .list_subscription_digest_runs(ListSubscriptionDigestRunsInput {
+            digest_id: digest.id.clone(),
+            limit: Some(10),
+            offset: None,
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, SubscriptionDigestRunStatus::Failed);
+    let stored = core
+        .list_subscription_digests()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == digest.id)
+        .unwrap();
+    assert!(stored.last_digest_item_id.is_none());
+    assert!(stored.last_error_code.is_none());
+}
+
+#[test]
+fn digest_unicode_category_and_tag_scope_matches_case_insensitively() {
+    let summer_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Summer Feed</title>
+      <item>
+        <guid>sum-1</guid>
+        <title>Été Article Headline</title>
+        <link>__BASE__/posts/sum1</link>
+        <description>Matched via Unicode category and tag folding.</description>
+      </item>
+    </channel></rss>"#;
+    let winter_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>Winter Feed</title>
+      <item>
+        <guid>win-1</guid>
+        <title>Winter Unrelated Headline</title>
+        <link>__BASE__/posts/win1</link>
+        <description>Must not be included.</description>
+      </item>
+    </channel></rss>"#;
+
+    let addr_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let addr_ref = Arc::clone(&addr_slot);
+    let server = SubTestServer::start(move |req| {
+        let base = addr_ref.lock().unwrap().clone().unwrap_or_default();
+        match req.path.as_str() {
+            "/summer.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                summer_xml.replace("__BASE__", &base).into_bytes(),
+            ),
+            "/winter.xml" => (
+                200,
+                vec![("Content-Type", "application/rss+xml".to_owned())],
+                winter_xml.replace("__BASE__", &base).into_bytes(),
+            ),
+            _ => (404, Vec::new(), b"not found".to_vec()),
+        }
+    });
+    let base = format!("http://{}", server.addr);
+    *addr_slot.lock().unwrap() = Some(base.clone());
+
+    let (_dir, core) = open_test_core();
+
+    let sub_summer = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Summer Sub".to_owned(),
+            config: Some(SubscriptionFeedConfigDto {
+                url: format!("{base}/summer.xml"),
+                content_mode: SubscriptionFeedContentMode::FeedContent,
+                allow_private_network: true,
+                filters: SubscriptionFilterRulesDto::default(),
+                initial_max_items: 20,
+                follow_item_updates: false,
+            }),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: Some("Été".to_owned()),
+            default_tags: vec!["Café".to_owned()],
+            auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+    let sub_winter = core
+        .create_subscription(CreateSubscriptionInput {
+            kind: SubscriptionKind::RssAtom,
+            name: "Winter Sub".to_owned(),
+            config: Some(SubscriptionFeedConfigDto {
+                url: format!("{base}/winter.xml"),
+                content_mode: SubscriptionFeedContentMode::FeedContent,
+                allow_private_network: true,
+                filters: SubscriptionFilterRulesDto::default(),
+                initial_max_items: 20,
+                follow_item_updates: false,
+            }),
+            email_config: None,
+            credential: None,
+            poll_interval_sec: None,
+            security_level: None,
+            cloud_policy: None,
+            default_category: Some("Winter".to_owned()),
+            default_tags: vec!["Tea".to_owned()],
+            auto_pipeline_mode: Some(SubscriptionAutoPipelineMode::LocalOnly),
+            max_items_per_sync: None,
+            enabled: Some(true),
+            sync_immediately: Some(false),
+        })
+        .unwrap();
+
+    core.sync_subscription_now(&sub_summer.id).unwrap();
+    core.sync_subscription_now(&sub_winter.id).unwrap();
+
+    let by_cat = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Unicode Category Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::Category,
+            scope_subscription_ids: Vec::new(),
+            scope_value: Some("été".to_owned()),
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(9),
+            schedule_minute: Some(0),
+            schedule_weekday: None,
+            tz_offset_minutes: Some(480),
+            max_source_items: None,
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+    let cat_run = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: by_cat.id.clone(),
+            lookback_hours: None,
+        })
+        .unwrap();
+    assert_eq!(cat_run.run.status, SubscriptionDigestRunStatus::Succeeded);
+    assert_eq!(cat_run.run.source_item_count, 1);
+    let cat_item = core
+        .get_item(cat_run.digest_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        cat_item.digest_meta.unwrap().citations[0].title,
+        "Été Article Headline"
+    );
+
+    let by_tag = core
+        .create_subscription_digest(CreateSubscriptionDigestInput {
+            name: "Unicode Tag Digest".to_owned(),
+            scope_kind: SubscriptionDigestScopeKind::Tag,
+            scope_subscription_ids: Vec::new(),
+            scope_value: Some("café".to_owned()),
+            cadence: SubscriptionDigestCadence::Daily,
+            schedule_hour: Some(9),
+            schedule_minute: Some(0),
+            schedule_weekday: None,
+            tz_offset_minutes: Some(480),
+            max_source_items: None,
+            skip_when_empty: Some(true),
+            custom_prompt: None,
+            security_level: None,
+            cloud_policy: None,
+            output_category: None,
+            output_tags: Vec::new(),
+            enabled: Some(true),
+            run_immediately: Some(false),
+        })
+        .unwrap();
+    let tag_run = core
+        .run_subscription_digest_now(RunSubscriptionDigestInput {
+            digest_id: by_tag.id.clone(),
+            lookback_hours: None,
+        })
+        .unwrap();
+    assert_eq!(tag_run.run.status, SubscriptionDigestRunStatus::Succeeded);
+    assert_eq!(tag_run.run.source_item_count, 1);
+    let tag_item = core
+        .get_item(tag_run.digest_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tag_item.digest_meta.unwrap().citations[0].title,
+        "Été Article Headline"
+    );
 }

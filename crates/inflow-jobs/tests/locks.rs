@@ -465,3 +465,25 @@ fn acquire_reclaiming_owner_reclaims_matching_dead_owner_and_protects_others() {
     reclaimed.release().expect("release reclaimed lock");
     assert_eq!(stored_lock(&db, "jobs.worker"), None);
 }
+
+#[test]
+fn lock_token_verify_in_tx_detects_expiry_and_takeover() {
+    let (_dir, db) = fixture();
+    let first = must_acquire(&db, "subscription.digest.d1", OWNER_A, at(0), 10);
+    let token = first.token();
+
+    db.write(|tx| {
+        assert!(token.verify_in_tx(tx, at(9))?);
+        assert!(!token.verify_in_tx(tx, at(10))?);
+        Ok(())
+    })
+    .expect("in-tx verify before and at expiry");
+
+    let second = must_acquire(&db, "subscription.digest.d1", OWNER_B, at(10), 20);
+    db.write(|tx| {
+        assert!(!token.verify_in_tx(tx, at(11))?);
+        assert!(second.verify_in_tx(tx, at(11))?);
+        Ok(())
+    })
+    .expect("in-tx verify after takeover");
+}

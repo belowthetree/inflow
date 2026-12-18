@@ -43,10 +43,13 @@ import type {
   CloudPolicy,
   ContextMenuSettings,
   ContextMenuSettingsInput,
+  CreateSubscriptionDigestInput,
   CreateSubscriptionInput,
   DeleteItemResult,
   DeleteJobResult,
   DeleteSearchHistoryResult,
+  DeleteSubscriptionDigestInput,
+  DeleteSubscriptionDigestResult,
   DeleteSubscriptionInput,
   DeleteSubscriptionResult,
   DesktopBridgeInfo,
@@ -79,6 +82,7 @@ import type {
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  ListSubscriptionDigestRunsInput,
   ListSubscriptionRunsInput,
   LocaleSettingsInput,
   LocaleSettingsView,
@@ -124,6 +128,7 @@ import type {
   RelocateFolderInput,
   RescanFolderResult,
   RevealSecretResult,
+  RunSubscriptionDigestInput,
   SearchHistoryEntry,
   SearchHistoryFilters,
   SearchHistoryPage,
@@ -132,6 +137,11 @@ import type {
   SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
+  SubscriptionDigestCitationDto,
+  SubscriptionDigestDto,
+  SubscriptionDigestMetaDto,
+  SubscriptionDigestRunDto,
+  SubscriptionDigestRunResult,
   SubscriptionDto,
   SubscriptionRunDto,
   SubscriptionRuntimeStatus,
@@ -147,6 +157,7 @@ import type {
   UpdateSettings,
   UpdateSettingsInput,
   UpdateStatus,
+  UpdateSubscriptionDigestInput,
   UpdateSubscriptionInput,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
@@ -397,6 +408,9 @@ export class MockDesktopBridge implements DesktopBridge {
   private subscriptionRuns = new Map<string, SubscriptionRunDto[]>();
   private subscriptionExclusiveItems = new Map<string, Set<string>>();
   private subscriptionCredentials = new Set<string>();
+  private subscriptionDigests: SubscriptionDigestDto[] = [];
+  private subscriptionDigestRuns = new Map<string, SubscriptionDigestRunDto[]>();
+  private subscriptionDigestItems = new Map<string, Set<string>>();
   private watchSettings: WatchSettings = {
     ...DEFAULT_WATCH_SETTINGS,
     extraIgnorePatterns: [...DEFAULT_WATCH_SETTINGS.extraIgnorePatterns],
@@ -4452,6 +4466,484 @@ export class MockDesktopBridge implements DesktopBridge {
     };
   }
 
+  async listSubscriptionDigests(): Promise<SubscriptionDigestDto[]> {
+    await this.wait();
+    return this.subscriptionDigests.map((digest) => ({
+      ...digest,
+      scopeSubscriptionIds: [...digest.scopeSubscriptionIds],
+      outputTags: [...digest.outputTags],
+    }));
+  }
+
+  async createSubscriptionDigest(
+    input: CreateSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestDto> {
+    await this.wait();
+    const name = input.name.trim();
+    if (!name) {
+      throw new DesktopBridgeError("简报名称不能为空。", "validation_error", {
+        field: "name",
+      });
+    }
+    const securityLevel = input.securityLevel ?? "normal";
+    if (securityLevel === "secret") {
+      throw new DesktopBridgeError(
+        "订阅简报不支持 secret 密级。",
+        "secret_not_supported",
+        { field: "securityLevel" },
+      );
+    }
+    const cloudPolicy =
+      input.cloudPolicy ??
+      (securityLevel === "private" ? "local_only" : "cloud_allowed");
+    if (securityLevel === "private" && cloudPolicy === "cloud_allowed") {
+      throw new DesktopBridgeError(
+        "private 级订阅简报必须保持 local_only。",
+        "validation_error",
+        { field: "cloudPolicy" },
+      );
+    }
+    if (
+      input.scopeKind === "subscriptions" &&
+      input.scopeSubscriptionIds.length === 0
+    ) {
+      throw new DesktopBridgeError(
+        "请至少选择一个目标订阅。",
+        "validation_error",
+        { field: "scopeSubscriptionIds" },
+      );
+    }
+    if (
+      (input.scopeKind === "category" || input.scopeKind === "tag") &&
+      !input.scopeValue?.trim()
+    ) {
+      throw new DesktopBridgeError(
+        "请填写目标分类或标签。",
+        "validation_error",
+        { field: "scopeValue" },
+      );
+    }
+    const now = this.now();
+    const nowIso = now.toISOString();
+    const enabled = input.enabled ?? true;
+    const scheduleHour = Math.min(23, Math.max(0, input.scheduleHour ?? 9));
+    const scheduleMinute = Math.min(59, Math.max(0, input.scheduleMinute ?? 0));
+    const scheduleWeekday = Math.min(7, Math.max(1, input.scheduleWeekday ?? 1));
+    const tzOffsetMinutes = input.tzOffsetMinutes ?? 480;
+    const nextRunAt = enabled
+      ? computeMockDigestNextRun(
+          input.cadence,
+          scheduleHour,
+          scheduleMinute,
+          scheduleWeekday,
+          tzOffsetMinutes,
+          now,
+        )
+      : undefined;
+    const id = this.nextId();
+    const created: SubscriptionDigestDto = {
+      id,
+      name,
+      enabled,
+      scopeKind: input.scopeKind,
+      scopeSubscriptionIds: [...input.scopeSubscriptionIds],
+      scopeValue: input.scopeValue?.trim() || undefined,
+      cadence: input.cadence,
+      scheduleHour,
+      scheduleMinute,
+      scheduleWeekday,
+      tzOffsetMinutes,
+      maxSourceItems: Math.min(100, Math.max(1, input.maxSourceItems ?? 30)),
+      skipWhenEmpty: input.skipWhenEmpty ?? true,
+      customPrompt: input.customPrompt?.trim() || undefined,
+      securityLevel,
+      cloudPolicy,
+      outputCategory: input.outputCategory?.trim() || undefined,
+      outputTags: [...input.outputTags],
+      nextRunAt,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.subscriptionDigests.unshift(created);
+    this.subscriptionDigestRuns.set(id, []);
+    this.subscriptionDigestItems.set(id, new Set());
+    if (input.runImmediately && enabled) {
+      try {
+        const res = await this.runSubscriptionDigestNow({ digestId: id });
+        return res.digest;
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message ? err.message : "立即生成简报失败。";
+        const code = err instanceof DesktopBridgeError ? err.code : "internal_error";
+        const failedAt = this.now().toISOString();
+        const failRun: SubscriptionDigestRunDto = {
+          id: this.nextId(),
+          digestId: id,
+          trigger: "manual",
+          status: "failed",
+          generationMode: "local_extractive",
+          windowStartAt: failedAt,
+          windowEndAt: failedAt,
+          sourceItemCount: 0,
+          citedItemCount: 0,
+          excludedPrivateCount: 0,
+          errorCode: code,
+          errorMessage: message,
+          startedAt: failedAt,
+          finishedAt: failedAt,
+          durationMs: 1,
+        };
+        const runs = this.subscriptionDigestRuns.get(id) ?? [];
+        runs.unshift(failRun);
+        this.subscriptionDigestRuns.set(id, runs.slice(0, 50));
+        const idx = this.subscriptionDigests.findIndex((d) => d.id === id);
+        if (idx >= 0) {
+          const updated: SubscriptionDigestDto = {
+            ...this.subscriptionDigests[idx],
+            lastRunAt: failedAt,
+            lastErrorCode: code,
+            lastErrorMessage: message,
+            latestRun: failRun,
+            updatedAt: failedAt,
+          };
+          this.subscriptionDigests[idx] = updated;
+          return {
+            ...updated,
+            scopeSubscriptionIds: [...updated.scopeSubscriptionIds],
+            outputTags: [...updated.outputTags],
+          };
+        }
+      }
+    }
+    return {
+      ...created,
+      scopeSubscriptionIds: [...created.scopeSubscriptionIds],
+      outputTags: [...created.outputTags],
+    };
+  }
+
+  async updateSubscriptionDigest(
+    input: UpdateSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestDto> {
+    await this.wait();
+    const idx = this.subscriptionDigests.findIndex((d) => d.id === input.id);
+    if (idx < 0) {
+      throw new DesktopBridgeError("订阅简报不存在。", "subscription_not_found");
+    }
+    const current = this.subscriptionDigests[idx];
+    const nextSec = input.securityLevel ?? current.securityLevel;
+    if (nextSec === "secret") {
+      throw new DesktopBridgeError(
+        "订阅简报不支持 secret 密级。",
+        "secret_not_supported",
+        { field: "securityLevel" },
+      );
+    }
+    const nextCloud =
+      input.cloudPolicy ??
+      (input.securityLevel === "private" ? "local_only" : current.cloudPolicy);
+    if (nextSec === "private" && nextCloud === "cloud_allowed") {
+      throw new DesktopBridgeError(
+        "private 级订阅简报必须保持 local_only。",
+        "validation_error",
+        { field: "cloudPolicy" },
+      );
+    }
+    const now = this.now();
+    const enabled = input.enabled ?? current.enabled;
+    const cadence = input.cadence ?? current.cadence;
+    const scheduleHour = input.scheduleHour ?? current.scheduleHour;
+    const scheduleMinute = input.scheduleMinute ?? current.scheduleMinute;
+    const scheduleWeekday = input.scheduleWeekday ?? current.scheduleWeekday;
+    const tzOffsetMinutes = input.tzOffsetMinutes ?? current.tzOffsetMinutes;
+    const updated: SubscriptionDigestDto = {
+      ...current,
+      name: input.name !== undefined ? input.name.trim() : current.name,
+      enabled,
+      scopeKind: input.scopeKind ?? current.scopeKind,
+      scopeSubscriptionIds:
+        input.scopeSubscriptionIds !== undefined
+          ? [...input.scopeSubscriptionIds]
+          : [...current.scopeSubscriptionIds],
+      scopeValue: input.clearScopeValue
+        ? undefined
+        : input.scopeValue !== undefined
+          ? input.scopeValue.trim() || undefined
+          : current.scopeValue,
+      cadence,
+      scheduleHour,
+      scheduleMinute,
+      scheduleWeekday,
+      tzOffsetMinutes,
+      maxSourceItems: input.maxSourceItems ?? current.maxSourceItems,
+      skipWhenEmpty: input.skipWhenEmpty ?? current.skipWhenEmpty,
+      customPrompt: input.clearCustomPrompt
+        ? undefined
+        : input.customPrompt !== undefined
+          ? input.customPrompt.trim() || undefined
+          : current.customPrompt,
+      securityLevel: nextSec,
+      cloudPolicy: nextCloud,
+      outputCategory: input.clearOutputCategory
+        ? undefined
+        : input.outputCategory !== undefined
+          ? input.outputCategory.trim() || undefined
+          : current.outputCategory,
+      outputTags:
+        input.outputTags !== undefined
+          ? [...input.outputTags]
+          : [...current.outputTags],
+      nextRunAt: enabled
+        ? computeMockDigestNextRun(
+            cadence,
+            scheduleHour,
+            scheduleMinute,
+            scheduleWeekday,
+            tzOffsetMinutes,
+            now,
+          )
+        : undefined,
+      updatedAt: now.toISOString(),
+    };
+    this.subscriptionDigests[idx] = updated;
+    return {
+      ...updated,
+      scopeSubscriptionIds: [...updated.scopeSubscriptionIds],
+      outputTags: [...updated.outputTags],
+    };
+  }
+
+  async deleteSubscriptionDigest(
+    input: DeleteSubscriptionDigestInput,
+  ): Promise<DeleteSubscriptionDigestResult> {
+    await this.wait();
+    const idx = this.subscriptionDigests.findIndex((d) => d.id === input.id);
+    if (idx < 0) {
+      throw new DesktopBridgeError("订阅简报不存在。", "subscription_not_found");
+    }
+    const generated =
+      this.subscriptionDigestItems.get(input.id) ?? new Set<string>();
+    let deletedDigestItems = 0;
+    if (input.deleteGeneratedItems && generated.size > 0) {
+      const before = this.items.length;
+      this.items = this.items.filter((item) => !generated.has(item.id));
+      deletedDigestItems = before - this.items.length;
+    }
+    this.subscriptionDigests.splice(idx, 1);
+    this.subscriptionDigestRuns.delete(input.id);
+    this.subscriptionDigestItems.delete(input.id);
+    return {
+      id: input.id,
+      deletedDigestItems,
+    };
+  }
+
+  async runSubscriptionDigestNow(
+    input: RunSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestRunResult> {
+    await this.wait();
+    const idx = this.subscriptionDigests.findIndex((d) => d.id === input.digestId);
+    if (idx < 0) {
+      throw new DesktopBridgeError("订阅简报不存在。", "subscription_not_found");
+    }
+    const digest = this.subscriptionDigests[idx];
+    const now = this.now();
+    const nowIso = now.toISOString();
+    const lookbackHours =
+      input.lookbackHours ?? (digest.cadence === "daily" ? 24 : 168);
+    const windowStartIso = new Date(
+      now.getTime() - lookbackHours * 3_600_000,
+    ).toISOString();
+
+    const scopedSubs = this.subscriptions.filter((sub) => {
+      if (digest.scopeKind === "all") return true;
+      if (digest.scopeKind === "subscriptions") {
+        return digest.scopeSubscriptionIds.includes(sub.id);
+      }
+      const target = (digest.scopeValue ?? "").trim().toLowerCase();
+      if (!target) return false;
+      if (digest.scopeKind === "category") {
+        return (sub.defaultCategory ?? "").trim().toLowerCase() === target;
+      }
+      return sub.defaultTags.some(
+        (tag) => tag.trim().toLowerCase() === target,
+      );
+    });
+
+    const subById = new Map(scopedSubs.map((s) => [s.id, s]));
+    const candidates: Array<{ item: LibraryItem; sub: SubscriptionDto }> = [];
+    const seenItems = new Set<string>();
+    for (const sub of scopedSubs) {
+      const ids = this.subscriptionExclusiveItems.get(sub.id);
+      if (!ids) continue;
+      for (const itemId of ids) {
+        if (seenItems.has(itemId)) continue;
+        const found = this.items.find(
+          (it) =>
+            it.id === itemId && !it.deletedAt && it.securityLevel !== "secret",
+        );
+        if (found) {
+          seenItems.add(itemId);
+          candidates.push({ item: found, sub: subById.get(sub.id)! });
+        }
+      }
+    }
+    const selected = candidates.slice(0, digest.maxSourceItems);
+
+    const runId = this.nextId();
+    if (selected.length === 0 && digest.skipWhenEmpty) {
+      const run: SubscriptionDigestRunDto = {
+        id: runId,
+        digestId: digest.id,
+        trigger: "manual",
+        status: "skipped_empty",
+        generationMode: "local_extractive",
+        windowStartAt: windowStartIso,
+        windowEndAt: nowIso,
+        sourceItemCount: 0,
+        citedItemCount: 0,
+        excludedPrivateCount: 0,
+        startedAt: nowIso,
+        finishedAt: nowIso,
+        durationMs: 12,
+      };
+      const runs = this.subscriptionDigestRuns.get(digest.id) ?? [];
+      runs.unshift(run);
+      this.subscriptionDigestRuns.set(digest.id, runs.slice(0, 50));
+      const updated: SubscriptionDigestDto = {
+        ...digest,
+        lastRunAt: nowIso,
+        latestRun: run,
+        updatedAt: nowIso,
+      };
+      this.subscriptionDigests[idx] = updated;
+      return { digest: updated, run, enqueuedJobs: 0 };
+    }
+
+    const digestItemId = this.nextId();
+    const citations: SubscriptionDigestCitationDto[] = selected.map(
+      ({ item, sub }, pos) => ({
+        index: pos + 1,
+        itemId: item.id,
+        title: item.title,
+        subscriptionId: sub.id,
+        subscriptionName: sub.name,
+        sourceUrl: item.source.location,
+        publishedAt: item.createdAt,
+        cited: true,
+      }),
+    );
+
+    const bullets = citations
+      .map(
+        (c) =>
+          `- [${c.index}] **${c.title}** — [${c.subscriptionName}](inflow://item/${c.itemId})`,
+      )
+      .join("\n");
+    const lines = [
+      "## 概览",
+      "",
+      `本周期共汇总 **${citations.length}** 条订阅更新：`,
+    ];
+    if (digest.customPrompt) {
+      lines.push(`- 关注重点：${digest.customPrompt}`);
+    }
+    lines.push("", bullets || "_本周期暂无新增条目。_");
+    const content = lines.join("\n");
+
+    const digestMeta: SubscriptionDigestMetaDto = {
+      digestId: digest.id,
+      digestName: digest.name,
+      runId,
+      cadence: digest.cadence,
+      generationMode: "local_extractive",
+      windowStartAt: windowStartIso,
+      windowEndAt: nowIso,
+      sourceItemCount: citations.length,
+      citedItemCount: citations.length,
+      excludedPrivateCount: 0,
+      citations,
+    };
+
+    const newItem: LibraryItem = {
+      id: digestItemId,
+      title: `${digest.name} — ${nowIso.slice(0, 10)}`,
+      primaryType: "note",
+      content,
+      summary: `来自定期简报 ${digest.name}，涵盖 ${citations.length} 条引用。`,
+      tags: [...digest.outputTags],
+      category: digest.outputCategory ?? "笔记",
+      format: "markdown",
+      source: {
+        kind: "text",
+        label: digest.name,
+        labelKind: "subscription_digest",
+      },
+      securityLevel: digest.securityLevel,
+      cloudPolicy: digest.cloudPolicy,
+      hasSecret: false,
+      saveMode: "inline",
+      digestMeta,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      revision: 1,
+    };
+    this.items.unshift(newItem);
+    const tracked =
+      this.subscriptionDigestItems.get(digest.id) ?? new Set<string>();
+    tracked.add(digestItemId);
+    this.subscriptionDigestItems.set(digest.id, tracked);
+
+    const run: SubscriptionDigestRunDto = {
+      id: runId,
+      digestId: digest.id,
+      trigger: "manual",
+      status: "succeeded",
+      generationMode: "local_extractive",
+      windowStartAt: windowStartIso,
+      windowEndAt: nowIso,
+      sourceItemCount: citations.length,
+      citedItemCount: citations.length,
+      excludedPrivateCount: 0,
+      digestItemId,
+      startedAt: nowIso,
+      finishedAt: nowIso,
+      durationMs: 24,
+    };
+    const runs = this.subscriptionDigestRuns.get(digest.id) ?? [];
+    runs.unshift(run);
+    this.subscriptionDigestRuns.set(digest.id, runs.slice(0, 50));
+
+    const updated: SubscriptionDigestDto = {
+      ...digest,
+      lastRunAt: nowIso,
+      lastWindowEndAt: nowIso,
+      lastDigestItemId: digestItemId,
+      latestRun: run,
+      updatedAt: nowIso,
+    };
+    this.subscriptionDigests[idx] = updated;
+    return {
+      digest: updated,
+      run,
+      digestItemId,
+      enqueuedJobs: 1,
+    };
+  }
+
+  async listSubscriptionDigestRuns(
+    input: ListSubscriptionDigestRunsInput,
+  ): Promise<SubscriptionDigestRunDto[]> {
+    await this.wait();
+    const runs = this.subscriptionDigestRuns.get(input.digestId);
+    if (!runs) {
+      throw new DesktopBridgeError("订阅简报不存在。", "subscription_not_found");
+    }
+    const offset = input.offset ?? 0;
+    const limit = input.limit ?? 20;
+    return runs.slice(offset, offset + limit);
+  }
+
   private isMockInheritEnabled(item: LibraryItem): boolean {
     if (item.source.kind === "folder") {
       return this.watchSettings.watchFolders;
@@ -5016,4 +5508,27 @@ function sessionTitle(question: string): string {
     return "新对话";
   }
   return cleaned.length <= 60 ? cleaned : `${cleaned.slice(0, 60)}…`;
+}
+
+function computeMockDigestNextRun(
+  cadence: SubscriptionDigestDto["cadence"],
+  hour: number,
+  minute: number,
+  weekdayIso: number,
+  tzOffsetMinutes: number,
+  now: Date,
+): string {
+  const offsetMs = tzOffsetMinutes * 60_000;
+  const localMs = now.getTime() + offsetMs;
+  const localDate = new Date(localMs);
+  localDate.setUTCHours(hour, minute, 0, 0);
+  if (cadence === "weekly") {
+    const currentIso = localDate.getUTCDay() === 0 ? 7 : localDate.getUTCDay();
+    const diff = (weekdayIso - currentIso + 7) % 7;
+    localDate.setUTCDate(localDate.getUTCDate() + diff);
+  }
+  if (localDate.getTime() <= localMs) {
+    localDate.setUTCDate(localDate.getUTCDate() + (cadence === "daily" ? 1 : 7));
+  }
+  return new Date(localDate.getTime() - offsetMs).toISOString();
 }

@@ -24,10 +24,10 @@ use super::models::{
 use super::present::print_json;
 use super::retrieval::{handle_ask, handle_search};
 use super::subscriptions::{
-    handle_subscription_add, handle_subscription_add_email, handle_subscription_discover,
-    handle_subscription_export_opml, handle_subscription_import_opml, handle_subscription_list,
-    handle_subscription_remove, handle_subscription_runs, handle_subscription_set_enabled,
-    handle_subscription_sync, handle_subscription_test,
+    handle_subscription_add, handle_subscription_add_email, handle_subscription_digest,
+    handle_subscription_discover, handle_subscription_export_opml, handle_subscription_import_opml,
+    handle_subscription_list, handle_subscription_remove, handle_subscription_runs,
+    handle_subscription_set_enabled, handle_subscription_sync, handle_subscription_test,
 };
 
 use crate::contracts::{exit_code_for, failure_envelope, generic_failure_envelope, ExitCode};
@@ -331,6 +331,9 @@ pub(super) fn dispatch(
         }
         Command::Subscription(SubscriptionCommand::ExportOpml(args)) => {
             handle_subscription_export_opml(args, core, json, out)
+        }
+        Command::Subscription(SubscriptionCommand::Digest(args)) => {
+            handle_subscription_digest(args, core, json, out)
         }
         // `mcp serve` is intercepted before the core opens: the MCP stdio
         // transport owns the process stdio and opens its own core. Reaching this

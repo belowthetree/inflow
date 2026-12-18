@@ -114,6 +114,7 @@ export interface SettingsDialogProps {
   onClose: () => void;
   onRefresh: () => void;
   onLibraryMutated?: () => void;
+  onOpenItem?: (itemId: string) => void;
   /** 打开时定位到的分区；省略时回到模型提供商。 */
   initialSection?: SettingsSection;
   /** 打开「数据与引擎」时定位到的子分区（例如由向量进度胶囊跳入）。 */
@@ -242,6 +243,7 @@ export function SettingsDialog({
   onClose,
   onRefresh,
   onLibraryMutated,
+  onOpenItem,
   initialSection,
   initialDataEngineFocus,
   mock = false,
@@ -434,6 +436,7 @@ export function SettingsDialog({
                 mock={mock}
                 onRefresh={onRefresh}
                 onLibraryMutated={onLibraryMutated}
+                onOpenItem={onOpenItem}
                 onClose={onClose}
               />
 

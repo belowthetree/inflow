@@ -758,3 +758,231 @@ fn cli_subscription_add_email_sync_redacts_secrets_and_shows_bilingual_help() {
     assert_eq!(pdata["emailConfig"]["presetId"], "163");
     assert!(!preset_added.stdout.contains(imap_secret));
 }
+
+#[test]
+fn digest_cli_add_list_run_runs_toggle_and_remove_workflow() {
+    let dir = TempDataDir::new();
+    let server = LoopbackFeedServer::start(None);
+    let feed_url = format!("{}/feed.xml", server.base_url);
+
+    // 1. Add and sync a feed subscription so one article exists for digesting.
+    let sub_added = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "add",
+            &feed_url,
+            "--name",
+            "CLI Compiler Feed",
+            "--allow-private-network",
+            "--sync-now",
+        ],
+    );
+    assert_eq!(
+        sub_added.code,
+        ExitCode::Ok as i32,
+        "stderr={}",
+        sub_added.stderr
+    );
+    let sub_id = sub_added.json()["data"]["id"]
+        .as_str()
+        .expect("sub id")
+        .to_owned();
+
+    // 2. Privacy invariant: private + cloud_allowed must be rejected before write.
+    let bad_digest = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "digest",
+            "add",
+            "--name",
+            "Forbidden Cloud Private Digest",
+            "--security-level",
+            "private",
+            "--cloud-policy",
+            "cloud_allowed",
+        ],
+    );
+    assert_eq!(bad_digest.code, ExitCode::Invalid as i32);
+    assert_eq!(bad_digest.error_json()["error"]["code"], "validation_error");
+
+    // 3. Create a scoped daily digest.
+    let added = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "digest",
+            "add",
+            "--name",
+            "Daily Compiler Brief",
+            "--scope",
+            "subscriptions",
+            "--subscription-id",
+            &sub_id,
+            "--cadence",
+            "daily",
+            "--hour",
+            "8",
+            "--minute",
+            "30",
+            "--prompt",
+            "Highlight compiler diagnostics",
+            "--category",
+            "Notes",
+            "--tag",
+            "digest",
+        ],
+    );
+    assert_eq!(added.code, ExitCode::Ok as i32, "stderr={}", added.stderr);
+    let digest = &added.json()["data"];
+    let digest_id = digest["id"].as_str().expect("digest id").to_owned();
+    assert_eq!(digest["scopeKind"], "subscriptions");
+    assert_eq!(digest["cadence"], "daily");
+    assert_eq!(digest["scheduleHour"], 8);
+    assert_eq!(digest["scheduleMinute"], 30);
+
+    // 4. List in Chinese human mode & English JSON mode.
+    let listed_zh = run_in_dir(&dir, &["--lang", "zh-CN", "subscription", "digest", "list"]);
+    assert_eq!(listed_zh.code, ExitCode::Ok as i32);
+    assert!(listed_zh.stdout.contains("Daily Compiler Brief"));
+    assert!(listed_zh.stdout.contains("08:30"));
+
+    // 5. Run now and verify local_extractive digest note + provenance citations.
+    let run_out = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "digest",
+            "run",
+            &digest_id,
+            "--lookback-hours",
+            "24",
+        ],
+    );
+    assert_eq!(
+        run_out.code,
+        ExitCode::Ok as i32,
+        "stderr={}",
+        run_out.stderr
+    );
+    let run_data = &run_out.json()["data"];
+    assert_eq!(run_data["run"]["status"], "succeeded");
+    assert_eq!(run_data["run"]["generationMode"], "local_extractive");
+    assert_eq!(run_data["run"]["citedItemCount"], 1);
+    let digest_item_id = run_data["digestItemId"]
+        .as_str()
+        .expect("digestItemId")
+        .to_owned();
+
+    let shown = run_in_dir(&dir, &["--json", "show", &digest_item_id]);
+    assert_eq!(shown.code, ExitCode::Ok as i32, "stderr={}", shown.stderr);
+    let item_json = &shown.json()["data"];
+    assert_eq!(item_json["digestMeta"]["digestId"], digest_id);
+    assert_eq!(
+        item_json["digestMeta"]["citations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(item_json["content"].as_str().unwrap().contains("- [1] **"));
+    assert!(item_json["digestMeta"]["citations"][0]["itemId"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    // 6. Inspect runs, pause/resume, and test skipped_empty behavior.
+    let runs_out = run_in_dir(
+        &dir,
+        &["--json", "subscription", "digest", "runs", &digest_id],
+    );
+    assert_eq!(runs_out.code, ExitCode::Ok as i32);
+    let run_rows = runs_out.json()["data"].as_array().expect("runs").clone();
+    assert_eq!(run_rows.len(), 1);
+    assert_eq!(run_rows[0]["digestItemId"], digest_item_id);
+
+    let paused = run_in_dir(
+        &dir,
+        &["--json", "subscription", "digest", "pause", &digest_id],
+    );
+    assert_eq!(paused.code, ExitCode::Ok as i32);
+    assert_eq!(paused.json()["data"]["enabled"], false);
+
+    let resumed = run_in_dir(
+        &dir,
+        &["--json", "subscription", "digest", "resume", &digest_id],
+    );
+    assert_eq!(resumed.code, ExitCode::Ok as i32);
+    assert_eq!(resumed.json()["data"]["enabled"], true);
+
+    let empty_digest = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "digest",
+            "add",
+            "--name",
+            "Empty Scope Brief",
+            "--scope",
+            "category",
+            "--scope-value",
+            "NonExistentCategory",
+        ],
+    );
+    assert_eq!(empty_digest.code, ExitCode::Ok as i32);
+    let empty_id = empty_digest.json()["data"]["id"]
+        .as_str()
+        .expect("empty id")
+        .to_owned();
+    let empty_run = run_in_dir(
+        &dir,
+        &["--json", "subscription", "digest", "run", &empty_id],
+    );
+    assert_eq!(empty_run.code, ExitCode::Ok as i32);
+    assert_eq!(empty_run.json()["data"]["run"]["status"], "skipped_empty");
+    assert!(empty_run.json()["data"]["digestItemId"].is_null());
+
+    // 7. Delete digest with --delete-generated-items removes digest note but keeps source article.
+    let removed = run_in_dir(
+        &dir,
+        &[
+            "--json",
+            "subscription",
+            "digest",
+            "remove",
+            &digest_id,
+            "--delete-generated-items",
+        ],
+    );
+    assert_eq!(
+        removed.code,
+        ExitCode::Ok as i32,
+        "stderr={}",
+        removed.stderr
+    );
+    assert_eq!(removed.json()["data"]["deletedDigestItems"], 1);
+
+    let show_deleted = run_in_dir(&dir, &["--json", "show", &digest_item_id]);
+    assert_ne!(show_deleted.code, ExitCode::Ok as i32);
+
+    let listed_items = run_in_dir(&dir, &["--json", "list"]);
+    assert_eq!(listed_items.code, ExitCode::Ok as i32);
+    let items = listed_items.json()["data"]["items"]
+        .as_array()
+        .expect("items")
+        .clone();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["title"], "First CLI Feed Entry");
+
+    let zh_help = run_in_dir(
+        &dir,
+        &["--lang", "zh-CN", "subscription", "digest", "--help"],
+    );
+    assert_eq!(zh_help.code, ExitCode::Ok as i32);
+    assert!(zh_help.stdout.contains("新增定期订阅简报计划"));
+}

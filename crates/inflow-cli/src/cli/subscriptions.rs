@@ -1,5 +1,6 @@
 use super::args::{
-    SubscriptionAddArgs, SubscriptionAddEmailArgs, SubscriptionAuthArgs, SubscriptionDiscoverArgs,
+    SubscriptionAddArgs, SubscriptionAddEmailArgs, SubscriptionAuthArgs, SubscriptionDigestAddArgs,
+    SubscriptionDigestArgs, SubscriptionDigestCommand, SubscriptionDiscoverArgs,
     SubscriptionExportOpmlArgs, SubscriptionIdArgs, SubscriptionImportOpmlArgs,
     SubscriptionRemoveArgs, SubscriptionRunsArgs, SubscriptionSyncArgs, SubscriptionTestArgs,
 };
@@ -9,11 +10,14 @@ use super::{parse_cloud_policy, parse_security_level, u32_arg};
 
 use crate::contracts::success_envelope;
 use inflow_core::dto::{
-    CreateSubscriptionInput, DeleteSubscriptionInput, DiscoverFeedsInput, ImportOpmlInput,
-    ListSubscriptionRunsInput, SubscriptionAutoPipelineMode, SubscriptionCredentialInput,
-    SubscriptionDto, SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto,
-    SubscriptionFeedConfigDto, SubscriptionFeedContentMode, SubscriptionFilterRulesDto,
-    SubscriptionImapSecurity, SubscriptionKind, SubscriptionRunDto, TestSubscriptionInput,
+    CreateSubscriptionDigestInput, CreateSubscriptionInput, DeleteSubscriptionDigestInput,
+    DeleteSubscriptionInput, DiscoverFeedsInput, ImportOpmlInput, ListSubscriptionDigestRunsInput,
+    ListSubscriptionRunsInput, RunSubscriptionDigestInput, SubscriptionAutoPipelineMode,
+    SubscriptionCredentialInput, SubscriptionDigestCadence, SubscriptionDigestDto,
+    SubscriptionDigestRunDto, SubscriptionDigestScopeKind, SubscriptionDto,
+    SubscriptionEmailAttachmentPolicy, SubscriptionEmailConfigDto, SubscriptionFeedConfigDto,
+    SubscriptionFeedContentMode, SubscriptionFilterRulesDto, SubscriptionImapSecurity,
+    SubscriptionKind, SubscriptionRunDto, TestSubscriptionInput, UpdateSubscriptionDigestInput,
     UpdateSubscriptionInput,
 };
 use inflow_core::subscriptions::find_email_preset;
@@ -861,6 +865,257 @@ fn print_run_line(run: &SubscriptionRunDto, locale: Locale, out: &mut dyn Write)
         pick(locale, "过滤", "flt"),
         run.filtered_count
     );
+    if let Some(msg) = run.error_message.as_deref() {
+        let _ = writeln!(out, "  {}: {}", pick(locale, "错误", "error"), msg);
+    }
+}
+
+fn parse_digest_scope_kind(raw: &str) -> Result<SubscriptionDigestScopeKind, IwError> {
+    SubscriptionDigestScopeKind::parse(raw, "scope")
+}
+
+fn parse_digest_cadence(raw: &str) -> Result<SubscriptionDigestCadence, IwError> {
+    SubscriptionDigestCadence::parse(raw, "cadence")
+}
+
+pub(super) fn handle_subscription_digest(
+    args: &SubscriptionDigestArgs,
+    core: &IwCore,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), IwError> {
+    match &args.command {
+        SubscriptionDigestCommand::List => {
+            let digests = core.list_subscription_digests()?;
+            if json {
+                return emit_json(out, &digests);
+            }
+            let locale = core.runtime_locale();
+            if digests.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    pick(
+                        locale,
+                        "尚未配置任何定期订阅简报。",
+                        "No subscription digests configured."
+                    )
+                );
+                return Ok(());
+            }
+            for digest in &digests {
+                print_digest_line(digest, locale, out);
+            }
+            Ok(())
+        }
+        SubscriptionDigestCommand::Add(add_args) => {
+            handle_digest_add(add_args.as_ref(), core, json, out)
+        }
+        SubscriptionDigestCommand::Run(run_args) => {
+            let lookback_hours = run_args
+                .lookback_hours
+                .map(|v| u32_arg(v, "lookback_hours"))
+                .transpose()?;
+            let result = core.run_subscription_digest_now(RunSubscriptionDigestInput {
+                digest_id: run_args.id.clone(),
+                lookback_hours,
+            })?;
+            if json {
+                return emit_json(out, &result);
+            }
+            let locale = core.runtime_locale();
+            let _ = writeln!(
+                out,
+                "{} {}  [{}|{}]  {}: {}/{}",
+                pick(locale, "简报执行完成", "Digest run finished"),
+                result.digest.id,
+                result.run.status.as_str(),
+                result.run.generation_mode.as_str(),
+                pick(locale, "引用/来源", "cited/sources"),
+                result.run.cited_item_count,
+                result.run.source_item_count
+            );
+            if let Some(item_id) = result.digest_item_id.as_deref() {
+                let _ = writeln!(
+                    out,
+                    "  {}: {item_id}",
+                    pick(locale, "简报条目", "digest item")
+                );
+            }
+            Ok(())
+        }
+        SubscriptionDigestCommand::Enable(id_args) => {
+            handle_digest_set_enabled(&id_args.id, true, core, json, out)
+        }
+        SubscriptionDigestCommand::Disable(id_args) => {
+            handle_digest_set_enabled(&id_args.id, false, core, json, out)
+        }
+        SubscriptionDigestCommand::Remove(remove_args) => {
+            let removed = core.delete_subscription_digest(DeleteSubscriptionDigestInput {
+                id: remove_args.id.clone(),
+                delete_generated_items: remove_args.delete_generated_items,
+            })?;
+            if json {
+                return emit_json(out, &removed);
+            }
+            let locale = core.runtime_locale();
+            let _ = writeln!(
+                out,
+                "{} {} ({} {})",
+                pick(locale, "已删除简报计划", "Removed digest"),
+                removed.id,
+                removed.deleted_digest_items,
+                pick(locale, "篇简报已软删除", "generated items soft-deleted")
+            );
+            Ok(())
+        }
+        SubscriptionDigestCommand::Runs(runs_args) => {
+            let limit = runs_args.limit.map(|v| u32_arg(v, "limit")).transpose()?;
+            let offset = runs_args.offset.map(|v| u32_arg(v, "offset")).transpose()?;
+            let runs = core.list_subscription_digest_runs(ListSubscriptionDigestRunsInput {
+                digest_id: runs_args.id.clone(),
+                limit,
+                offset,
+            })?;
+            if json {
+                return emit_json(out, &runs);
+            }
+            let locale = core.runtime_locale();
+            if runs.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    pick(locale, "暂无简报生成记录。", "No digest runs.")
+                );
+                return Ok(());
+            }
+            for run in &runs {
+                print_digest_run_line(run, locale, out);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn handle_digest_add(
+    args: &SubscriptionDigestAddArgs,
+    core: &IwCore,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), IwError> {
+    let scope_kind = parse_digest_scope_kind(&args.scope)?;
+    let cadence = parse_digest_cadence(&args.cadence)?;
+    let max_source_items = args
+        .max_items
+        .map(|v| u32_arg(v, "max_items"))
+        .transpose()?;
+    let security_level = parse_security_level(args.security_level.as_deref())?;
+    let cloud_policy = parse_cloud_policy(args.cloud_policy.as_deref())?;
+
+    let created = core.create_subscription_digest(CreateSubscriptionDigestInput {
+        name: args.name.clone(),
+        scope_kind,
+        scope_subscription_ids: args.subscription_ids.clone(),
+        scope_value: args.scope_value.clone(),
+        cadence,
+        schedule_hour: args.hour,
+        schedule_minute: args.minute,
+        schedule_weekday: args.weekday,
+        tz_offset_minutes: args.tz_offset,
+        max_source_items,
+        skip_when_empty: Some(!args.no_skip_empty),
+        custom_prompt: args.prompt.clone(),
+        security_level,
+        cloud_policy,
+        output_category: args.category.clone(),
+        output_tags: args.tags.clone(),
+        enabled: Some(!args.disabled),
+        run_immediately: Some(args.run_now),
+    })?;
+    if json {
+        return emit_json(out, &created);
+    }
+    let locale = core.runtime_locale();
+    let _ = writeln!(
+        out,
+        "{}: {} ({})",
+        pick(locale, "已创建简报计划", "Created digest"),
+        created.id,
+        created.name
+    );
+    if let Some(msg) = created.last_error_message.as_deref() {
+        let _ = writeln!(
+            out,
+            "{}: {}",
+            pick(locale, "首次立即生成失败", "Initial run failed"),
+            msg
+        );
+    }
+    Ok(())
+}
+
+fn handle_digest_set_enabled(
+    id: &str,
+    enabled: bool,
+    core: &IwCore,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), IwError> {
+    let updated = core.update_subscription_digest(UpdateSubscriptionDigestInput {
+        id: id.to_owned(),
+        enabled: Some(enabled),
+        ..UpdateSubscriptionDigestInput::default()
+    })?;
+    if json {
+        return emit_json(out, &updated);
+    }
+    let locale = core.runtime_locale();
+    let action = if enabled {
+        pick(locale, "已启用简报", "Enabled digest")
+    } else {
+        pick(locale, "已暂停简报", "Paused digest")
+    };
+    let _ = writeln!(out, "{action} {} ({})", updated.id, updated.name);
+    Ok(())
+}
+
+fn print_digest_line(digest: &SubscriptionDigestDto, locale: Locale, out: &mut dyn Write) {
+    let state = if digest.enabled {
+        pick(locale, "启用", "enabled")
+    } else {
+        pick(locale, "暂停", "paused")
+    };
+    let _ = writeln!(
+        out,
+        "{}  [{}|{}|{}]  {}  ({}/{})  {:02}:{:02}",
+        digest.id,
+        digest.cadence.as_str(),
+        digest.scope_kind.as_str(),
+        state,
+        digest.name,
+        digest.security_level.as_str(),
+        digest.cloud_policy.as_str(),
+        digest.schedule_hour,
+        digest.schedule_minute,
+    );
+}
+
+fn print_digest_run_line(run: &SubscriptionDigestRunDto, locale: Locale, out: &mut dyn Write) {
+    let _ = writeln!(
+        out,
+        "{}  [{}|{}|{}]  {}: {}  {}: {}",
+        run.started_at,
+        run.trigger.as_str(),
+        run.status.as_str(),
+        run.generation_mode.as_str(),
+        pick(locale, "来源", "sources"),
+        run.source_item_count,
+        pick(locale, "引用", "cited"),
+        run.cited_item_count
+    );
+    if let Some(item_id) = run.digest_item_id.as_deref() {
+        let _ = writeln!(out, "  {}: {item_id}", pick(locale, "简报", "item"));
+    }
     if let Some(msg) = run.error_message.as_deref() {
         let _ = writeln!(out, "  {}: {}", pick(locale, "错误", "error"), msg);
     }

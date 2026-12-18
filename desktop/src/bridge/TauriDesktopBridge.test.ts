@@ -1614,6 +1614,94 @@ describe("TauriDesktopBridge", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(14, "export_opml", {});
   });
 
+  it("订阅简报管理命令按同名 command 与 camelCase 参数转发", async () => {
+    invokeMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ id: "digest-1", name: "Morning Brief" })
+      .mockResolvedValueOnce({ id: "digest-1", enabled: false })
+      .mockResolvedValueOnce({ id: "digest-1", deletedDigestItems: 1 })
+      .mockResolvedValueOnce({
+        digest: { id: "digest-1" },
+        run: { id: "run-1", status: "succeeded" },
+        digestItemId: "item-digest-1",
+        enqueuedJobs: 1,
+      })
+      .mockResolvedValueOnce([{ id: "run-1", status: "succeeded" }]);
+
+    const bridge = new TauriDesktopBridge();
+    await bridge.listSubscriptionDigests();
+    await bridge.createSubscriptionDigest({
+      name: "Morning Brief",
+      scopeKind: "all",
+      scopeSubscriptionIds: [],
+      cadence: "daily",
+      scheduleHour: 9,
+      scheduleMinute: 0,
+      tzOffsetMinutes: 480,
+      outputTags: ["digest"],
+    });
+    await bridge.updateSubscriptionDigest({
+      id: "digest-1",
+      enabled: false,
+    });
+    await bridge.deleteSubscriptionDigest({
+      id: "digest-1",
+      deleteGeneratedItems: true,
+    });
+    await bridge.runSubscriptionDigestNow({
+      digestId: "digest-1",
+      lookbackHours: 24,
+    });
+    await bridge.listSubscriptionDigestRuns({
+      digestId: "digest-1",
+      limit: 10,
+    });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      1,
+      "list_subscription_digests",
+      {},
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      2,
+      "create_subscription_digest",
+      {
+        input: expect.objectContaining({
+          name: "Morning Brief",
+          scopeKind: "all",
+        }),
+      },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      3,
+      "update_subscription_digest",
+      {
+        input: { id: "digest-1", enabled: false },
+      },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      4,
+      "delete_subscription_digest",
+      {
+        input: { id: "digest-1", deleteGeneratedItems: true },
+      },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      5,
+      "run_subscription_digest_now",
+      {
+        input: { digestId: "digest-1", lookbackHours: 24 },
+      },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      6,
+      "list_subscription_digest_runs",
+      {
+        input: { digestId: "digest-1", limit: 10 },
+      },
+    );
+  });
+
   it("reanalyzeItem 通过 reanalyze_item 转发 { itemId } 并透传稳定错误码", async () => {
     const result = {
       item: { id: "item-1", title: "测试条目" },

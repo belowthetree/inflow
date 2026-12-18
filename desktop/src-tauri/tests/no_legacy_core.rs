@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-const COMMANDS: [&str; 138] = [
+const COMMANDS: [&str; 144] = [
     "agent_ask",
     "agent_cancel",
     "agent_events",
@@ -36,11 +36,13 @@ const COMMANDS: [&str; 138] = [
     "clear_search_history",
     "confirm_selection_capture",
     "create_subscription",
+    "create_subscription_digest",
     "delete_embedding_model",
     "delete_item",
     "delete_job",
     "delete_search_history",
     "delete_subscription",
+    "delete_subscription_digest",
     "discover_feeds",
     "dismiss_capture_overlay",
     "download_embedding_model",
@@ -89,6 +91,8 @@ const COMMANDS: [&str; 138] = [
     "list_models",
     "list_narratives",
     "list_search_history",
+    "list_subscription_digest_runs",
+    "list_subscription_digests",
     "list_subscription_runs",
     "list_subscriptions",
     "memory_clear_behavior_history",
@@ -121,6 +125,7 @@ const COMMANDS: [&str; 138] = [
     "retry_job",
     "reveal_item_in_file_manager",
     "reveal_secret",
+    "run_subscription_digest_now",
     "save_embedding_settings",
     "save_model_providers",
     "search_hybrid",
@@ -149,6 +154,7 @@ const COMMANDS: [&str; 138] = [
     "update_selection_capture_settings",
     "update_storage_settings",
     "update_subscription",
+    "update_subscription_digest",
     "update_subscription_settings",
     "update_update_settings",
     "update_watch_settings",
@@ -157,7 +163,7 @@ const COMMANDS: [&str; 138] = [
     "whisper_model_download_progress",
 ];
 
-const DATA_COMMANDS: usize = 108;
+const DATA_COMMANDS: usize = 114;
 
 /// The thirty pure window/shell capabilities: no core state, no blocking core call.
 const WINDOW_COMMANDS: [&str; 30] = [
@@ -1052,6 +1058,30 @@ fn subscription_commands_forward_to_the_core() {
         ),
         ("import_opml", "core.import_opml(input)"),
         ("export_opml", "core.export_opml()"),
+        (
+            "list_subscription_digests",
+            "core.list_subscription_digests()",
+        ),
+        (
+            "create_subscription_digest",
+            "core.create_subscription_digest(input)",
+        ),
+        (
+            "update_subscription_digest",
+            "core.update_subscription_digest(input)",
+        ),
+        (
+            "delete_subscription_digest",
+            "core.delete_subscription_digest(input)",
+        ),
+        (
+            "run_subscription_digest_now",
+            "core.run_subscription_digest_now(input)",
+        ),
+        (
+            "list_subscription_digest_runs",
+            "core.list_subscription_digest_runs(input)",
+        ),
     ] {
         let block = command_block(subs, cmd_name);
         assert!(

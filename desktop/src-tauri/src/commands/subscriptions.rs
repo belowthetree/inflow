@@ -5,11 +5,14 @@
 use std::sync::Arc;
 
 use inflow_core::dto::{
-    CreateSubscriptionInput, DeleteSubscriptionInput, DeleteSubscriptionResult, DiscoverFeedsInput,
-    DiscoveredFeedDto, ExportOpmlResult, ImportOpmlInput, ImportOpmlResult,
-    ListSubscriptionRunsInput, SubscriptionDto, SubscriptionRunDto, SubscriptionRuntimeStatus,
-    SubscriptionSettings, SubscriptionSyncResult, SyncAllSubscriptionsResult,
-    TestSubscriptionInput, TestSubscriptionResult, UpdateSubscriptionInput,
+    CreateSubscriptionDigestInput, CreateSubscriptionInput, DeleteSubscriptionDigestInput,
+    DeleteSubscriptionDigestResult, DeleteSubscriptionInput, DeleteSubscriptionResult,
+    DiscoverFeedsInput, DiscoveredFeedDto, ExportOpmlResult, ImportOpmlInput, ImportOpmlResult,
+    ListSubscriptionDigestRunsInput, ListSubscriptionRunsInput, RunSubscriptionDigestInput,
+    SubscriptionDigestDto, SubscriptionDigestRunDto, SubscriptionDigestRunResult, SubscriptionDto,
+    SubscriptionRunDto, SubscriptionRuntimeStatus, SubscriptionSettings, SubscriptionSyncResult,
+    SyncAllSubscriptionsResult, TestSubscriptionInput, TestSubscriptionResult,
+    UpdateSubscriptionDigestInput, UpdateSubscriptionInput,
 };
 use inflow_core::{IwCore, IwError};
 use tauri::State;
@@ -133,4 +136,57 @@ pub async fn import_opml(
 pub async fn export_opml(core: State<'_, Arc<IwCore>>) -> Result<ExportOpmlResult, IwError> {
     let core = Arc::clone(core.inner());
     run_core_blocking(move || core.export_opml()).await
+}
+
+#[tauri::command]
+pub async fn list_subscription_digests(
+    core: State<'_, Arc<IwCore>>,
+) -> Result<Vec<SubscriptionDigestDto>, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.list_subscription_digests()).await
+}
+
+#[tauri::command]
+pub async fn create_subscription_digest(
+    input: CreateSubscriptionDigestInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<SubscriptionDigestDto, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.create_subscription_digest(input)).await
+}
+
+#[tauri::command]
+pub async fn update_subscription_digest(
+    input: UpdateSubscriptionDigestInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<SubscriptionDigestDto, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.update_subscription_digest(input)).await
+}
+
+#[tauri::command]
+pub async fn delete_subscription_digest(
+    input: DeleteSubscriptionDigestInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<DeleteSubscriptionDigestResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.delete_subscription_digest(input)).await
+}
+
+#[tauri::command]
+pub async fn run_subscription_digest_now(
+    input: RunSubscriptionDigestInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<SubscriptionDigestRunResult, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.run_subscription_digest_now(input)).await
+}
+
+#[tauri::command]
+pub async fn list_subscription_digest_runs(
+    input: ListSubscriptionDigestRunsInput,
+    core: State<'_, Arc<IwCore>>,
+) -> Result<Vec<SubscriptionDigestRunDto>, IwError> {
+    let core = Arc::clone(core.inner());
+    run_core_blocking(move || core.list_subscription_digest_runs(input)).await
 }

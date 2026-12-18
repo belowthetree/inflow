@@ -1229,6 +1229,30 @@ export function createBridgeStub(
       opmlXml: '<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><body/></opml>',
       exportedCount: 0,
     }),
+    listSubscriptionDigests: vi
+      .fn<DesktopBridge["listSubscriptionDigests"]>()
+      .mockResolvedValue([]),
+    createSubscriptionDigest: vi
+      .fn<DesktopBridge["createSubscriptionDigest"]>()
+      .mockRejectedValue(
+        new DesktopBridgeError("未实现", "validation_error"),
+      ),
+    updateSubscriptionDigest: vi
+      .fn<DesktopBridge["updateSubscriptionDigest"]>()
+      .mockRejectedValue(
+        new DesktopBridgeError("未实现", "validation_error"),
+      ),
+    deleteSubscriptionDigest: vi
+      .fn<DesktopBridge["deleteSubscriptionDigest"]>()
+      .mockResolvedValue({ id: "digest-1", deletedDigestItems: 0 }),
+    runSubscriptionDigestNow: vi
+      .fn<DesktopBridge["runSubscriptionDigestNow"]>()
+      .mockRejectedValue(
+        new DesktopBridgeError("未实现", "validation_error"),
+      ),
+    listSubscriptionDigestRuns: vi
+      .fn<DesktopBridge["listSubscriptionDigestRuns"]>()
+      .mockResolvedValue([]),
     getUpdateSettings: vi
       .fn<DesktopBridge["getUpdateSettings"]>()
       .mockResolvedValue({ ...DEFAULT_UPDATE_SETTINGS }),

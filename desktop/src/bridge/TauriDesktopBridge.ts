@@ -33,10 +33,13 @@ import type {
   ContextMenuSettings,
   ContextMenuSettingsInput,
   CoreCommandErrorPayload,
+  CreateSubscriptionDigestInput,
   CreateSubscriptionInput,
   DeleteItemResult,
   DeleteJobResult,
   DeleteSearchHistoryResult,
+  DeleteSubscriptionDigestInput,
+  DeleteSubscriptionDigestResult,
   DeleteSubscriptionInput,
   DeleteSubscriptionResult,
   DesktopBridgeInfo,
@@ -64,6 +67,7 @@ import type {
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  ListSubscriptionDigestRunsInput,
   ListSubscriptionRunsInput,
   LocaleSettingsInput,
   LocaleSettingsView,
@@ -104,6 +108,7 @@ import type {
   RelocateFolderInput,
   RescanFolderResult,
   RevealSecretResult,
+  RunSubscriptionDigestInput,
   SearchHistoryEntry,
   SearchHistoryPage,
   SearchItemsResult,
@@ -111,6 +116,9 @@ import type {
   SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
+  SubscriptionDigestDto,
+  SubscriptionDigestRunDto,
+  SubscriptionDigestRunResult,
   SubscriptionDto,
   SubscriptionRunDto,
   SubscriptionRuntimeStatus,
@@ -126,6 +134,7 @@ import type {
   UpdateSettings,
   UpdateSettingsInput,
   UpdateStatus,
+  UpdateSubscriptionDigestInput,
   UpdateSubscriptionInput,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
@@ -899,6 +908,52 @@ export class TauriDesktopBridge implements DesktopBridge {
 
   async exportOpml(): Promise<ExportOpmlResult> {
     return this.call<ExportOpmlResult>("export_opml");
+  }
+
+  async listSubscriptionDigests(): Promise<SubscriptionDigestDto[]> {
+    return this.call<SubscriptionDigestDto[]>("list_subscription_digests");
+  }
+
+  async createSubscriptionDigest(
+    input: CreateSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestDto> {
+    return this.call<SubscriptionDigestDto>("create_subscription_digest", {
+      input,
+    });
+  }
+
+  async updateSubscriptionDigest(
+    input: UpdateSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestDto> {
+    return this.call<SubscriptionDigestDto>("update_subscription_digest", {
+      input,
+    });
+  }
+
+  async deleteSubscriptionDigest(
+    input: DeleteSubscriptionDigestInput,
+  ): Promise<DeleteSubscriptionDigestResult> {
+    return this.call<DeleteSubscriptionDigestResult>(
+      "delete_subscription_digest",
+      { input },
+    );
+  }
+
+  async runSubscriptionDigestNow(
+    input: RunSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestRunResult> {
+    return this.call<SubscriptionDigestRunResult>("run_subscription_digest_now", {
+      input,
+    });
+  }
+
+  async listSubscriptionDigestRuns(
+    input: ListSubscriptionDigestRunsInput,
+  ): Promise<SubscriptionDigestRunDto[]> {
+    return this.call<SubscriptionDigestRunDto[]>(
+      "list_subscription_digest_runs",
+      { input },
+    );
   }
 
   async getUpdateSettings(): Promise<UpdateSettings> {

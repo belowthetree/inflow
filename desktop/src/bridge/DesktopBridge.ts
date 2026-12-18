@@ -29,10 +29,13 @@ import type {
   ClearSearchHistoryInput,
   ClearSearchHistoryResult,
   CloudPolicy,
+  CreateSubscriptionDigestInput,
   CreateSubscriptionInput,
   DeleteItemResult,
   DeleteJobResult,
   DeleteSearchHistoryResult,
+  DeleteSubscriptionDigestInput,
+  DeleteSubscriptionDigestResult,
   DeleteSubscriptionInput,
   DeleteSubscriptionResult,
   DesktopBridgeInfo,
@@ -60,6 +63,7 @@ import type {
   JobStatus,
   LibraryItem,
   ListFolderEntriesInput,
+  ListSubscriptionDigestRunsInput,
   ListSubscriptionRunsInput,
   LocaleSettingsInput,
   LocaleSettingsView,
@@ -100,6 +104,7 @@ import type {
   RelocateFolderInput,
   RescanFolderResult,
   RevealSecretResult,
+  RunSubscriptionDigestInput,
   SearchHistoryEntry,
   SearchHistoryPage,
   SearchItemsResult,
@@ -107,6 +112,9 @@ import type {
   SelectionCaptureSettingsInput,
   SetItemWatchModeInput,
   StorageSettings,
+  SubscriptionDigestDto,
+  SubscriptionDigestRunDto,
+  SubscriptionDigestRunResult,
   SubscriptionDto,
   SubscriptionRunDto,
   SubscriptionRuntimeStatus,
@@ -122,6 +130,7 @@ import type {
   UpdateSettings,
   UpdateSettingsInput,
   UpdateStatus,
+  UpdateSubscriptionDigestInput,
   UpdateSubscriptionInput,
   UpdateWebToolsSettingsInput,
   WatchReconcileResult,
@@ -629,6 +638,28 @@ export interface DesktopBridge {
   importOpml(input: ImportOpmlInput): Promise<ImportOpmlResult>;
   /** 导出当前 Feed 订阅为 OPML 2.0 XML。 */
   exportOpml(): Promise<ExportOpmlResult>;
+  /** 列出全部 AI 定期订阅简报配置及其最近一次执行记录。 */
+  listSubscriptionDigests(): Promise<SubscriptionDigestDto[]>;
+  /** 创建并校验一条 AI 定期订阅简报计划。 */
+  createSubscriptionDigest(
+    input: CreateSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestDto>;
+  /** 局部更新订阅简报的周期、范围、隐私策略或输出归类配置。 */
+  updateSubscriptionDigest(
+    input: UpdateSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestDto>;
+  /** 删除订阅简报计划（可选仅软删除由该简报生成的笔记条目）。 */
+  deleteSubscriptionDigest(
+    input: DeleteSubscriptionDigestInput,
+  ): Promise<DeleteSubscriptionDigestResult>;
+  /** 立即生成一期订阅简报（忽略定时与电源暂停，保留隐私边界）。 */
+  runSubscriptionDigestNow(
+    input: RunSubscriptionDigestInput,
+  ): Promise<SubscriptionDigestRunResult>;
+  /** 分页读取指定订阅简报的执行历史记录。 */
+  listSubscriptionDigestRuns(
+    input: ListSubscriptionDigestRunsInput,
+  ): Promise<SubscriptionDigestRunDto[]>;
   /** 读取本机应用更新偏好（渠道、自动检查、已忽略版本、镜像前缀）。 */
   getUpdateSettings(): Promise<UpdateSettings>;
   /** 校验并保存本机应用更新偏好。 */

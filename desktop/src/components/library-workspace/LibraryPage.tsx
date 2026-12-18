@@ -592,7 +592,8 @@ export function LibraryPage({
                 ) : null}
                 {library.selectedItem &&
                 !library.selectedItem.hasSecret &&
-                library.selectedItem.primaryType === "email" ? (
+                (library.selectedItem.primaryType === "email" ||
+                  Boolean(library.selectedItem.digestMeta)) ? (
                   <FormatContentViewer
                     bridge={bridge}
                     item={library.selectedItem}

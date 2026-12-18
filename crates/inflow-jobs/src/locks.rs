@@ -53,6 +53,27 @@ pub const DEFAULT_LOCK_LEASE_SECONDS: u32 = DEFAULT_LEASE_SECONDS;
 /// Largest accepted lease, matching the queue's `lease_seconds` range.
 pub const MAX_LOCK_LEASE_SECONDS: u32 = MAX_LEASE_SECONDS;
 
+/// Immutable lock identity used to verify ownership inside a SQLite transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockToken {
+    name: String,
+    owner_id: String,
+    fencing_token: i64,
+}
+
+impl LockToken {
+    /// Verify inside an existing SQLite transaction that this owner and fencing
+    /// token still hold an unexpired lease row at `now`.
+    pub fn verify_in_tx(&self, tx: &Connection, now: DateTime<Utc>) -> Result<bool> {
+        let now = micros(now);
+        Ok(read_lock(tx, &self.name)?.is_some_and(|row| {
+            row.owner_id == self.owner_id
+                && row.fencing_token == self.fencing_token
+                && row.expires_at > now
+        }))
+    }
+}
+
 /// A held named lock.
 ///
 /// The value is deliberately neither `Clone` nor `Copy`: exactly one value owns
@@ -248,15 +269,23 @@ impl ProcessLock {
     /// over: a worker must stop as soon as its heartbeat failed to renew in
     /// time, otherwise two processes could believe they own the name.
     pub fn verify(&self, now: DateTime<Utc>) -> Result<bool> {
-        let now = micros(now);
-        self.db.read(|conn| {
-            let current = read_lock(conn, &self.name)?.is_some_and(|row| {
-                row.owner_id == self.owner_id
-                    && row.fencing_token == self.fencing_token
-                    && row.expires_at > now
-            });
-            Ok(current)
-        })
+        let token = self.token();
+        self.db.read(|conn| token.verify_in_tx(conn, now))
+    }
+
+    /// Verify inside an existing SQLite transaction that this owner and fencing
+    /// token still hold an unexpired lease row at `now`.
+    pub fn verify_in_tx(&self, tx: &Connection, now: DateTime<Utc>) -> Result<bool> {
+        self.token().verify_in_tx(tx, now)
+    }
+
+    /// Clone the immutable lock identity token for atomic transaction checks.
+    pub fn token(&self) -> LockToken {
+        LockToken {
+            name: self.name.clone(),
+            owner_id: self.owner_id.clone(),
+            fencing_token: self.fencing_token,
+        }
     }
 
     /// The lock name as stored (trimmed).

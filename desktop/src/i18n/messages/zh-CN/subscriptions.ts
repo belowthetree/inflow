@@ -206,4 +206,96 @@ export const zhSubscriptions = {
   "settings.subscriptions.emailCardEndpoint": "IMAP {host}:{port} · 文件夹：{mailboxes}",
   "settings.subscriptions.emailTestSuccess":
     "连接成功：{title}（发现 {mailboxes} 个文件夹，{count} 条最新邮件样例，耗时 {ms} ms）",
+
+  // ---- AI 定期订阅简报 ----
+  "settings.subscriptions.digests.heading": "AI 定期订阅简报（{count}）",
+  "settings.subscriptions.digests.subheading":
+    "按日/按周汇总指定订阅范围，生成带可点击引用出处的 Markdown 简报；私密订阅默认本地抽取、绝不上云。",
+  "settings.subscriptions.digests.newBtn": "新建定期简报",
+  "settings.subscriptions.digests.emptyList":
+    "还没有配置定期订阅简报，点击「新建定期简报」即可设置。",
+  "settings.subscriptions.digests.formCreateHeading": "新建定期简报",
+  "settings.subscriptions.digests.formEditHeading": "编辑定期简报",
+  "settings.subscriptions.digests.nameLabel": "简报名称",
+  "settings.subscriptions.digests.namePlaceholder": "例如：晨间技术早报",
+  "settings.subscriptions.digests.scopeKindLabel": "汇总范围",
+  "settings.subscriptions.digests.scopeKind.all": "全部订阅",
+  "settings.subscriptions.digests.scopeKind.subscriptions": "指定订阅",
+  "settings.subscriptions.digests.scopeKind.category": "按分类汇总",
+  "settings.subscriptions.digests.scopeKind.tag": "按标签汇总",
+  "settings.subscriptions.digests.scopeSubsHeading": "选择包含的订阅（至少一项）",
+  "settings.subscriptions.digests.scopeSubsEmpty": "暂无可选订阅，请先添加订阅。",
+  "settings.subscriptions.digests.scopeCategoryLabel": "目标订阅默认分类",
+  "settings.subscriptions.digests.scopeTagLabel": "目标订阅默认标签",
+  "settings.subscriptions.digests.cadenceLabel": "周期",
+  "settings.subscriptions.digests.cadence.daily": "每日",
+  "settings.subscriptions.digests.cadence.weekly": "每周",
+  "settings.subscriptions.digests.weekdayLabel": "星期",
+  "settings.subscriptions.digests.weekday.1": "周一",
+  "settings.subscriptions.digests.weekday.2": "周二",
+  "settings.subscriptions.digests.weekday.3": "周三",
+  "settings.subscriptions.digests.weekday.4": "周四",
+  "settings.subscriptions.digests.weekday.5": "周五",
+  "settings.subscriptions.digests.weekday.6": "周六",
+  "settings.subscriptions.digests.weekday.7": "周日",
+  "settings.subscriptions.digests.hourLabel": "小时（0-23）",
+  "settings.subscriptions.digests.minuteLabel": "分钟（0-59）",
+  "settings.subscriptions.digests.maxItemsLabel": "单期最多参考条目（1-100）",
+  "settings.subscriptions.digests.outputCategoryLabel": "简报输出分类（可选）",
+  "settings.subscriptions.digests.outputTagsLabel": "简报输出标签（逗号分隔，可选）",
+  "settings.subscriptions.digests.promptLabel": "定制关注重点（可选，最多 500 字）",
+  "settings.subscriptions.digests.promptPlaceholder":
+    "例如：重点提炼系统架构变更、性能优化与安全公告。",
+  "settings.subscriptions.digests.skipEmptyLabel": "窗口期内无新内容时跳过生成",
+  "settings.subscriptions.digests.runImmediatelyLabel": "创建后立即生成第一期简报",
+  "settings.subscriptions.digests.saveBtn": "保存简报计划",
+  "settings.subscriptions.digests.nameRequiredError": "请填写简报名称。",
+  "settings.subscriptions.digests.scopeSubsRequiredError":
+    "请至少选择一个订阅来源。",
+  "settings.subscriptions.digests.scopeValueRequiredError":
+    "请填写目标分类或标签名称。",
+  "settings.subscriptions.digests.noticeCreated": "已创建订阅简报计划。",
+  "settings.subscriptions.digests.noticeCreatedRunFailed":
+    "订阅简报计划已创建，但首次立即生成失败：{error}",
+  "settings.subscriptions.digests.noticeUpdated": "已更新订阅简报配置。",
+  "settings.subscriptions.digests.noticeSkippedEmpty":
+    "当前窗口内无新条目，已按规则跳过生成。",
+  "settings.subscriptions.digests.noticeGenerated":
+    "已生成简报（{mode}，引用 {cited} 条）。",
+  "settings.subscriptions.digests.noticeDeleted":
+    "已删除简报计划（同时清理 {deleted} 篇简报条目）。",
+  "settings.subscriptions.digests.mode.llm": "AI 生成",
+  "settings.subscriptions.digests.mode.localExtractive": "本地抽取",
+  "settings.subscriptions.digests.status.enabled": "已启用",
+  "settings.subscriptions.digests.status.paused": "已暂停",
+  "settings.subscriptions.digests.scopeSummary.all": "范围：全部订阅",
+  "settings.subscriptions.digests.scopeSummary.subscriptions":
+    "范围：{count} 个指定订阅",
+  "settings.subscriptions.digests.scopeSummary.category": "范围：分类「{value}」",
+  "settings.subscriptions.digests.scopeSummary.tag": "范围：标签「{value}」",
+  "settings.subscriptions.digests.scheduleDaily": "每日 {time}",
+  "settings.subscriptions.digests.scheduleWeekly": "每{weekday} {time}",
+  "settings.subscriptions.digests.lastRunAt": "上次生成：{time}",
+  "settings.subscriptions.digests.neverRun": "尚未生成",
+  "settings.subscriptions.digests.nextRunAt": "下次计划：{time}",
+  "settings.subscriptions.digests.latestSummary":
+    "最近：{status} · 来源 {sources} 条 · 引用 {cited} 条",
+  "settings.subscriptions.digests.action.runNow": "立即生成",
+  "settings.subscriptions.digests.action.running": "生成中…",
+  "settings.subscriptions.digests.action.openLatest": "查看最新简报",
+  "settings.subscriptions.digests.action.openDigest": "打开简报",
+  "settings.subscriptions.digests.deleteConfirmPrompt":
+    "确认删除定期简报「{name}」吗？原始订阅内容默认保留，不会被级联删除。",
+  "settings.subscriptions.digests.deleteItemsCheckbox":
+    "同时软删除该简报生成的所有简报条目",
+  "settings.subscriptions.digests.runsHeading": "最近简报生成记录",
+  "settings.subscriptions.digests.runStats":
+    "来源 {sources} / 引用 {cited}",
+  "settings.subscriptions.digests.runExcludedPrivate":
+    "跳过私密 {count} 条",
+  "settings.subscriptions.digests.runStatus.running": "生成中",
+  "settings.subscriptions.digests.runStatus.succeeded": "成功",
+  "settings.subscriptions.digests.runStatus.skipped_empty": "空窗口跳过",
+  "settings.subscriptions.digests.runStatus.failed": "失败",
+  "settings.subscriptions.digests.runStatus.skipped_power": "电源策略跳过",
 } as const satisfies Record<string, string>;

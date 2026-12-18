@@ -2,6 +2,7 @@
 //! OPML import/export, and HTTP transport contracts for `inflow`.
 
 pub mod connector;
+pub mod digest;
 pub mod email;
 pub mod feed;
 pub mod filter;
@@ -14,6 +15,11 @@ pub use connector::{
     FeedSubscriptionConfig, FetchBatchOutcome, FetchedAttachment, FetchedEntry,
     SubscriptionConnector, SubscriptionCredential, SubscriptionFilterRules, SyncCursor,
     SyncFetchOptions,
+};
+pub use digest::{
+    build_digest_messages, build_local_extractive_digest, compute_digest_window,
+    compute_next_digest_run_at, finalize_digest_markdown, format_digest_item_title,
+    DigestCitationRecord, DigestSourceCandidate, FinalizedDigestContent,
 };
 pub use email::{
     decode_mailbox_name, decode_rfc2047_text, encode_mailbox_name, find_email_preset,

@@ -11,6 +11,8 @@ interface SafeMarkdownProps {
 }
 
 const SAFE_LINK_RE = /^https?:\/\/[^\s)]+$/i;
+const INTERNAL_ITEM_LINK_RE =
+  /^inflow:\/\/item\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 /**
  * 纯 React 安全 Markdown 渲染器：不使用 `dangerouslySetInnerHTML`。
@@ -255,7 +257,7 @@ function renderInline(
   onOpenCitation?: (itemId: string) => void,
 ): ReactNode[] {
   const tokenRe =
-    /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\[(\d{1,2})\])/g;
+    /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(((?:https?:\/\/|inflow:\/\/item\/)[^\s)]+)\)|\[(\d{1,3})\])/g;
   const nodes: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -278,18 +280,38 @@ function renderInline(
       nodes.push(<strong key={`b-${keyCounter}`}>{token.slice(2, -2)}</strong>);
     } else if (token.startsWith("*") && token.endsWith("*")) {
       nodes.push(<em key={`em-${keyCounter}`}>{token.slice(1, -1)}</em>);
-    } else if (match[2] && match[3] && SAFE_LINK_RE.test(match[3])) {
-      nodes.push(
-        <a
-          key={`a-${keyCounter}`}
-          href={match[3]}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="md-link"
-        >
-          {match[2]}
-        </a>,
-      );
+    } else if (match[2] && match[3]) {
+      const internalMatch = INTERNAL_ITEM_LINK_RE.exec(match[3]);
+      if (internalMatch) {
+        if (onOpenCitation) {
+          nodes.push(
+            <button
+              key={`il-${keyCounter}`}
+              type="button"
+              className="safe-md-item-link"
+              onClick={() => onOpenCitation(internalMatch[1])}
+            >
+              {match[2]}
+            </button>,
+          );
+        } else {
+          nodes.push(match[2]);
+        }
+      } else if (SAFE_LINK_RE.test(match[3])) {
+        nodes.push(
+          <a
+            key={`a-${keyCounter}`}
+            href={match[3]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="md-link"
+          >
+            {match[2]}
+          </a>,
+        );
+      } else {
+        nodes.push(token);
+      }
     } else if (match[4]) {
       const citeIndex = Number(match[4]);
       const citation = citations.get(citeIndex);

@@ -1083,6 +1083,20 @@ pub(crate) fn pipeline_chat_provider(
     settings: &RagSettings,
     choice: Option<(&str, &str)>,
 ) -> Result<(Option<Arc<dyn ChatProvider>>, bool)> {
+    let (chat, remote, _) = pipeline_chat_provider_with_model(secrets, settings, choice)?;
+    Ok((chat, remote))
+}
+
+/// Resolved chat provider handle, remote flag, and `<provider_id>:<model>` label.
+pub(crate) type ResolvedChatProvider = (Option<Arc<dyn ChatProvider>>, bool, Option<String>);
+
+/// Same resolution as [`pipeline_chat_provider`], additionally returning the safe
+/// `<provider_id>:<model>` display identifier (never credentials or URLs).
+pub(crate) fn pipeline_chat_provider_with_model(
+    secrets: &SecretFile,
+    settings: &RagSettings,
+    choice: Option<(&str, &str)>,
+) -> Result<ResolvedChatProvider> {
     let selected = choice
         .and_then(|(provider_id, model)| {
             settings
@@ -1102,12 +1116,14 @@ pub(crate) fn pipeline_chat_provider(
                 .map(|provider| (provider, provider.model.clone()))
         });
     let Some((provider, model)) = selected else {
-        return Ok((None, false));
+        return Ok((None, false, None));
     };
     let remote = provider.kind != ProviderKind::Ollama;
     let llm = pipeline_llm(provider, &model);
     let key = secrets.read_provider_api_key(&provider.id)?;
-    Ok((build_chat_provider(&llm, key)?, remote))
+    let chat = build_chat_provider(&llm, key)?;
+    let model_id = chat.as_ref().map(|_| format!("{}:{model}", provider.id));
+    Ok((chat, remote, model_id))
 }
 
 /// The effective chat settings of a pipeline stage: the provider's own settings

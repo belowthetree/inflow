@@ -331,4 +331,19 @@ export const enPresenters = {
   "presenter.viewer.email.attachmentSkipped.too_large": "Exceeds size limit (not saved)",
   "presenter.viewer.email.attachmentSkipped.unsupported_type": "Unsupported type (not saved)",
   "presenter.viewer.email.attachmentSkipped.count_limit": "Exceeds count limit (not saved)",
+
+  // Subscription digest presenter
+  "presenter.viewer.digest.aria": "Subscription Digest",
+  "presenter.viewer.digest.badge": "AI Subscription Digest",
+  "presenter.viewer.digest.cadence.daily": "Daily",
+  "presenter.viewer.digest.cadence.weekly": "Weekly",
+  "presenter.viewer.digest.mode.llm": "AI Summary ({model})",
+  "presenter.viewer.digest.mode.llmNoModel": "AI Summary",
+  "presenter.viewer.digest.mode.localExtractive": "Local Extractive",
+  "presenter.viewer.digest.window": "Window: {start} – {end}",
+  "presenter.viewer.digest.counts": "{sources} source(s) · {cited} cited",
+  "presenter.viewer.digest.excludedPrivate":
+    "Privacy guard: {count} private/local-only item(s) excluded from remote AI",
+  "presenter.viewer.digest.sourcesHeading": "Referenced Sources",
+  "presenter.viewer.digest.openSource": "Open item",
 } as const satisfies Record<keyof typeof zhPresenters, string>;

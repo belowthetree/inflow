@@ -208,4 +208,105 @@ export const enSubscriptions = {
   "settings.subscriptions.emailCardEndpoint": "IMAP {host}:{port} · Mailboxes: {mailboxes}",
   "settings.subscriptions.emailTestSuccess":
     "Connected: {title} ({mailboxes} folders discovered, {count} recent messages, {ms} ms)",
+
+  // ---- AI Periodic Subscription Digests ----
+  "settings.subscriptions.digests.heading": "AI Subscription Digests ({count})",
+  "settings.subscriptions.digests.subheading":
+    "Compile daily or weekly Markdown briefings with clickable item provenance; private items stay local by default.",
+  "settings.subscriptions.digests.newBtn": "New digest",
+  "settings.subscriptions.digests.emptyList":
+    "No periodic digests configured yet. Click \"New digest\" to create one.",
+  "settings.subscriptions.digests.formCreateHeading": "New Subscription Digest",
+  "settings.subscriptions.digests.formEditHeading": "Edit Subscription Digest",
+  "settings.subscriptions.digests.nameLabel": "Digest name",
+  "settings.subscriptions.digests.namePlaceholder": "e.g. Morning Tech Briefing",
+  "settings.subscriptions.digests.scopeKindLabel": "Scope",
+  "settings.subscriptions.digests.scopeKind.all": "All subscriptions",
+  "settings.subscriptions.digests.scopeKind.subscriptions":
+    "Selected subscriptions",
+  "settings.subscriptions.digests.scopeKind.category": "By default category",
+  "settings.subscriptions.digests.scopeKind.tag": "By default tag",
+  "settings.subscriptions.digests.scopeSubsHeading":
+    "Select subscriptions to include (at least one)",
+  "settings.subscriptions.digests.scopeSubsEmpty":
+    "No subscriptions available yet.",
+  "settings.subscriptions.digests.scopeCategoryLabel": "Target subscription category",
+  "settings.subscriptions.digests.scopeTagLabel": "Target subscription tag",
+  "settings.subscriptions.digests.cadenceLabel": "Cadence",
+  "settings.subscriptions.digests.cadence.daily": "Daily",
+  "settings.subscriptions.digests.cadence.weekly": "Weekly",
+  "settings.subscriptions.digests.weekdayLabel": "Weekday",
+  "settings.subscriptions.digests.weekday.1": "Mon",
+  "settings.subscriptions.digests.weekday.2": "Tue",
+  "settings.subscriptions.digests.weekday.3": "Wed",
+  "settings.subscriptions.digests.weekday.4": "Thu",
+  "settings.subscriptions.digests.weekday.5": "Fri",
+  "settings.subscriptions.digests.weekday.6": "Sat",
+  "settings.subscriptions.digests.weekday.7": "Sun",
+  "settings.subscriptions.digests.hourLabel": "Hour (0-23)",
+  "settings.subscriptions.digests.minuteLabel": "Minute (0-59)",
+  "settings.subscriptions.digests.maxItemsLabel": "Max source items (1-100)",
+  "settings.subscriptions.digests.outputCategoryLabel":
+    "Output category (optional)",
+  "settings.subscriptions.digests.outputTagsLabel":
+    "Output tags (comma-separated, optional)",
+  "settings.subscriptions.digests.promptLabel":
+    "Custom focus prompt (optional, max 500 chars)",
+  "settings.subscriptions.digests.promptPlaceholder":
+    "e.g. Highlight architecture changes, benchmarks, and security advisories.",
+  "settings.subscriptions.digests.skipEmptyLabel":
+    "Skip generation when no new items arrive in window",
+  "settings.subscriptions.digests.runImmediatelyLabel":
+    "Generate the first digest immediately after creating",
+  "settings.subscriptions.digests.saveBtn": "Save digest",
+  "settings.subscriptions.digests.nameRequiredError":
+    "Please enter a digest name.",
+  "settings.subscriptions.digests.scopeSubsRequiredError":
+    "Select at least one subscription.",
+  "settings.subscriptions.digests.scopeValueRequiredError":
+    "Please enter a target category or tag.",
+  "settings.subscriptions.digests.noticeCreated": "Digest schedule created.",
+  "settings.subscriptions.digests.noticeCreatedRunFailed":
+    "Digest schedule created, but initial generation failed: {error}",
+  "settings.subscriptions.digests.noticeUpdated": "Digest schedule updated.",
+  "settings.subscriptions.digests.noticeSkippedEmpty":
+    "No new items in window; skipped empty digest run.",
+  "settings.subscriptions.digests.noticeGenerated":
+    "Digest generated ({mode}, {cited} citation(s)).",
+  "settings.subscriptions.digests.noticeDeleted":
+    "Digest deleted ({deleted} generated digest item(s) removed).",
+  "settings.subscriptions.digests.mode.llm": "AI summary",
+  "settings.subscriptions.digests.mode.localExtractive": "Local extractive",
+  "settings.subscriptions.digests.status.enabled": "Enabled",
+  "settings.subscriptions.digests.status.paused": "Paused",
+  "settings.subscriptions.digests.scopeSummary.all": "Scope: All subscriptions",
+  "settings.subscriptions.digests.scopeSummary.subscriptions":
+    "Scope: {count} selected subscription(s)",
+  "settings.subscriptions.digests.scopeSummary.category":
+    "Scope: Category \"{value}\"",
+  "settings.subscriptions.digests.scopeSummary.tag": "Scope: Tag \"{value}\"",
+  "settings.subscriptions.digests.scheduleDaily": "Daily {time}",
+  "settings.subscriptions.digests.scheduleWeekly": "Weekly {weekday} {time}",
+  "settings.subscriptions.digests.lastRunAt": "Last run: {time}",
+  "settings.subscriptions.digests.neverRun": "Never run",
+  "settings.subscriptions.digests.nextRunAt": "Next run: {time}",
+  "settings.subscriptions.digests.latestSummary":
+    "Latest: {status} · {sources} source(s) · {cited} cited",
+  "settings.subscriptions.digests.action.runNow": "Run now",
+  "settings.subscriptions.digests.action.running": "Generating…",
+  "settings.subscriptions.digests.action.openLatest": "Open latest digest",
+  "settings.subscriptions.digests.action.openDigest": "Open digest",
+  "settings.subscriptions.digests.deleteConfirmPrompt":
+    "Delete digest schedule \"{name}\"? Original subscribed items stay in your library.",
+  "settings.subscriptions.digests.deleteItemsCheckbox":
+    "Also soft-delete digest note items created by this schedule",
+  "settings.subscriptions.digests.runsHeading": "Recent digest runs",
+  "settings.subscriptions.digests.runStats": "{sources} src / {cited} cited",
+  "settings.subscriptions.digests.runExcludedPrivate":
+    "{count} private excluded",
+  "settings.subscriptions.digests.runStatus.running": "Running",
+  "settings.subscriptions.digests.runStatus.succeeded": "Succeeded",
+  "settings.subscriptions.digests.runStatus.skipped_empty": "Skipped (empty)",
+  "settings.subscriptions.digests.runStatus.failed": "Failed",
+  "settings.subscriptions.digests.runStatus.skipped_power": "Skipped (power)",
 } as const satisfies Record<keyof typeof zhSubscriptions, string>;

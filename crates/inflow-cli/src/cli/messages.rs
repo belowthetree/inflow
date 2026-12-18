@@ -227,6 +227,20 @@ pub(super) fn localize_command(mut cmd: Command, locale: Locale) -> Command {
                     s.about("从 OPML XML 文件导入订阅（传 '-' 从标准输入读取）")
                 })
                 .mut_subcommand("export-opml", |s| s.about("导出已配置订阅为 OPML 2.0 XML"))
+                .mut_subcommand("digest", |s| {
+                    s.about("管理 AI 定期订阅简报")
+                        .mut_subcommand("list", |d| d.about("列出已配置的定期订阅简报"))
+                        .mut_subcommand("add", |d| d.about("新增定期订阅简报计划"))
+                        .mut_subcommand("run", |d| d.about("立即生成一期订阅简报"))
+                        .mut_subcommand("enable", |d| {
+                            d.about("启用/恢复简报定时生成（别名：resume）")
+                        })
+                        .mut_subcommand("disable", |d| d.about("暂停简报定时生成（别名：pause）"))
+                        .mut_subcommand("remove", |d| {
+                            d.about("删除简报计划（可选软删除生成的简报条目）")
+                        })
+                        .mut_subcommand("runs", |d| d.about("查看简报最近生成历史"))
+                })
         })
         .mut_subcommand("mcp", |sub| {
             sub.about("MCP 服务器集成")

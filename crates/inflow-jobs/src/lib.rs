@@ -23,7 +23,8 @@ pub mod repository;
 pub mod worker;
 
 pub use locks::{
-    ProcessLock, DEFAULT_LOCK_LEASE_SECONDS, MAX_LOCK_LEASE_SECONDS, MAX_LOCK_NAME_LENGTH,
+    LockToken, ProcessLock, DEFAULT_LOCK_LEASE_SECONDS, MAX_LOCK_LEASE_SECONDS,
+    MAX_LOCK_NAME_LENGTH,
 };
 pub use models::{EnqueueResult, Job, JobCounts, JobListQuery, JobParts};
 pub use queue::{

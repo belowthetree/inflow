@@ -318,4 +318,19 @@ export const zhPresenters = {
   "presenter.viewer.email.attachmentSkipped.too_large": "超过大小上限（未保存）",
   "presenter.viewer.email.attachmentSkipped.unsupported_type": "非白名单类型（未保存）",
   "presenter.viewer.email.attachmentSkipped.count_limit": "超出单封数量上限（未保存）",
+
+  // Subscription digest presenter
+  "presenter.viewer.digest.aria": "周期订阅简报正文",
+  "presenter.viewer.digest.badge": "AI 订阅简报",
+  "presenter.viewer.digest.cadence.daily": "每日简报",
+  "presenter.viewer.digest.cadence.weekly": "每周简报",
+  "presenter.viewer.digest.mode.llm": "AI 总结（{model}）",
+  "presenter.viewer.digest.mode.llmNoModel": "AI 总结",
+  "presenter.viewer.digest.mode.localExtractive": "本地抽取摘要",
+  "presenter.viewer.digest.window": "统计窗口：{start} – {end}",
+  "presenter.viewer.digest.counts": "来源 {sources} 条 · 引用 {cited} 条",
+  "presenter.viewer.digest.excludedPrivate":
+    "已保护隐私：跳过 {count} 条私密 / 仅本地条目",
+  "presenter.viewer.digest.sourcesHeading": "引用来源",
+  "presenter.viewer.digest.openSource": "查看原条目",
 } as const satisfies Record<string, string>;

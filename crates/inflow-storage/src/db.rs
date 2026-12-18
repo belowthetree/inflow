@@ -536,6 +536,9 @@ fn migrate_schema(connection: &mut Connection, version: i32) -> Result<()> {
     transaction
         .execute_batch(schema::SUBSCRIPTIONS_DDL)
         .map_err(|error| storage("failed to create the subscription tables", &error))?;
+    transaction
+        .execute_batch(schema::SUBSCRIPTION_DIGESTS_DDL)
+        .map_err(|error| storage("failed to create the subscription digest tables", &error))?;
     ensure_agent_message_presentation_column(&transaction)?;
     if version < 7 {
         backfill_agent_sessions_into_search_history(&transaction)?;

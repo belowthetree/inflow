@@ -498,6 +498,30 @@ pub const MAX_OPML_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum number of feed outlines imported from one OPML document.
 pub const MAX_OPML_FEEDS: usize = 200;
 
+/// Maximum Unicode scalars in a scheduled subscription digest display name.
+pub const MAX_DIGEST_NAME_LENGTH: usize = 120;
+
+/// Maximum number of subscription IDs explicitly listed in one digest scope.
+pub const MAX_DIGEST_SCOPE_SUBSCRIPTIONS: usize = 50;
+
+/// Default maximum source items inspected when generating a subscription digest.
+pub const DEFAULT_DIGEST_MAX_SOURCE_ITEMS: u32 = 30;
+
+/// Hard upper bound on source items inspected per subscription digest run.
+pub const MAX_DIGEST_SOURCE_ITEMS: u32 = 100;
+
+/// Maximum Unicode scalars accepted for a user-provided custom digest focus prompt.
+pub const MAX_DIGEST_CUSTOM_PROMPT_CHARS: usize = 500;
+
+/// Maximum per-item excerpt length passed to the digest summarization prompt.
+pub const MAX_DIGEST_ITEM_SNIPPET_CHARS: usize = 1_200;
+
+/// Total character budget for the untrusted items JSON payload inside one digest prompt.
+pub const MAX_DIGEST_TOTAL_PROMPT_CHARS: usize = 24_000;
+
+/// Maximum number of run history rows retained per digest schedule.
+pub const MAX_DIGEST_RUNS_PER_DIGEST: u32 = 50;
+
 // ---------------------------------------------------------------------------
 // Compile-time consistency checks
 //
@@ -531,6 +555,8 @@ const _: () = assert!(DEFAULT_EMAIL_POLL_SEC >= MIN_SUBSCRIPTION_POLL_SEC);
 const _: () = assert!(DEFAULT_SUBSCRIPTION_INITIAL_ITEMS <= MAX_SUBSCRIPTION_INITIAL_ITEMS);
 const _: () = assert!(DEFAULT_EMAIL_INITIAL_ITEMS <= MAX_SUBSCRIPTION_INITIAL_ITEMS);
 const _: () = assert!(MAX_SUBSCRIPTION_INITIAL_ITEMS <= MAX_SUBSCRIPTION_ITEMS_PER_SYNC);
+const _: () = assert!(DEFAULT_DIGEST_MAX_SOURCE_ITEMS <= MAX_DIGEST_SOURCE_ITEMS);
+const _: () = assert!(MAX_DIGEST_ITEM_SNIPPET_CHARS <= MAX_DIGEST_TOTAL_PROMPT_CHARS);
 
 #[cfg(test)]
 mod tests {

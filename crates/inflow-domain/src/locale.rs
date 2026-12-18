@@ -280,6 +280,7 @@ pub enum AiPromptTarget {
     Classification,
     Narrative,
     FolderSynthesis,
+    SubscriptionDigest,
 }
 
 /// Return the output-language instruction snippet injected into LLM prompts.
@@ -367,6 +368,19 @@ pub const fn ai_language_instruction(
         }
         (AiPromptTarget::FolderSynthesis, Some(Locale::En), _) => {
             "Write overview, purpose, structureNotes[].role, keyFindings, and recommendedFiles[].reason in English. Keep all relative path values unchanged."
+        }
+
+        (AiPromptTarget::SubscriptionDigest, None, Locale::ZhCn) => {
+            "Write the digest title, overview, highlights, and key takeaways in the dominant language of the summarized items (if mixed or language-neutral, use Simplified Chinese). Keep numeric citation markers like [1] unchanged."
+        }
+        (AiPromptTarget::SubscriptionDigest, None, Locale::En) => {
+            "Write the digest title, overview, highlights, and key takeaways in the dominant language of the summarized items (if mixed or language-neutral, use English). Keep numeric citation markers like [1] unchanged."
+        }
+        (AiPromptTarget::SubscriptionDigest, Some(Locale::ZhCn), _) => {
+            "Write the digest title, overview, highlights, and key takeaways in Simplified Chinese, regardless of the language of the source items. Keep numeric citation markers like [1] unchanged."
+        }
+        (AiPromptTarget::SubscriptionDigest, Some(Locale::En), _) => {
+            "Write the digest title, overview, highlights, and key takeaways in English, regardless of the language of the source items. Keep numeric citation markers like [1] unchanged."
         }
     }
 }
@@ -582,6 +596,7 @@ mod tests {
             AiPromptTarget::Classification,
             AiPromptTarget::Narrative,
             AiPromptTarget::FolderSynthesis,
+            AiPromptTarget::SubscriptionDigest,
         ] {
             let zh = ai_language_instruction(AiOutputLanguage::ZhCn, Locale::En, target);
             let en = ai_language_instruction(AiOutputLanguage::En, Locale::ZhCn, target);

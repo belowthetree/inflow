@@ -1,9 +1,9 @@
 # 信息流 · inflow 订阅自动收入设计方案
 
-> 状态：设计定稿，待分阶段实施（2026-12-18）
-> 覆盖能力：新闻/博客/Newsletter 订阅（RSS 2.0 / Atom 1.0 / RSS 1.0 / JSON Feed 1.1 / OPML 2.0）、邮件只读订阅（IMAP4rev1 + 应用专用密码/授权码，首两阶段不做 OAuth2 登录）、后续扩展（现代邮箱 OAuth2 PKCE、AI 定期简报、无 RSS 网页监控、JMAP / 本地 Maildir）
-> 实施顺序：Phase 1 底座与 Feed/OPML 闭环 → Phase 2 邮件 IMAP 只读订阅 → Phase 3 OAuth2 与智能简报 → Phase 4 扩展连接器
-> 约束前提：SQLite 升至 `SCHEMA_VERSION = 15`（新增 3 张订阅表，不改动 `jobs` 表约束）、零常驻 sidecar、Phase 1 零新增第三方 Rust/npm 运行时依赖、所有订阅默认 `Normal + CloudAllowed`（可按订阅降级为 `LocalOnly` 或 `Private + LocalOnly`，严格遵守 `private ⇒ local_only`）、凭证仅加密存盘于 `SecretFile`、遵守 [`no_legacy_core.rs`](../desktop/src-tauri/tests/no_legacy_core.rs) / [`commandContract.test.ts`](../desktop/src/bridge/commandContract.test.ts) / [`check-i18n.mjs`](../scripts/check-i18n.mjs) 门禁
+> 状态：Phase 1（Feed/OPML）、Phase 2（IMAP 只读邮件）与 Phase 3（AI 定期订阅简报）已实现并验收；OAuth2 现代邮箱仍按产品决策继续延后（2026-12-18）
+> 覆盖能力：新闻/博客/Newsletter 订阅（RSS 2.0 / Atom 1.0 / RSS 1.0 / JSON Feed 1.1 / OPML 2.0）、邮件只读订阅（IMAP4rev1 + 应用专用密码/授权码，继续延后 OAuth2 登录）、AI 定期订阅简报（每日/每周定时汇总、`untrusted_data` 隔离、严格隐私/云策略门控、`[k]` / `inflow://item/<uuid>`  clickable provenance 与本地抽取降级）、后续扩展（OAuth2 PKCE、无 RSS 网页监控、JMAP / 本地 Maildir）
+> 实施顺序：Phase 1 底座与 Feed/OPML 闭环 → Phase 2 邮件 IMAP 只读订阅 → Phase 3 AI 定期订阅简报 → Phase 4 扩展连接器
+> 约束前提：SQLite 升至 `SCHEMA_VERSION = 16`（新增 `subscriptions` / `subscription_items` / `subscription_runs` 及 Phase 3 `subscription_digests` / `subscription_digest_runs` 5 张表，不改动 `jobs` 表约束）、零常驻 sidecar、零新增第三方 Rust/npm 运行时依赖、所有订阅及简报严格遵守 `private ⇒ local_only` 与 `secret` 隔离、凭证仅加密存盘于 `SecretFile`、遵守 [`no_legacy_core.rs`](../desktop/src-tauri/tests/no_legacy_core.rs) / [`commandContract.test.ts`](../desktop/src/bridge/commandContract.test.ts) / [`check-i18n.mjs`](../scripts/check-i18n.mjs) 门禁
 
 ---
 
@@ -537,8 +537,21 @@ pub trait SubscriptionConnector: Send + Sync {
   - `inflow-subscriptions::tests::email`（6 项）与 `inflow-core::tests::subscriptions`（13 项，含本地 Mock IMAP 服务）：覆盖 `EXAMINE`/`BODY.PEEK[]` 只读校验、多文件夹异构 UID 区间与超过两轮上限的积压分批、`UIDVALIDITY` 变更依靠 `Message-ID` 去重、跨订阅去重、附件保存与独占邮件联动清除、`Auto-Submitted` 跳过、私网/元地址/非回环明文拒绝；
   - 真机主流公共邮箱（QQ/163/Gmail App Password）人工冒烟验证待上线前按需补跑。
 
-### Phase 3：OAuth2 现代邮箱 + 智能订阅简报
-- 仅在用户明确需要无需应用密码登录个人 Gmail / Outlook 时启动：实现桌面端浏览器 OAuth2 PKCE 回环流与 `XOAUTH2` 令牌自动刷新，并叠加按订阅/分组生成引用溯源的「每日/每周简报」能力。
+### Phase 3：AI 定期订阅简报（已实现；OAuth2 现代邮箱继续延后）
+- **决策与范围**：继续延后个人 Gmail/Outlook 浏览器 OAuth2 PKCE 登录，专注落地定期订阅汇总简报；零新增外部 Rust 或 npm 依赖。
+- **数据层（SQLite `SCHEMA_VERSION = 16`）**：
+  - `inflow-domain`：新增 `SubscriptionDigestScopeKind`（`all` | `subscriptions` | `category` | `tag`）、`SubscriptionDigestCadence`（`daily` | `weekly`）、`SubscriptionDigestRunStatus`（`running` | `skipped_empty` | `succeeded` | `failed` | `skipped_power`）、`SubscriptionDigestGenerationMode`（`llm` | `local_extractive`）、`AiPromptTarget::SubscriptionDigest` 与简报限幅常量。
+  - `inflow-storage`：v15→v16 幂等迁移新增 `subscription_digests`（含计划时间、`tz_offset_minutes`、`last_window_end_at`、`next_run_at`、`last_digest_item_id` 与隐私/输出配置）与 `subscription_digest_runs`（`ON DELETE CASCADE`），并实现共享条目去重归属排序（`ownership = 'created'` 优先）的窗口候选查询 `list_digest_candidate_items` 与生成简报条目反查 `list_digest_generated_item_ids`。
+- **引擎、隐私门控与调度**：
+  - `inflow-subscriptions::digest`：本地时区偏移感知周期调度计算（`compute_next_digest_run_at`）、带补齐上限的增量窗口（`compute_digest_window`：Daily 24h/72h cap、Weekly 168h/336h cap）、`untrusted_data` JSON 边界封装与总字符预算（`MAX_DIGEST_TOTAL_PROMPT_CHARS = 24_000`）、代码块/反引号外 `[k]` 与 `inflow://item/<uuid>` 引用核验净化（幻觉引用剥离 + 零引用时按 `AiOutputLanguage` 补来源清单），以及无模型/拒绝上云/空回复时确定性本地抽取简报生成 `build_local_extractive_digest`。
+  - `inflow-core::subscriptions::digest` & `service.rs`：遵循「远端 LLM + 简报策略非 `CloudAllowed` / `Private` → 降级本地抽取；远端 LLM + `CloudAllowed` → 过滤跳过 `private`/`local_only` 来源条目并在 `excludedPrivateCount` 如实记录，全被过滤时同样降级本地抽取；仅本地 LLM 可检查全部候选条目」严格门控矩阵；生成 `ItemType::Note` + `ItemFormat::Markdown` 简报并继承入选条目的严格安全与云策略；**仅入队 `JobType::EmbedDocument`（跳过 `ProcessPipeline` 防递归摘要）**；接入 `SubscriptionService` `next_overall_due_at` 与 `PowerMonitor` 省电调度，生成后发出 `library:mutated`。
+- **跨层呈现、设置 UI 与 CLI**：
+  - 桌面契约新增 6 条数据命令（总 **144 = 114 数据 + 30 纯窗口/桌面壳**，生成 **209 文件**）：`list_subscription_digests`、`create_subscription_digest`、`update_subscription_digest`、`delete_subscription_digest`、`run_subscription_digest_now`、`list_subscription_digest_runs`；`LibraryItem.digestMeta` 水合 `SubscriptionDigestMetaDto` 与引用列表。
+  - `SafeMarkdown` 支持 `[1..999]` 引用胶囊与受控 `inflow://item/<uuid>` 内部跳转按钮（绝不输出 `href="inflow://..."`）；`FormatContentViewer` + `LibraryPage` 渲染简报元信息头、隐私保护条与可点击来源溯源清单；设置页「订阅中心」新增「AI 定期订阅简报」卡片区、创建/编辑表单（`private => local_only` 强制锁定）、历史抽屉与安全删除（可选仅删简报条目并保留所有原始文章/邮件）。
+  - `inflow-cli` 新增 `inflow subscription digest {list,add,run,enable,disable,remove,runs}`（支持 `--lang` 与 `--json`）；MCP 仍保持只读 20 工具不变。
+  - 删除说明：`delete_subscription_digest(deleteGeneratedItems=true)` 仅软删除该简报生成的笔记条目，所有原始订阅文章与邮件均保留。
+- **已验证集成测试**：
+  - `inflow-storage`（`schema` 25 项含 `v15_to_v16` 迁移 + `subscriptions` 4 项）、`inflow-jobs`（79 项含 `LockToken::verify_in_tx` 16 项）、`inflow-subscriptions`（`digest` 5 项 + `email` 10 项 + `feeds` 9 项）、`inflow-core`（`--lib` 98 项含 45s 心跳续租 + `tests::subscriptions` 25 项，含本地与远端 LLM 隐私门控、失锁提交拦截、失败元信息留存、`run_immediately` 失败保留计划、Unicode 范围匹配与安全删除）、`inflow-cli`（89 项含 `subscriptions` 5 项），以及桌面端 `DigestPresenter.test.tsx` / `SubscriptionsSettingsSection.test.tsx` / `TauriDesktopBridge.test.ts` / `commandContract.test.ts`（`vitest` 68 文件 / 683 passed、`check:i18n` 0 违规、`desktop/src-tauri` 118 passed）。
 
-### Phase 4：扩展连接器（网页变化监控 / JMAP / 本地 Maildir）
+### Phase 4：扩展连接器（OAuth2 现代邮箱 / 网页变化监控 / JMAP / 本地 Maildir）
 - 新增无 RSS 网页 CSS 选择器变更监控、`JMAP` 与本机邮件目录（`.eml` / Maildir）只读订阅，完全复用同一 `SubscriptionConnector` 与三层去重台账。

@@ -1565,12 +1565,12 @@ fn commit_sync_outcome(
     })
 }
 
-fn elapsed_ms(started: Instant) -> i64 {
+pub(super) fn elapsed_ms(started: Instant) -> i64 {
     i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
-fn redact_error_message(raw: &str) -> String {
-    raw.chars().take(500).collect()
+pub(super) fn redact_error_message(raw: &str) -> String {
+    inflow_domain::redact_sensitive(raw, 500)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

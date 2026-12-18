@@ -133,6 +133,15 @@ impl Command {
             Self::Subscription(SubscriptionCommand::Runs(_)) => "subscription runs",
             Self::Subscription(SubscriptionCommand::ImportOpml(_)) => "subscription import-opml",
             Self::Subscription(SubscriptionCommand::ExportOpml(_)) => "subscription export-opml",
+            Self::Subscription(SubscriptionCommand::Digest(digest)) => match digest.command {
+                SubscriptionDigestCommand::List => "subscription digest list",
+                SubscriptionDigestCommand::Add(_) => "subscription digest add",
+                SubscriptionDigestCommand::Run(_) => "subscription digest run",
+                SubscriptionDigestCommand::Enable(_) => "subscription digest enable",
+                SubscriptionDigestCommand::Disable(_) => "subscription digest disable",
+                SubscriptionDigestCommand::Remove(_) => "subscription digest remove",
+                SubscriptionDigestCommand::Runs(_) => "subscription digest runs",
+            },
             Self::Mcp(McpCommand::Serve(_)) => "mcp serve",
             Self::NativeHost(_) => "native-host",
         }
@@ -678,6 +687,8 @@ pub(super) enum SubscriptionCommand {
     ImportOpml(SubscriptionImportOpmlArgs),
     /// Export configured subscriptions as OPML 2.0 XML
     ExportOpml(SubscriptionExportOpmlArgs),
+    /// Manage AI periodic subscription digests
+    Digest(SubscriptionDigestArgs),
 }
 
 #[derive(Debug, Args)]
@@ -942,6 +953,121 @@ pub(super) struct SubscriptionExportOpmlArgs {
     /// Optional destination path for OPML 2.0 XML output
     #[arg(long, short = 'o', value_name = "PATH")]
     pub(super) output: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionDigestArgs {
+    #[command(subcommand)]
+    pub(super) command: SubscriptionDigestCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum SubscriptionDigestCommand {
+    /// List configured periodic subscription digests
+    List,
+    /// Create a scheduled AI / extractive subscription digest
+    Add(Box<SubscriptionDigestAddArgs>),
+    /// Trigger immediate generation for a digest schedule
+    Run(SubscriptionDigestRunArgs),
+    /// Enable / resume scheduled execution for a digest (alias: resume)
+    #[command(alias = "resume")]
+    Enable(SubscriptionIdArgs),
+    /// Pause / disable scheduled execution for a digest (alias: pause)
+    #[command(alias = "pause")]
+    Disable(SubscriptionIdArgs),
+    /// Remove a digest schedule (optionally soft-delete generated digest notes)
+    #[command(alias = "delete")]
+    Remove(SubscriptionDigestRemoveArgs),
+    /// List recent execution history rows for a digest
+    Runs(SubscriptionDigestRunsArgs),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionDigestAddArgs {
+    /// Display name for this digest schedule
+    #[arg(long)]
+    pub(super) name: String,
+    /// Subscription scope kind: all, subscriptions, category or tag
+    #[arg(long, default_value = "all")]
+    pub(super) scope: String,
+    /// Target subscription ID when --scope=subscriptions (repeatable)
+    #[arg(long = "subscription-id", value_name = "ID")]
+    pub(super) subscription_ids: Vec<String>,
+    /// Target category or tag value when --scope=category or --scope=tag
+    #[arg(long, value_name = "VALUE")]
+    pub(super) scope_value: Option<String>,
+    /// Digest cadence: daily or weekly
+    #[arg(long, default_value = "daily")]
+    pub(super) cadence: String,
+    /// Local schedule hour (0-23, default 9)
+    #[arg(long)]
+    pub(super) hour: Option<u8>,
+    /// Local schedule minute (0-59, default 0)
+    #[arg(long)]
+    pub(super) minute: Option<u8>,
+    /// ISO weekday (1=Mon..7=Sun, default 1 for weekly digests)
+    #[arg(long)]
+    pub(super) weekday: Option<u8>,
+    /// UTC timezone offset in minutes (-720..=840, default 480)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) tz_offset: Option<i32>,
+    /// Maximum source items summarized per run (1-100, default 30)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) max_items: Option<i64>,
+    /// Still generate a digest note even if the window contains zero new items
+    #[arg(long)]
+    pub(super) no_skip_empty: bool,
+    /// Custom editorial focus prompt appended to the structured request
+    #[arg(long)]
+    pub(super) prompt: Option<String>,
+    /// Output security level: normal or private (private forces local_only)
+    #[arg(long)]
+    pub(super) security_level: Option<String>,
+    /// Output cloud policy: cloud_allowed or local_only
+    #[arg(long)]
+    pub(super) cloud_policy: Option<String>,
+    /// Default category assigned to generated digest note items
+    #[arg(long)]
+    pub(super) category: Option<String>,
+    /// Tag assigned to generated digest note items (repeatable)
+    #[arg(long = "tag", value_name = "TAG")]
+    pub(super) tags: Vec<String>,
+    /// Create in paused state without scheduling automatic runs
+    #[arg(long)]
+    pub(super) disabled: bool,
+    /// Run one digest generation immediately after creation
+    #[arg(long)]
+    pub(super) run_now: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionDigestRunArgs {
+    /// Digest ID
+    pub(super) id: String,
+    /// Override incremental window with a lookback window in hours (1-336)
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) lookback_hours: Option<i64>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionDigestRemoveArgs {
+    /// Digest ID
+    pub(super) id: String,
+    /// Soft-delete digest note items created by this digest schedule
+    #[arg(long)]
+    pub(super) delete_generated_items: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SubscriptionDigestRunsArgs {
+    /// Digest ID
+    pub(super) id: String,
+    /// Maximum number of run records to return
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) limit: Option<i64>,
+    /// Pagination offset
+    #[arg(long, allow_negative_numbers = true)]
+    pub(super) offset: Option<i64>,
 }
 
 #[derive(Debug, Subcommand)]

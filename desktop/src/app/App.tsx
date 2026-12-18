@@ -676,6 +676,12 @@ export function App({ bridge }: AppProps) {
           jobs.refresh();
           notifyLibraryMutatedAcrossWindows();
         }}
+        onOpenItem={(itemId) => {
+          setSettingsOpen(false);
+          setSettingsSection(null);
+          setSettingsDataFocus(null);
+          openLibraryItem(itemId);
+        }}
       />
 
       <div className="app-progress-anchor">

@@ -386,6 +386,8 @@ pub struct IwCore {
     subscription_transport: Arc<dyn inflow_subscriptions::SubscriptionHttpTransport>,
     /// Replaceable TCP/TLS transport for read-only IMAP email subscriptions.
     imap_transport: Arc<dyn inflow_subscriptions::ImapTransport>,
+    /// Test-only chat provider override for periodic subscription digests.
+    digest_chat_override: crate::subscriptions::digest::DigestChatOverrideSlot,
     /// Injectable OS power monitor shared by watch & subscription schedulers.
     power_monitor: Arc<dyn PowerMonitor>,
     /// Power-aware periodic subscription poller. Declared **before** `worker`.
@@ -478,6 +480,7 @@ impl IwCore {
             webpage_transport: Arc::new(crate::webpage::ReqwestWebpageTransport::new()),
             subscription_transport: Arc::new(crate::webpage::ReqwestSubscriptionTransport::new()),
             imap_transport: Arc::new(crate::subscriptions::RustlsImapTransport::new()),
+            digest_chat_override: Arc::new(Mutex::new(None)),
             power_monitor: Arc::new(SystemPowerMonitor::new()),
             subscription_service: Mutex::new(None),
             watcher: Mutex::new(None),
@@ -672,6 +675,21 @@ impl IwCore {
         self
     }
 
+    /// Override the chat provider used by periodic subscription digests (for tests).
+    #[must_use]
+    pub fn with_digest_chat_provider(
+        self,
+        provider: Arc<dyn inflow_rag::ChatProvider>,
+        is_remote: bool,
+    ) -> Self {
+        *self
+            .digest_chat_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((provider, is_remote, "test-model".to_owned()));
+        self
+    }
+
     /// Override the OS power monitor shared by background schedulers (for tests).
     #[must_use]
     pub fn with_power_monitor(mut self, monitor: Arc<dyn PowerMonitor>) -> Self {
@@ -712,6 +730,22 @@ impl IwCore {
 
     pub(crate) fn imap_transport(&self) -> &Arc<dyn inflow_subscriptions::ImapTransport> {
         &self.imap_transport
+    }
+
+    pub(crate) fn runtime_locale_atomic(&self) -> Arc<AtomicU8> {
+        Arc::clone(&self.runtime_locale)
+    }
+
+    pub(crate) fn digest_chat_override(
+        &self,
+    ) -> &crate::subscriptions::digest::DigestChatOverrideSlot {
+        &self.digest_chat_override
+    }
+
+    pub(crate) fn digest_chat_override_slot(
+        &self,
+    ) -> crate::subscriptions::digest::DigestChatOverrideSlot {
+        Arc::clone(&self.digest_chat_override)
     }
 
     pub(crate) fn power_monitor(&self) -> &Arc<dyn PowerMonitor> {
@@ -3582,6 +3616,7 @@ fn library_item(detail: &ItemDetail) -> LibraryItem {
         watch_status: None,
         linked_webpages: None,
         email_meta: extract_email_item_meta(detail),
+        digest_meta: extract_digest_item_meta(detail),
         created_at: item.created_at(),
         updated_at: item.updated_at(),
         revision: item.current_revision(),
@@ -3607,6 +3642,15 @@ fn extract_email_item_meta(detail: &ItemDetail) -> Option<crate::dto::EmailItemM
             .map(str::to_owned);
     }
     Some(parsed)
+}
+
+fn extract_digest_item_meta(detail: &ItemDetail) -> Option<crate::dto::SubscriptionDigestMetaDto> {
+    let source = detail.sources().first()?;
+    if source.source_app() != Some(crate::subscriptions::SUBSCRIPTION_DIGEST_SOURCE_APP) {
+        return None;
+    }
+    let val = source.metadata().get("digest")?;
+    serde_json::from_value(val.clone()).ok()
 }
 
 /// The Python `get`/`info_get` item field shape.
@@ -3786,6 +3830,7 @@ fn item_source(detail: &ItemDetail) -> ItemSource {
             && !uri.starts_with("inline-image:")
             && !uri.starts_with("email:")
             && !uri.starts_with("subscription:")
+            && !uri.starts_with("subscription-digest:")
     });
     let sub_name = source
         .metadata()
@@ -3806,6 +3851,12 @@ fn item_source(detail: &ItemDetail) -> ItemSource {
                 .map(str::to_owned)
                 .unwrap_or_else(|| "邮件订阅".to_owned()),
             Some("subscription_email".to_owned()),
+        ),
+        Some("subscription_digest") => (
+            sub_name
+                .map(str::to_owned)
+                .unwrap_or_else(|| "订阅简报".to_owned()),
+            Some("subscription_digest".to_owned()),
         ),
         _ => match source.kind() {
             SourceKind::File => match detail
@@ -4074,6 +4125,45 @@ mod tests {
             let projected = item_source(&detail);
             assert_eq!(projected.label, expected_label);
             assert_eq!(projected.label_kind.as_deref(), Some(expected_kind));
+        }
+
+        // Subscription synthetic URIs hide internal locators and preserve label_kind placeholders.
+        for (uri, app, expected_label, expected_kind) in [
+            (
+                "subscription:sub1:item1",
+                "subscription_feed",
+                "RSS 订阅",
+                "subscription_feed",
+            ),
+            (
+                "email:msg-1",
+                "subscription_email",
+                "邮件订阅",
+                "subscription_email",
+            ),
+            (
+                "subscription-digest:dig1/run1",
+                "subscription_digest",
+                "订阅简报",
+                "subscription_digest",
+            ),
+        ] {
+            let item = make_item();
+            let source = Source::from_parts(
+                SourceId::new_v7(),
+                item.id(),
+                SourceKind::Text,
+                uri,
+                now,
+                Some(app),
+                JsonMap::new(),
+            )
+            .expect("subscription source");
+            let detail = ItemDetail::new(item, vec![source], Vec::new(), Vec::new(), Vec::new());
+            let projected = item_source(&detail);
+            assert_eq!(projected.label, expected_label);
+            assert_eq!(projected.label_kind.as_deref(), Some(expected_kind));
+            assert_eq!(projected.location, None);
         }
 
         // Synthetic/root/hostless uris fall back to placeholder + label_kind.

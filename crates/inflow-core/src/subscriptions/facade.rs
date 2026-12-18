@@ -6,33 +6,42 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::Utc;
-use inflow_domain::enums::{SubscriptionKind, SubscriptionRunTrigger, SubscriptionStatus};
+use inflow_domain::enums::{
+    CloudPolicy, SecurityLevel, SubscriptionDigestScopeKind, SubscriptionKind,
+    SubscriptionRunTrigger, SubscriptionStatus,
+};
 use inflow_domain::limits;
 use inflow_domain::validate::{normalize_category, utc_now};
 use inflow_domain::{ErrorCode, IwError, Result};
 use inflow_storage::subscriptions as sub_store;
 use inflow_subscriptions::{
-    discover_feeds as discover_feeds_with, normalize_canonical_url, parse_opml, render_opml,
-    EmailImapConfig, EmailImapConnector, FeedConnector, FeedContentMode, FeedSubscriptionConfig,
-    FetchNetworkPolicy, OpmlExportEntry, SubscriptionConnector, SubscriptionCredential,
+    compute_next_digest_run_at, discover_feeds as discover_feeds_with, normalize_canonical_url,
+    parse_opml, render_opml, EmailImapConfig, EmailImapConnector, FeedConnector, FeedContentMode,
+    FeedSubscriptionConfig, FetchNetworkPolicy, OpmlExportEntry, SubscriptionConnector,
+    SubscriptionCredential,
 };
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::core::IwCore;
+use crate::core::{default_cloud_policy, ensure_private_stays_local, IwCore};
 use crate::dto::{
-    CreateSubscriptionInput, DeleteSubscriptionInput, DeleteSubscriptionResult, DiscoverFeedsInput,
-    DiscoveredEntryPreviewDto, DiscoveredFeedDto, ExportOpmlResult, ImportOpmlInput,
-    ImportOpmlResult, ListSubscriptionRunsInput, SubscriptionCredentialInput, SubscriptionDto,
+    CreateSubscriptionDigestInput, CreateSubscriptionInput, DeleteSubscriptionDigestInput,
+    DeleteSubscriptionDigestResult, DeleteSubscriptionInput, DeleteSubscriptionResult,
+    DiscoverFeedsInput, DiscoveredEntryPreviewDto, DiscoveredFeedDto, ExportOpmlResult,
+    ImportOpmlInput, ImportOpmlResult, ListSubscriptionDigestRunsInput, ListSubscriptionRunsInput,
+    RunSubscriptionDigestInput, SubscriptionCredentialInput, SubscriptionDigestDto,
+    SubscriptionDigestRunDto, SubscriptionDigestRunResult, SubscriptionDto,
     SubscriptionEmailConfigDto, SubscriptionFeedConfigDto, SubscriptionRunDto,
     SubscriptionRuntimeStatus, SubscriptionSettings, SubscriptionSyncResult,
     SyncAllSubscriptionsResult, TestSubscriptionInput, TestSubscriptionResult,
-    UpdateSubscriptionInput,
+    UpdateSubscriptionDigestInput, UpdateSubscriptionInput,
 };
 
+use super::digest::run_subscription_digest_once;
 use super::ingest::sync_subscription_once;
 use super::service::{
-    effective_due_at, is_schedulable_subscription, SubscriptionRuntimeSnapshot, SubscriptionService,
+    is_schedulable_subscription, next_overall_due_at, SubscriptionRuntimeSnapshot,
+    SubscriptionService,
 };
 use super::settings::{load_subscription_settings, save_subscription_settings};
 
@@ -62,7 +71,12 @@ impl IwCore {
             return Ok(snapshot_to_runtime_status(svc.runtime_status()));
         }
         let settings = load_subscription_settings(self.db())?;
-        let subs = self.db().snapshot(sub_store::list_subscriptions)?;
+        let (subs, digests) = self.db().snapshot(|conn| {
+            Ok((
+                sub_store::list_subscriptions(conn)?,
+                sub_store::list_subscription_digests(conn)?,
+            ))
+        })?;
         let power = self.power_monitor().current_state();
         let pause_reason = if settings.pause_on_energy_saver && power.energy_saver {
             Some("energy_saver".to_owned())
@@ -75,11 +89,7 @@ impl IwCore {
             .iter()
             .filter(|s| is_schedulable_subscription(s))
             .collect();
-        let next_due_at = enabled_subs
-            .iter()
-            .filter_map(|s| effective_due_at(s))
-            .min()
-            .map(|dt| dt.to_rfc3339());
+        let next_due_at = next_overall_due_at(&subs, &digests).map(|dt| dt.to_rfc3339());
 
         Ok(SubscriptionRuntimeStatus {
             running: false,
@@ -716,6 +726,366 @@ impl IwCore {
         })
     }
 
+    /// List all configured periodic subscription digest schedules and their latest run summaries.
+    pub fn list_subscription_digests(&self) -> Result<Vec<SubscriptionDigestDto>> {
+        let (records, latest_runs) = self.db().snapshot(|conn| {
+            Ok((
+                sub_store::list_subscription_digests(conn)?,
+                sub_store::latest_digest_runs_by_digest(conn)?,
+            ))
+        })?;
+        Ok(records
+            .iter()
+            .map(|rec| digest_record_to_dto(rec, latest_runs.get(&rec.id)))
+            .collect())
+    }
+
+    /// Create and validate a scheduled AI periodic subscription digest.
+    pub fn create_subscription_digest(
+        &self,
+        input: CreateSubscriptionDigestInput,
+    ) -> Result<SubscriptionDigestDto> {
+        let name = normalize_digest_name(&input.name)?;
+        let (scope_subscription_ids, scope_value) = self.db().snapshot(|conn| {
+            validate_digest_scope_in_conn(
+                conn,
+                input.scope_kind,
+                &input.scope_subscription_ids,
+                input.scope_value.as_deref(),
+            )
+        })?;
+        let schedule_hour = validate_schedule_hour(input.schedule_hour.unwrap_or(9))?;
+        let schedule_minute = validate_schedule_minute(input.schedule_minute.unwrap_or(0))?;
+        let schedule_weekday = validate_schedule_weekday(input.schedule_weekday.unwrap_or(1))?;
+        let tz_offset_minutes = validate_tz_offset(input.tz_offset_minutes.unwrap_or(480))?;
+        let max_source_items = validate_digest_max_items(
+            input
+                .max_source_items
+                .unwrap_or(limits::DEFAULT_DIGEST_MAX_SOURCE_ITEMS),
+        )?;
+        let skip_when_empty = input.skip_when_empty.unwrap_or(true);
+        let custom_prompt = normalize_digest_custom_prompt(input.custom_prompt.as_deref())?;
+
+        let security_level = input.security_level.unwrap_or(SecurityLevel::Normal);
+        if security_level == SecurityLevel::Secret {
+            return Err(IwError::secret_not_supported(
+                "subscription digests do not support security_level = secret",
+            )
+            .with_detail("field", "securityLevel"));
+        }
+        let cloud_policy = input
+            .cloud_policy
+            .unwrap_or_else(|| default_cloud_policy(security_level));
+        ensure_private_stays_local(security_level, cloud_policy)?;
+
+        let output_category = normalize_opt_category(input.output_category.as_deref())?;
+        let output_tags = normalize_subscription_tags(&input.output_tags)?;
+        let enabled = input.enabled.unwrap_or(true);
+        let now = utc_now();
+        let next_run_at = enabled.then(|| {
+            compute_next_digest_run_at(
+                input.cadence,
+                schedule_hour,
+                schedule_minute,
+                schedule_weekday,
+                tz_offset_minutes,
+                now,
+            )
+        });
+        let id = Uuid::now_v7().hyphenated().to_string();
+
+        let rec = sub_store::SubscriptionDigestRecord {
+            id: id.clone(),
+            name,
+            enabled,
+            scope_kind: input.scope_kind,
+            scope_subscription_ids,
+            scope_value,
+            cadence: input.cadence,
+            schedule_hour,
+            schedule_minute,
+            schedule_weekday,
+            tz_offset_minutes,
+            max_source_items,
+            skip_when_empty,
+            custom_prompt,
+            security_level,
+            cloud_policy,
+            output_category,
+            output_tags,
+            last_run_at: None,
+            last_window_end_at: None,
+            next_run_at,
+            last_digest_item_id: None,
+            last_error_code: None,
+            last_error_message: None,
+            created_at: now,
+            updated_at: now,
+        };
+        self.db()
+            .write(|tx| sub_store::insert_subscription_digest(tx, &rec))?;
+        self.notify_subscriptions_mutated();
+
+        if input.run_immediately.unwrap_or(false) && enabled {
+            match self.run_subscription_digest_now(RunSubscriptionDigestInput {
+                digest_id: id.clone(),
+                lookback_hours: None,
+            }) {
+                Ok(res) => return Ok(res.digest),
+                Err(run_err) => {
+                    let (saved_rec, latest_run) = self.db().snapshot(|conn| {
+                        let rec_opt = sub_store::get_subscription_digest(conn, &id)?;
+                        let latest = sub_store::list_subscription_digest_runs(conn, &id, 1, 0)?
+                            .into_iter()
+                            .next();
+                        Ok((rec_opt, latest))
+                    })?;
+                    let mut dto = digest_record_to_dto(
+                        saved_rec.as_ref().unwrap_or(&rec),
+                        latest_run.as_ref(),
+                    );
+                    if dto.last_error_code.is_none() {
+                        dto.last_error_code = Some(run_err.code().as_str().to_owned());
+                    }
+                    if dto.last_error_message.is_none() {
+                        dto.last_error_message =
+                            Some(super::ingest::redact_error_message(run_err.message()));
+                    }
+                    return Ok(dto);
+                }
+            }
+        }
+        Ok(digest_record_to_dto(&rec, None))
+    }
+
+    /// Update schedule, scope, privacy policy, or prompt settings on one digest.
+    pub fn update_subscription_digest(
+        &self,
+        input: UpdateSubscriptionDigestInput,
+    ) -> Result<SubscriptionDigestDto> {
+        let mut rec = self
+            .db()
+            .snapshot(|conn| sub_store::get_subscription_digest(conn, &input.id))?
+            .ok_or_else(|| IwError::subscription_not_found(&input.id))?;
+
+        let now = utc_now();
+        if let Some(ref name) = input.name {
+            rec.name = normalize_digest_name(name)?;
+        }
+
+        let scope_changed = input.scope_kind.is_some()
+            || input.scope_subscription_ids.is_some()
+            || input.scope_value.is_some()
+            || input.clear_scope_value == Some(true);
+        if scope_changed {
+            let next_kind = input.scope_kind.unwrap_or(rec.scope_kind);
+            let next_sub_ids = input
+                .scope_subscription_ids
+                .unwrap_or_else(|| rec.scope_subscription_ids.clone());
+            let next_val = if input.clear_scope_value == Some(true) {
+                None
+            } else {
+                input.scope_value.or_else(|| rec.scope_value.clone())
+            };
+            let (validated_ids, validated_val) = self.db().snapshot(|conn| {
+                validate_digest_scope_in_conn(conn, next_kind, &next_sub_ids, next_val.as_deref())
+            })?;
+            rec.scope_kind = next_kind;
+            rec.scope_subscription_ids = validated_ids;
+            rec.scope_value = validated_val;
+        }
+
+        let schedule_changed = input.cadence.is_some()
+            || input.schedule_hour.is_some()
+            || input.schedule_minute.is_some()
+            || input.schedule_weekday.is_some()
+            || input.tz_offset_minutes.is_some()
+            || input.enabled.is_some();
+
+        if let Some(cadence) = input.cadence {
+            rec.cadence = cadence;
+        }
+        if let Some(hour) = input.schedule_hour {
+            rec.schedule_hour = validate_schedule_hour(hour)?;
+        }
+        if let Some(minute) = input.schedule_minute {
+            rec.schedule_minute = validate_schedule_minute(minute)?;
+        }
+        if let Some(weekday) = input.schedule_weekday {
+            rec.schedule_weekday = validate_schedule_weekday(weekday)?;
+        }
+        if let Some(tz) = input.tz_offset_minutes {
+            rec.tz_offset_minutes = validate_tz_offset(tz)?;
+        }
+        if let Some(max_items) = input.max_source_items {
+            rec.max_source_items = validate_digest_max_items(max_items)?;
+        }
+        if let Some(skip) = input.skip_when_empty {
+            rec.skip_when_empty = skip;
+        }
+        if input.clear_custom_prompt == Some(true) {
+            rec.custom_prompt = None;
+        } else if let Some(ref prompt) = input.custom_prompt {
+            rec.custom_prompt = normalize_digest_custom_prompt(Some(prompt))?;
+        }
+
+        if let Some(sec) = input.security_level {
+            if sec == SecurityLevel::Secret {
+                return Err(IwError::secret_not_supported(
+                    "subscription digests do not support security_level = secret",
+                )
+                .with_detail("field", "securityLevel"));
+            }
+            rec.security_level = sec;
+            if sec == SecurityLevel::Private && input.cloud_policy.is_none() {
+                rec.cloud_policy = CloudPolicy::LocalOnly;
+            }
+        }
+        if let Some(cloud) = input.cloud_policy {
+            rec.cloud_policy = cloud;
+        }
+        ensure_private_stays_local(rec.security_level, rec.cloud_policy)?;
+
+        if input.clear_output_category == Some(true) {
+            rec.output_category = None;
+        } else if let Some(ref cat) = input.output_category {
+            rec.output_category = normalize_opt_category(Some(cat))?;
+        }
+        if let Some(ref tags) = input.output_tags {
+            rec.output_tags = normalize_subscription_tags(tags)?;
+        }
+        if let Some(enabled) = input.enabled {
+            rec.enabled = enabled;
+        }
+        if schedule_changed {
+            rec.next_run_at = rec.enabled.then(|| {
+                compute_next_digest_run_at(
+                    rec.cadence,
+                    rec.schedule_hour,
+                    rec.schedule_minute,
+                    rec.schedule_weekday,
+                    rec.tz_offset_minutes,
+                    now,
+                )
+            });
+        }
+        rec.updated_at = now;
+
+        self.db().write(|tx| {
+            if !sub_store::update_subscription_digest(tx, &rec)? {
+                return Err(IwError::subscription_not_found(&rec.id));
+            }
+            Ok(())
+        })?;
+        self.notify_subscriptions_mutated();
+
+        let latest = self.db().snapshot(|conn| {
+            Ok(
+                sub_store::list_subscription_digest_runs(conn, &rec.id, 1, 0)?
+                    .into_iter()
+                    .next(),
+            )
+        })?;
+        Ok(digest_record_to_dto(&rec, latest.as_ref()))
+    }
+
+    /// Delete one digest schedule, optionally soft-deleting only its generated digest notes
+    /// while preserving all original subscribed articles and emails.
+    pub fn delete_subscription_digest(
+        &self,
+        input: DeleteSubscriptionDigestInput,
+    ) -> Result<DeleteSubscriptionDigestResult> {
+        let now = utc_now();
+        let (canonical_id, deleted_digest_items) = self.db().write(|tx| {
+            let Some(digest) = sub_store::get_subscription_digest(tx, &input.id)? else {
+                return Err(IwError::subscription_not_found(&input.id));
+            };
+            let generated_ids = if input.delete_generated_items {
+                sub_store::list_digest_generated_item_ids(tx, &digest.id)?
+            } else {
+                Vec::new()
+            };
+            sub_store::delete_subscription_digest(tx, &digest.id)?;
+            let mut deleted_count = 0u32;
+            for item_id in generated_ids {
+                if crate::core::soft_delete_item_in_tx(tx, item_id, now)? {
+                    deleted_count = deleted_count.saturating_add(1);
+                }
+            }
+            Ok((digest.id, deleted_count))
+        })?;
+
+        self.notify_subscriptions_mutated();
+        if deleted_digest_items > 0 {
+            self.notify_library_mutated();
+        }
+        Ok(DeleteSubscriptionDigestResult {
+            id: canonical_id,
+            deleted_digest_items,
+        })
+    }
+
+    /// Generate a digest immediately regardless of schedule or power state.
+    pub fn run_subscription_digest_now(
+        &self,
+        input: RunSubscriptionDigestInput,
+    ) -> Result<SubscriptionDigestRunResult> {
+        if let Some(hours) = input.lookback_hours {
+            if !(1..=336).contains(&hours) {
+                return Err(IwError::validation(
+                    "lookbackHours",
+                    "lookbackHours must be between 1 and 336",
+                ));
+            }
+        }
+        let res = run_subscription_digest_once(
+            &self.db_handle(),
+            self.chunker(),
+            self.secrets(),
+            &self.runtime_locale_atomic(),
+            self.digest_chat_override(),
+            &input.digest_id,
+            SubscriptionRunTrigger::Manual,
+            input.lookback_hours,
+            Utc::now(),
+        )?;
+        if res.enqueued_jobs > 0 {
+            self.notify_worker();
+        }
+        if res.digest_item_id.is_some() {
+            self.notify_library_mutated();
+        }
+        self.notify_subscriptions_mutated();
+
+        let run_dto = digest_run_to_dto(&res.run);
+        let digest_dto = digest_record_to_dto(&res.digest, Some(&res.run));
+        Ok(SubscriptionDigestRunResult {
+            digest: digest_dto,
+            run: run_dto,
+            digest_item_id: res.digest_item_id.map(|id| id.to_string()),
+            enqueued_jobs: res.enqueued_jobs,
+        })
+    }
+
+    /// List paginated execution history rows for one digest schedule.
+    pub fn list_subscription_digest_runs(
+        &self,
+        input: ListSubscriptionDigestRunsInput,
+    ) -> Result<Vec<SubscriptionDigestRunDto>> {
+        let limit = input
+            .limit
+            .unwrap_or(20)
+            .clamp(1, limits::MAX_DIGEST_RUNS_PER_DIGEST);
+        let offset = input.offset.unwrap_or(0);
+        let runs = self.db().snapshot(|conn| {
+            if sub_store::get_subscription_digest(conn, &input.digest_id)?.is_none() {
+                return Err(IwError::subscription_not_found(&input.digest_id));
+            }
+            sub_store::list_subscription_digest_runs(conn, &input.digest_id, limit, offset)
+        })?;
+        Ok(runs.iter().map(digest_run_to_dto).collect())
+    }
+
     /// Helper invoked in [`crate::core::IwCore::start_worker`] to spin up [`SubscriptionService`].
     pub(crate) fn start_subscription_service(&self) -> Result<SubscriptionService> {
         SubscriptionService::start(
@@ -728,6 +1098,8 @@ impl IwCore {
             self.worker_wakeup().clone(),
             Arc::clone(self.power_monitor()),
             self.library_mutated_hook(),
+            self.runtime_locale_atomic(),
+            self.digest_chat_override_slot(),
         )
     }
 }
@@ -978,5 +1350,232 @@ fn snapshot_to_runtime_status(snap: SubscriptionRuntimeSnapshot) -> Subscription
         total_subscriptions: snap.total_subscriptions,
         enabled_subscriptions: snap.enabled_subscriptions,
         next_due_at: snap.next_due_at.map(|dt| dt.to_rfc3339()),
+    }
+}
+
+fn normalize_digest_name(raw: &str) -> Result<String> {
+    let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return Err(IwError::validation("name", "digest name must not be empty"));
+    }
+    if cleaned.chars().count() > limits::MAX_DIGEST_NAME_LENGTH {
+        return Err(IwError::validation(
+            "name",
+            format!(
+                "digest name must be at most {} characters",
+                limits::MAX_DIGEST_NAME_LENGTH
+            ),
+        ));
+    }
+    Ok(cleaned)
+}
+
+fn validate_digest_scope_in_conn(
+    conn: &inflow_storage::db::Connection,
+    kind: SubscriptionDigestScopeKind,
+    sub_ids: &[String],
+    scope_value: Option<&str>,
+) -> Result<(Vec<String>, Option<String>)> {
+    match kind {
+        SubscriptionDigestScopeKind::All => Ok((Vec::new(), None)),
+        SubscriptionDigestScopeKind::Subscriptions => {
+            let mut normalized = Vec::new();
+            for raw_id in sub_ids {
+                let canonical = Uuid::parse_str(raw_id.trim())
+                    .map(|u| u.hyphenated().to_string())
+                    .map_err(|_| {
+                        IwError::validation(
+                            "scopeSubscriptionIds",
+                            format!("invalid subscription id `{raw_id}`"),
+                        )
+                    })?;
+                if !normalized.contains(&canonical) {
+                    if sub_store::get_subscription(conn, &canonical)?.is_none() {
+                        return Err(IwError::subscription_not_found(&canonical));
+                    }
+                    normalized.push(canonical);
+                }
+            }
+            if normalized.is_empty() {
+                return Err(IwError::validation(
+                    "scopeSubscriptionIds",
+                    "subscriptions digest scope requires at least one subscription",
+                ));
+            }
+            if normalized.len() > limits::MAX_DIGEST_SCOPE_SUBSCRIPTIONS {
+                return Err(IwError::validation(
+                    "scopeSubscriptionIds",
+                    format!(
+                        "scopeSubscriptionIds may contain at most {} subscriptions",
+                        limits::MAX_DIGEST_SCOPE_SUBSCRIPTIONS
+                    ),
+                ));
+            }
+            Ok((normalized, None))
+        }
+        SubscriptionDigestScopeKind::Category => {
+            let trimmed = scope_value.map(str::trim).unwrap_or_default();
+            if trimmed.is_empty() {
+                return Err(IwError::validation(
+                    "scopeValue",
+                    "category digest scope requires a category name",
+                ));
+            }
+            let normalized = normalize_category(Some(trimmed))?.ok_or_else(|| {
+                IwError::validation("scopeValue", "category digest scope must not be blank")
+            })?;
+            Ok((Vec::new(), Some(normalized)))
+        }
+        SubscriptionDigestScopeKind::Tag => {
+            let trimmed = scope_value.map(str::trim).unwrap_or_default();
+            if trimmed.is_empty() {
+                return Err(IwError::validation(
+                    "scopeValue",
+                    "tag digest scope requires a tag name",
+                ));
+            }
+            if trimmed.chars().count() > limits::MAX_TAG_LENGTH {
+                return Err(IwError::validation(
+                    "scopeValue",
+                    format!(
+                        "tag scope value must be at most {} characters",
+                        limits::MAX_TAG_LENGTH
+                    ),
+                ));
+            }
+            Ok((Vec::new(), Some(trimmed.to_owned())))
+        }
+    }
+}
+
+fn validate_schedule_hour(hour: u8) -> Result<u8> {
+    if hour > 23 {
+        return Err(IwError::validation(
+            "scheduleHour",
+            "scheduleHour must be between 0 and 23",
+        ));
+    }
+    Ok(hour)
+}
+
+fn validate_schedule_minute(minute: u8) -> Result<u8> {
+    if minute > 59 {
+        return Err(IwError::validation(
+            "scheduleMinute",
+            "scheduleMinute must be between 0 and 59",
+        ));
+    }
+    Ok(minute)
+}
+
+fn validate_schedule_weekday(weekday: u8) -> Result<u8> {
+    if !(1..=7).contains(&weekday) {
+        return Err(IwError::validation(
+            "scheduleWeekday",
+            "scheduleWeekday must be between 1 and 7",
+        ));
+    }
+    Ok(weekday)
+}
+
+fn validate_tz_offset(minutes: i32) -> Result<i32> {
+    if !(-720..=840).contains(&minutes) {
+        return Err(IwError::validation(
+            "tzOffsetMinutes",
+            "tzOffsetMinutes must be between -720 and 840",
+        ));
+    }
+    Ok(minutes)
+}
+
+fn validate_digest_max_items(count: u32) -> Result<u32> {
+    if count == 0 || count > limits::MAX_DIGEST_SOURCE_ITEMS {
+        return Err(IwError::validation(
+            "maxSourceItems",
+            format!(
+                "maxSourceItems must be between 1 and {}",
+                limits::MAX_DIGEST_SOURCE_ITEMS
+            ),
+        ));
+    }
+    Ok(count)
+}
+
+fn normalize_digest_custom_prompt(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > limits::MAX_DIGEST_CUSTOM_PROMPT_CHARS {
+        return Err(IwError::validation(
+            "customPrompt",
+            format!(
+                "customPrompt must be at most {} characters",
+                limits::MAX_DIGEST_CUSTOM_PROMPT_CHARS
+            ),
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn digest_run_to_dto(run: &sub_store::SubscriptionDigestRunRecord) -> SubscriptionDigestRunDto {
+    SubscriptionDigestRunDto {
+        id: run.id.clone(),
+        digest_id: run.digest_id.clone(),
+        trigger: run.trigger,
+        status: run.status,
+        generation_mode: run.generation_mode,
+        window_start_at: run.window_start_at.to_rfc3339(),
+        window_end_at: run.window_end_at.to_rfc3339(),
+        source_item_count: run.source_item_count,
+        cited_item_count: run.cited_item_count,
+        excluded_private_count: run.excluded_private_count,
+        digest_item_id: run.digest_item_id.map(|id| id.to_string()),
+        model_id: run.model_id.clone(),
+        error_code: run.error_code.clone(),
+        error_message: run.error_message.clone(),
+        started_at: run.started_at.to_rfc3339(),
+        finished_at: run.finished_at.map(|dt| dt.to_rfc3339()),
+        duration_ms: run
+            .duration_ms
+            .map(|ms| u32::try_from(ms.max(0)).unwrap_or(u32::MAX)),
+    }
+}
+
+fn digest_record_to_dto(
+    rec: &sub_store::SubscriptionDigestRecord,
+    latest_run: Option<&sub_store::SubscriptionDigestRunRecord>,
+) -> SubscriptionDigestDto {
+    SubscriptionDigestDto {
+        id: rec.id.clone(),
+        name: rec.name.clone(),
+        enabled: rec.enabled,
+        scope_kind: rec.scope_kind,
+        scope_subscription_ids: rec.scope_subscription_ids.clone(),
+        scope_value: rec.scope_value.clone(),
+        cadence: rec.cadence,
+        schedule_hour: rec.schedule_hour,
+        schedule_minute: rec.schedule_minute,
+        schedule_weekday: rec.schedule_weekday,
+        tz_offset_minutes: rec.tz_offset_minutes,
+        max_source_items: rec.max_source_items,
+        skip_when_empty: rec.skip_when_empty,
+        custom_prompt: rec.custom_prompt.clone(),
+        security_level: rec.security_level,
+        cloud_policy: rec.cloud_policy,
+        output_category: rec.output_category.clone(),
+        output_tags: rec.output_tags.clone(),
+        last_run_at: rec.last_run_at.map(|dt| dt.to_rfc3339()),
+        last_window_end_at: rec.last_window_end_at.map(|dt| dt.to_rfc3339()),
+        next_run_at: rec.next_run_at.map(|dt| dt.to_rfc3339()),
+        last_digest_item_id: rec.last_digest_item_id.map(|id| id.to_string()),
+        last_error_code: rec.last_error_code.clone(),
+        last_error_message: rec.last_error_message.clone(),
+        latest_run: latest_run.map(digest_run_to_dto),
+        created_at: rec.created_at.to_rfc3339(),
+        updated_at: rec.updated_at.to_rfc3339(),
     }
 }

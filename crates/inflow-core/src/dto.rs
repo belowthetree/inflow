@@ -264,6 +264,10 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub email_meta: Option<EmailItemMetaDto>,
+    /// Periodic subscription digest provenance and clickable citations (`source_app = "subscription_digest"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub digest_meta: Option<SubscriptionDigestMetaDto>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub revision: u32,
@@ -2755,8 +2759,9 @@ pub struct LocaleSettingsInput {
 
 pub use crate::subscriptions::SubscriptionSettings;
 pub use inflow_domain::enums::{
-    SubscriptionAutoPipelineMode, SubscriptionKind, SubscriptionRunStatus, SubscriptionRunTrigger,
-    SubscriptionStatus,
+    SubscriptionAutoPipelineMode, SubscriptionDigestCadence, SubscriptionDigestGenerationMode,
+    SubscriptionDigestRunStatus, SubscriptionDigestScopeKind, SubscriptionKind,
+    SubscriptionRunStatus, SubscriptionRunTrigger, SubscriptionStatus,
 };
 
 /// Feed article extraction strategy surfaced over IPC.
@@ -3520,4 +3525,336 @@ pub struct ImportOpmlResult {
 pub struct ExportOpmlResult {
     pub opml_xml: String,
     pub exported_count: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: AI Periodic Subscription Digests
+// ---------------------------------------------------------------------------
+
+/// Cited source item attached to a generated subscription digest item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionDigestCitationDto {
+    pub index: u32,
+    pub item_id: String,
+    pub title: String,
+    pub subscription_id: String,
+    pub subscription_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub published_at: Option<String>,
+    pub cited: bool,
+}
+
+impl From<inflow_subscriptions::DigestCitationRecord> for SubscriptionDigestCitationDto {
+    fn from(value: inflow_subscriptions::DigestCitationRecord) -> Self {
+        Self {
+            index: value.index,
+            item_id: value.item_id,
+            title: value.title,
+            subscription_id: value.subscription_id,
+            subscription_name: value.subscription_name,
+            source_url: value.source_url,
+            published_at: value.published_at,
+            cited: value.cited,
+        }
+    }
+}
+
+impl From<SubscriptionDigestCitationDto> for inflow_subscriptions::DigestCitationRecord {
+    fn from(value: SubscriptionDigestCitationDto) -> Self {
+        Self {
+            index: value.index,
+            item_id: value.item_id,
+            title: value.title,
+            subscription_id: value.subscription_id,
+            subscription_name: value.subscription_name,
+            source_url: value.source_url,
+            published_at: value.published_at,
+            cited: value.cited,
+        }
+    }
+}
+
+/// Structured provenance metadata attached to generated digest items on `LibraryItem`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionDigestMetaDto {
+    pub digest_id: String,
+    pub digest_name: String,
+    pub run_id: String,
+    pub cadence: SubscriptionDigestCadence,
+    pub generation_mode: SubscriptionDigestGenerationMode,
+    pub window_start_at: String,
+    pub window_end_at: String,
+    pub source_item_count: u32,
+    pub cited_item_count: u32,
+    pub excluded_private_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub citations: Vec<SubscriptionDigestCitationDto>,
+}
+
+/// Audit record for one digest execution run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionDigestRunDto {
+    pub id: String,
+    pub digest_id: String,
+    pub trigger: SubscriptionRunTrigger,
+    pub status: SubscriptionDigestRunStatus,
+    pub generation_mode: SubscriptionDigestGenerationMode,
+    pub window_start_at: String,
+    pub window_end_at: String,
+    pub source_item_count: u32,
+    pub cited_item_count: u32,
+    pub excluded_private_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub digest_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error_message: Option<String>,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_ms: Option<u32>,
+}
+
+/// Safe public view of one scheduled AI subscription digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionDigestDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub scope_kind: SubscriptionDigestScopeKind,
+    pub scope_subscription_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope_value: Option<String>,
+    pub cadence: SubscriptionDigestCadence,
+    pub schedule_hour: u8,
+    pub schedule_minute: u8,
+    pub schedule_weekday: u8,
+    pub tz_offset_minutes: i32,
+    pub max_source_items: u32,
+    pub skip_when_empty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_prompt: Option<String>,
+    pub security_level: SecurityLevel,
+    pub cloud_policy: CloudPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_category: Option<String>,
+    pub output_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_window_end_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_digest_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_run: Option<SubscriptionDigestRunDto>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Input accepted by `create_subscription_digest`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSubscriptionDigestInput {
+    pub name: String,
+    pub scope_kind: SubscriptionDigestScopeKind,
+    #[serde(default)]
+    pub scope_subscription_ids: Vec<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub scope_value: Option<String>,
+    pub cadence: SubscriptionDigestCadence,
+    #[serde(default)]
+    #[ts(optional)]
+    pub schedule_hour: Option<u8>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub schedule_minute: Option<u8>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub schedule_weekday: Option<u8>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub tz_offset_minutes: Option<i32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_source_items: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub skip_when_empty: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub custom_prompt: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub security_level: Option<SecurityLevel>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub output_category: Option<String>,
+    #[serde(default)]
+    pub output_tags: Vec<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub run_immediately: Option<bool>,
+}
+
+/// Partial update payload accepted by `update_subscription_digest`.
+#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSubscriptionDigestInput {
+    pub id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub scope_kind: Option<SubscriptionDigestScopeKind>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub scope_subscription_ids: Option<Vec<String>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub scope_value: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub clear_scope_value: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cadence: Option<SubscriptionDigestCadence>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub schedule_hour: Option<u8>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub schedule_minute: Option<u8>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub schedule_weekday: Option<u8>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub tz_offset_minutes: Option<i32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_source_items: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub skip_when_empty: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub custom_prompt: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub clear_custom_prompt: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub security_level: Option<SecurityLevel>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub cloud_policy: Option<CloudPolicy>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub output_category: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub clear_output_category: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub output_tags: Option<Vec<String>>,
+}
+
+/// Request accepted by `delete_subscription_digest`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSubscriptionDigestInput {
+    pub id: String,
+    #[serde(default)]
+    pub delete_generated_items: bool,
+}
+
+/// Outcome returned by `delete_subscription_digest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSubscriptionDigestResult {
+    pub id: String,
+    pub deleted_digest_items: u32,
+}
+
+/// Request accepted by `run_subscription_digest_now`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSubscriptionDigestInput {
+    pub digest_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub lookback_hours: Option<u32>,
+}
+
+/// Immediate outcome returned by `run_subscription_digest_now`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionDigestRunResult {
+    pub digest: SubscriptionDigestDto,
+    pub run: SubscriptionDigestRunDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub digest_item_id: Option<String>,
+    pub enqueued_jobs: u32,
+}
+
+/// Pagination request for `list_subscription_digest_runs`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSubscriptionDigestRunsInput {
+    pub digest_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub offset: Option<u32>,
 }

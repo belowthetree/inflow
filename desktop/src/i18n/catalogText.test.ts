@@ -141,6 +141,7 @@ describe("catalogText display and normalization", () => {
       "macos_service",
       "subscription_feed",
       "subscription_email",
+      "subscription_digest",
     ];
     for (const labelKind of kinds) {
       const en = displaySourceLabel({ label: "", labelKind }, "en");
@@ -153,6 +154,18 @@ describe("catalogText display and normalization", () => {
         "en",
       ),
     ).toBe("RSS feed");
+    expect(
+      displaySourceLabel(
+        { label: "订阅简报", labelKind: "subscription_digest" },
+        "en",
+      ),
+    ).toBe("Subscription Digest");
+    expect(
+      displaySourceLabel(
+        { label: "Morning Tech Brief", labelKind: "subscription_digest" },
+        "en",
+      ),
+    ).toBe("Morning Tech Brief");
     expect(
       displaySourceLabel(
         { label: "Rust Blog Weekly", labelKind: "subscription_feed" },

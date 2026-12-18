@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DesktopBridge } from "../../bridge/DesktopBridge";
-import type { BridgeRuntime, LibraryItem } from "../../bridge/types";
+import type { AgentCitation, LibraryItem, BridgeRuntime } from "../../bridge/types";
 import { formatDateTimeForLocale, formatNumberForLocale, useI18n } from "../../i18n";
 import {
   buildAssetPreviewUrl,
@@ -511,6 +511,129 @@ export function FormatContentViewer({
                     <span className="format-email-attachment-status">
                       {renderSkippedBadge(att.skippedReason)}
                     </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+
+  // 1.7. 定期订阅简报：展示简报元信息、点击可跳转的可信引用与溯源清单。
+  if (item.digestMeta) {
+    const digestMeta = item.digestMeta;
+    const digestCitations: AgentCitation[] = digestMeta.citations.map((c) => ({
+      index: c.index,
+      itemId: c.itemId,
+      documentId: "",
+      chunkId: "",
+      title: c.title,
+      sourceLocator: c.sourceUrl ?? null,
+      snippet: c.subscriptionName,
+    }));
+    const cadenceLabel =
+      digestMeta.cadence === "weekly"
+        ? t("presenter.viewer.digest.cadence.weekly")
+        : t("presenter.viewer.digest.cadence.daily");
+    const modeLabel =
+      digestMeta.generationMode === "llm"
+        ? digestMeta.modelId
+          ? t("presenter.viewer.digest.mode.llm", { model: digestMeta.modelId })
+          : t("presenter.viewer.digest.mode.llmNoModel")
+        : t("presenter.viewer.digest.mode.localExtractive");
+    const windowStartLabel = formatDateTimeForLocale(
+      digestMeta.windowStartAt,
+      locale,
+      digestMeta.windowStartAt,
+    );
+    const windowEndLabel = formatDateTimeForLocale(
+      digestMeta.windowEndAt,
+      locale,
+      digestMeta.windowEndAt,
+    );
+
+    return (
+      <section
+        className="format-viewer format-viewer-digest"
+        aria-label={t("presenter.viewer.digest.aria")}
+      >
+        <div className="format-digest-header">
+          <div className="format-digest-badges">
+            <span className="format-viewer-badge">
+              {t("presenter.viewer.digest.badge")}
+            </span>
+            <span className="pill">{digestMeta.digestName}</span>
+            <span className="pill">{cadenceLabel}</span>
+            <span className="pill">{modeLabel}</span>
+          </div>
+          <p className="format-digest-meta-line">
+            <span>
+              {t("presenter.viewer.digest.window", {
+                start: windowStartLabel,
+                end: windowEndLabel,
+              })}
+            </span>
+            {" · "}
+            <span>
+              {t("presenter.viewer.digest.counts", {
+                sources: formatNumberForLocale(
+                  digestMeta.sourceItemCount,
+                  locale,
+                ),
+                cited: formatNumberForLocale(digestMeta.citedItemCount, locale),
+              })}
+            </span>
+          </p>
+          {digestMeta.excludedPrivateCount > 0 ? (
+            <p className="format-digest-privacy-pill" role="note">
+              {t("presenter.viewer.digest.excludedPrivate", {
+                count: formatNumberForLocale(
+                  digestMeta.excludedPrivateCount,
+                  locale,
+                ),
+              })}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="format-digest-body">
+          <SafeMarkdown
+            text={item.content}
+            citations={digestCitations}
+            onOpenCitation={onOpenItem}
+          />
+        </div>
+
+        {digestMeta.citations.length > 0 ? (
+          <div className="format-digest-sources">
+            <h4>{t("presenter.viewer.digest.sourcesHeading")}</h4>
+            <ul className="format-digest-sources-list">
+              {digestMeta.citations.map((citation) => (
+                <li
+                  key={`${citation.index}-${citation.itemId}`}
+                  className="format-digest-source-item"
+                >
+                  <div className="format-digest-source-info">
+                    <span className="format-digest-source-title">
+                      [{citation.index}] {citation.title}
+                    </span>
+                    <span className="format-digest-source-sub">
+                      {citation.subscriptionName}
+                      {citation.publishedAt
+                        ? ` · ${formatDateTimeForLocale(citation.publishedAt, locale, citation.publishedAt)}`
+                        : ""}
+                    </span>
+                  </div>
+                  {onOpenItem ? (
+                    <button
+                      type="button"
+                      className="ghost-button compact-btn"
+                      onClick={() => onOpenItem(citation.itemId)}
+                    >
+                      {t("presenter.viewer.digest.openSource")}
+                    </button>
                   ) : null}
                 </li>
               ))}
