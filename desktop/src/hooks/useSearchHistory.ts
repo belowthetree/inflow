@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopBridge } from "../bridge/DesktopBridge";
-import { describeError } from "../bridge/DesktopBridge";
+import { DesktopBridgeError, describeError } from "../bridge/DesktopBridge";
 import type {
   RecordSearchHistoryInput,
   SearchHistoryEntry,
+  SearchHistoryPage,
 } from "../bridge/types";
 import { t } from "../i18n";
+
+const STARTUP_CORE_RETRY_DELAYS_MS = [100, 200, 400, 800, 1600];
 
 export interface SearchHistoryController {
   entries: SearchHistoryEntry[];
@@ -41,6 +44,7 @@ export function useSearchHistory(
   const [clearing, setClearing] = useState(false);
 
   const requestRef = useRef(0);
+  const hasLoadedRef = useRef(false);
   const filterRef = useRef(filter);
   filterRef.current = filter;
 
@@ -51,14 +55,40 @@ export function useSearchHistory(
       setLoading(true);
       setError(null);
       try {
-        const page = await bridge.listSearchHistory({
-          ...(activeFilter ? { query: activeFilter } : {}),
-          limit: 100,
-          offset: 0,
-        });
+        let page: SearchHistoryPage;
+        let retryIndex = 0;
+        for (;;) {
+          try {
+            page = await bridge.listSearchHistory({
+              ...(activeFilter ? { query: activeFilter } : {}),
+              limit: 100,
+              offset: 0,
+            });
+            break;
+          } catch (err) {
+            const retryDelay = STARTUP_CORE_RETRY_DELAYS_MS[retryIndex];
+            if (
+              requestId !== requestRef.current ||
+              hasLoadedRef.current ||
+              !(err instanceof DesktopBridgeError) ||
+              err.code !== "core_unavailable" ||
+              retryDelay === undefined
+            ) {
+              throw err;
+            }
+            retryIndex += 1;
+            await new Promise<void>((resolve) => {
+              window.setTimeout(resolve, retryDelay);
+            });
+            if (requestId !== requestRef.current) {
+              return;
+            }
+          }
+        }
         if (requestId !== requestRef.current) {
           return;
         }
+        hasLoadedRef.current = true;
         setEntries(page.entries);
         setTotal(page.total);
       } catch (err) {
