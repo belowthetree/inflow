@@ -312,6 +312,7 @@ impl CaptureOverlayManager {
             set_overlay_position(&window, x_phys, y_phys, scale);
             let _ = window.set_size(LogicalSize::new(TOAST_WIDTH_LOGICAL, TOAST_HEIGHT_LOGICAL));
             set_overlay_position(&window, x_phys, y_phys, scale);
+            let _ = window.set_ignore_cursor_events(false);
             show_window_noactivate(&window);
             let _ = app_for_main.emit_to(
                 CAPTURE_OVERLAY_WINDOW_LABEL,
@@ -419,6 +420,7 @@ impl CaptureOverlayManager {
             set_overlay_position(&window, x_phys, y_phys, scale);
             let _ = window.set_size(LogicalSize::new(width, SELECTION_HEIGHT_LOGICAL));
             set_overlay_position(&window, x_phys, y_phys, scale);
+            let _ = window.set_ignore_cursor_events(false);
             show_window_noactivate(&window);
             let _ = app_for_main.emit_to(
                 CAPTURE_OVERLAY_WINDOW_LABEL,
@@ -453,7 +455,7 @@ impl CaptureOverlayManager {
             clear_selection_token(app, token);
         }
         if let Some(window) = app.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL) {
-            window.hide().map_err(|error| error.to_string())?;
+            hide_window_clickthrough(&window).map_err(|error| error.to_string())?;
         }
         let _ = app.emit_to(CAPTURE_OVERLAY_WINDOW_LABEL, EVENT_CAPTURE_OVERLAY_HIDE, ());
         if restore_focus && source_pid > 0 {
@@ -493,7 +495,7 @@ impl CaptureOverlayManager {
             if still_hidden {
                 if let Some(window) = app_for_main.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL)
                 {
-                    let _ = window.hide();
+                    let _ = hide_window_clickthrough(&window);
                 }
                 let _ = app_for_main.emit_to(
                     CAPTURE_OVERLAY_WINDOW_LABEL,
@@ -629,7 +631,7 @@ fn run_timer_loop<R: Runtime>(app: &AppHandle<R>, shared: &Arc<(Mutex<OverlaySta
             if still_same_hidden {
                 if let Some(window) = app_for_main.get_webview_window(CAPTURE_OVERLAY_WINDOW_LABEL)
                 {
-                    let _ = window.hide();
+                    let _ = hide_window_clickthrough(&window);
                 }
                 let _ = app_for_main.emit_to(
                     CAPTURE_OVERLAY_WINDOW_LABEL,
@@ -722,6 +724,13 @@ fn restore_previous_app_if_needed<R: Runtime>(app: &AppHandle<R>, source_pid: i3
 
 #[cfg(not(target_os = "macos"))]
 fn restore_previous_app_if_needed<R: Runtime>(_app: &AppHandle<R>, _source_pid: i32) {}
+
+/// Hide the native window and leave it click-through even if the platform hide
+/// request fails after the WebView has already cleared its contents.
+fn hide_window_clickthrough<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+    let _ = window.set_ignore_cursor_events(true);
+    window.hide()
+}
 
 fn set_overlay_position<R: Runtime>(
     window: &tauri::WebviewWindow<R>,

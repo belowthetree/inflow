@@ -13,7 +13,7 @@ members = ["crates/*"]
 exclude = ["desktop/src-tauri"]
 
 [workspace.package]
-version = "0.1.15"
+version = "0.1.16"
 edition = "2021"
 
 # Single source of truth for crate versions. Crates must inherit with

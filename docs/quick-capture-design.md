@@ -219,7 +219,7 @@ flowchart TD
 ### 3.2 鼠标手势监听与安全过滤
 
 - **Windows（Phase 4）**：仅在 `enabled && triggerMode != "hotkey_only"` 时在独立 OS 线程安装 `SetWindowsHookExW(WH_MOUSE_LL)`；关闭或切换为 `hotkey_only` 时立即 `UnhookWindowsHookEx` 卸载钩子。
-  - **关键时延红线**：`WH_MOUSE_LL` 回调内禁止任何 I/O、COM、UIA、剪贴板或加锁等待，仅记录时间戳/坐标并向有界通道 `sync_channel(64)` 执行 `try_send` 后立刻 `CallNextHookEx`（严格 `< 1ms`，防止触发 Windows `LowLevelHooksTimeout` 导致被系统静默摘钩）。
+  - **关键时延红线**：低级鼠标/键盘钩子回调内禁止任何 I/O、COM、UIA、剪贴板或加锁等待，仅向有界通道 `sync_channel(64)` 执行 `try_send` 后立刻 `CallNextHookEx`（严格 `< 1ms`，防止触发 Windows `LowLevelHooksTimeout` 导致被系统静默摘钩）。鼠标事件记录时间戳/坐标；键盘事件仅在划词胶囊可见时转发非注入 keydown 活动，忽略模拟输入且不读取键码，用于源应用键盘取消。
 - **macOS（Phase 5）**：受 TCC「辅助功能（Accessibility）」权限约束；启动时检查 `AXIsProcessTrusted()`（**绝不在冷启动自动弹出系统授权弹窗**）。即使 `enabled = true`，在未获授权前不挂载全局监听与 `AXUIElement` 路径，而是在托盘菜单标示状态并在设置页展示「等待辅助功能权限」提示与「前往系统设置授权」按钮；一旦授权即挂载 `NSEvent::addGlobalMonitorForEventsMatchingMask` 监听左键按下/抬起。
 - **有效划词手势判定**：
   - 左键拖拽逻辑距离 `>= 8px` 且按下至抬起时长在 `40ms..=3000ms` 之间；或系统双击时间阈值内的连续双击/三击（覆写单词/整行选中）。
@@ -249,7 +249,7 @@ flowchart TD
   - 主按钮 **「添加为信息 / 添加网页」**：调用 `confirm_selection_capture(token, cloudPolicy?)`（单次 `run_core_blocking` 委托 `IwCore::desktop_capture_text`，携带 `source_app: Some("selection_popup")` 与 `metadata: { sourceProcess }`）。
   - 折叠菜单 **`···`**：提供 **「仅本地保存」**（强制 `cloudPolicy: "local_only"` 采集该条）与 **「在此应用中禁用」**（调用 `exclude_selection_app(processName)` 写入 `excludedApps` 并立即收起）。
   - 采集成功后胶囊原地切换为 **`✓ 已添加 · 查看`**（`1.5s` 自动淡出；点击「查看」唤醒主窗口并打开对应条目详情）。
-- **即时收起与内存清理**：以下任一事件发生时立即隐藏 `capture-overlay` 并清零/释放暂存文本：`capture-overlay` 外部鼠标点击、外部滚轮滚动、前台窗口切换（Windows `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` / macOS `NSWorkspaceDidActivateApplicationNotification`）、新选区触发、按下 `Esc`，或 `autoHideMs` 超时（鼠标悬停于胶囊上时暂停倒计时）。
+- **即时收起与内存清理**：以下任一事件发生时立即隐藏 `capture-overlay` 并清零/释放暂存文本：`capture-overlay` 外部鼠标点击、外部滚轮滚动、前台窗口切换（Windows `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` / macOS `NSWorkspaceDidActivateApplicationNotification`）、新选区触发、源应用键盘活动（含 `Esc`；Windows 仅在胶囊可见时转发非注入 keydown，不读取键码），或 `autoHideMs` 超时（鼠标悬停于胶囊上时暂停倒计时）。原生窗口隐藏前先启用鼠标穿透，下一次显示前恢复交互，避免 WebView 清空后透明窗口仍截获点击。
 
 ---
 

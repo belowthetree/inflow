@@ -53,10 +53,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, PeekMessageW, PostThreadMessageW, SendMessageTimeoutW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, CURSORINFO, CURSOR_SHOWING,
     EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, GWL_STYLE, HCURSOR, HTCLIENT, HWND_MESSAGE,
-    IDC_IBEAM, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SMTO_ABORTIFHUNG, SMTO_BLOCK, SM_CXDOUBLECLK,
-    WH_MOUSE_LL, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_GETTEXT,
-    WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_QUIT, WM_RBUTTONDOWN, WS_OVERLAPPED,
+    IDC_IBEAM, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, SMTO_ABORTIFHUNG, SMTO_BLOCK, SM_CXDOUBLECLK, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_GETTEXT, WM_GETTEXTLENGTH,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WS_OVERLAPPED,
 };
 
 use super::config::SelectionTriggerMode;
@@ -89,6 +90,7 @@ enum WorkerMsg {
     MouseLeftDown { x: i32, y: i32, timestamp_ms: u64 },
     MouseLeftUp { x: i32, y: i32, timestamp_ms: u64 },
     OtherClickOrWheel { x: i32, y: i32 },
+    KeyboardActivity,
     ForegroundChanged,
     HotkeyTriggered,
     Shutdown,
@@ -251,6 +253,13 @@ fn run_hook_loop(watch_mouse: bool, ready_tx: mpsc::Sender<Result<u32, String>>)
         None
     };
 
+    // The overlay is intentionally non-focusable, so its WebView cannot receive
+    // Escape or editing keys sent to the source application. A minimal low-level
+    // keyboard hook forwards only key-down activity while the selection pill is
+    // visible; it reads only injection flags and never inspects key codes.
+    let keyboard_hook =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), None, 0) }.ok();
+
     let win_event_hook: HWINEVENTHOOK = unsafe {
         SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -277,6 +286,11 @@ fn run_hook_loop(watch_mouse: bool, ready_tx: mpsc::Sender<Result<u32, String>>)
         }
     }
 
+    if let Some(hook) = keyboard_hook {
+        unsafe {
+            let _ = UnhookWindowsHookEx(hook);
+        }
+    }
     if let Some(hook) = mouse_hook {
         unsafe {
             let _ = UnhookWindowsHookEx(hook);
@@ -322,6 +336,40 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                     if let Some(tx) = guard.as_ref() {
                         let _ = tx.try_send(ev);
                     }
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+fn should_forward_keyboard_activity(
+    code: i32,
+    message: u32,
+    overlay_visible: bool,
+    injected: bool,
+) -> bool {
+    code >= 0 && overlay_visible && !injected && matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
+}
+
+unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let injected = if code >= 0 && lparam.0 != 0 {
+        // SAFETY: Windows passes a valid `KBDLLHOOKSTRUCT` pointer when `code >= 0`.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        info.flags.contains(LLKHF_INJECTED) || info.flags.contains(LLKHF_LOWER_IL_INJECTED)
+    } else {
+        false
+    };
+    if should_forward_keyboard_activity(
+        code,
+        wparam.0 as u32,
+        is_selection_overlay_visible(),
+        injected,
+    ) {
+        if let Some(cell) = HOOK_TX.get() {
+            if let Ok(guard) = cell.try_lock() {
+                if let Some(tx) = guard.as_ref() {
+                    let _ = tx.try_send(WorkerMsg::KeyboardActivity);
                 }
             }
         }
@@ -409,6 +457,12 @@ fn run_worker_loop(
     while let Ok(msg) = rx.recv() {
         match msg {
             WorkerMsg::Shutdown => break,
+            WorkerMsg::KeyboardActivity => {
+                tracker.reset();
+                if is_selection_overlay_visible() {
+                    emit(SelectionEvent::DismissOverlay);
+                }
+            }
             WorkerMsg::ForegroundChanged => {
                 tracker.reset();
                 if is_selection_overlay_visible() {
@@ -1404,6 +1458,23 @@ fn send_ctrl_c() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_activity_is_forwarded_only_for_visible_overlay_keydown() {
+        for message in [WM_KEYDOWN, WM_SYSKEYDOWN] {
+            assert!(should_forward_keyboard_activity(0, message, true, false));
+            assert!(!should_forward_keyboard_activity(0, message, false, false));
+            assert!(!should_forward_keyboard_activity(-1, message, true, false));
+            assert!(!should_forward_keyboard_activity(0, message, true, true));
+        }
+        assert!(!should_forward_keyboard_activity(0, 0x0101, true, false)); // WM_KEYUP
+        assert!(!should_forward_keyboard_activity(
+            0,
+            WM_LBUTTONUP,
+            true,
+            false
+        ));
+    }
 
     #[test]
     fn clipboard_format_classifier_handles_synthesized_gdi_and_ole_formats() {
