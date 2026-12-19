@@ -38,7 +38,7 @@ CLI, and MCP server over local SQLite — no external runtime or sidecar daemon.
 </div>
 
 <div align="center">
-  <img src="docs/assets/poster-en.jpg" alt="inflow poster" />
+  <img src="docs/assets/poster-en.jpg" alt="inflow Warm Mist workspace, quick search and quick capture poster" />
 </div>
 
 ---
@@ -46,7 +46,7 @@ CLI, and MCP server over local SQLite — no external runtime or sidecar daemon.
 ## Key Features
 
 - **Search-First Unified Bar & Desktop Workbench**
-  Features a flat, minimalist dual-theme UI ("Morning Mist" light / "Graphite" dark) and a 5-page first-run onboarding guide (including model API and runtime dependency downloads). A centered 4-mode input bar (`Auto` / `Search` / `Capture` / `Password`) handles smart routing, password-candidate confirmation dialogs, and non-intrusive capture toast feedback. Typing triggers instant hybrid recall (FTS5 + vector + semantic entities); pressing `Enter` launches Perplexity-style grounded AI synthesis with inline citations and dual-track rich views, alongside a collapsible history drawer, an `Alt+Space` (`Option+Space` on macOS) global quick-search & capture overlay, keyboard navigation, card right-click quick actions, a floating drag-and-drop tile, and a multi-format preview modal (`inflow-asset://` thumbnails, audio/video, PDF with macOS `WKWebView` fallback, 3D snapshots, inline folder expansion, and on-demand secret reveal).
+  Features a flat, minimalist dual-theme UI ("Warm Mist" light / "Graphite" dark), with transparent in-app and floating-icon backgrounds by default plus six choices (Transparent / Ink / Blue / Green / Red / White), and a 5-page first-run onboarding guide (including model API and runtime dependency downloads). A centered 4-mode input bar (`Auto` / `Search` / `Capture` / `Password`) handles smart routing, password-candidate confirmation dialogs, and non-intrusive capture toast feedback. Typing triggers instant hybrid recall (FTS5 + vector + semantic entities); pressing `Enter` launches Perplexity-style grounded AI synthesis with inline citations and dual-track rich views, alongside a collapsible history drawer, an `Alt+Space` (`Option+Space` on macOS) global quick-search & capture overlay, keyboard navigation, card right-click quick actions, a floating drag-and-drop tile, and a multi-format preview modal (`inflow-asset://` thumbnails, audio/video, PDF with macOS `WKWebView` fallback, 3D snapshots, inline folder expansion, and on-demand secret reveal).
 
 - **Global Quick Capture (On by Default)**
   Three cross-platform capture channels work out of the box, each independently configurable under **Settings → Capture & Integrations**:
@@ -327,7 +327,7 @@ build.bat            # Windows unified packaging entrypoint (full / installer / 
 | --- | --- |
 | [`docs/README.md`](docs/README.md) | Documentation index, module map, and maintenance rules |
 | [`docs/desktop-contract.md`](docs/desktop-contract.md) | Desktop Tauri IPC contract, `inflow-asset://` protocol, and DTO boundaries |
-| [`docs/ui-design-spec.md`](docs/ui-design-spec.md) | Visual design specification ("Morning Mist" light / "Graphite" dark themes) |
+| [`docs/ui-design-spec.md`](docs/ui-design-spec.md) | Visual design specification ("Warm Mist" light / "Graphite" dark themes) |
 | [`docs/quick-capture-design.md`](docs/quick-capture-design.md) | Global quick capture design (selection capsule, browser clipper & OS context menu) |
 | [`docs/i18n-design.md`](docs/i18n-design.md) | Full-stack localization (i18n) design and verification matrix |
 | [`docs/updater-design.md`](docs/updater-design.md) | In-app updater design (Ed25519 signing, dual channels & rollback) |

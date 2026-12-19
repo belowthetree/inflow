@@ -10,7 +10,7 @@
   信息流 · inflow 宣传海报源文件（English）。
   画布 1920×1080；仓库内的 poster-en.jpg 按 1.5× 渲染（2880×1620，JPEG 质量 92）。
   改完文字或替换截图后重新渲染：node scripts/render-poster.mjs
-  截图来自浏览器预览（内存 Mock 数据）；shot-main.png 与 shot-quick-search.png 可直接替换为真实应用截图。
+  截图来自浏览器预览（内存 Mock 数据）；英文海报使用 shot-main-en.png 与 shot-quick-search-en.png，中文海报使用 shot-main.png 与 shot-quick-search.png。
 -->
 <main class="stage">
   <img class="wall" src="poster-wallpaper.jpg" alt="" />
@@ -19,19 +19,19 @@
   <section class="window">
     <header class="titlebar">
       <svg class="brand" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="232" fill="#0F172A" /><rect x="408" y="228" width="384" height="544" rx="36" fill="#FFFFFF" /><rect x="232" y="396" width="400" height="400" rx="48" fill="#4285F4" /></svg>
-      <span>信息流</span>
+      <span>inflow</span>
       <div class="controls">
         <span><svg viewBox="0 0 10 10"><path d="M0 5h10" /></svg></span>
         <span><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" /></svg></span>
         <span><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" /></svg></span>
       </div>
     </header>
-    <img src="shot-main.png" alt="inflow desktop main window" />
+    <img src="shot-main-en.png" alt="inflow desktop main window" />
   </section>
 
   <div class="hotkey"><kbd>Alt</kbd><span class="slash">/</span><kbd>⌥</kbd><span class="plus">+</span><kbd>Space</kbd><span class="label">Quick search &amp; capture</span></div>
   <section class="quick">
-    <img src="shot-quick-search.png" alt="Alt+Space quick search overlay" />
+    <img src="shot-quick-search-en.png" alt="Alt+Space quick search overlay" />
   </section>
 
   <section class="caption">

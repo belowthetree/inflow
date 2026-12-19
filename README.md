@@ -38,7 +38,7 @@
 </div>
 
 <div align="center">
-  <img src="docs/assets/poster-zh.jpg" alt="信息流 · inflow 宣传海报" />
+  <img src="docs/assets/poster-zh.jpg" alt="信息流暖雾桌面工作台、全局快搜与快速采集海报" />
 </div>
 
 ---
@@ -46,7 +46,7 @@
 ## 核心特性
 
 - **Search-First 统一输入台与桌面工作台**
-  采用扁平极简双主题设计（「晨雾」浅色 / 「石墨」深色），配备五页首次引导（含模型 API 与运行依赖下载配置）。居中统一输入台集成四档开关（`自动` / `搜索` / `信息` / `密码`），支持智能分流、类密码候选优先确认及添加结果 Tips 轻提示；输入即触发 FTS5 全文、向量与实体语义混合召回，按 `Enter` 生成带引用的 Perplexity 风格 AI 推荐与双轨富图文视图，配合左侧历史抽屉、`Alt+Space`（macOS 为 `Option+Space`）全局快速搜索与收入浮窗、键盘导航、卡片右键快捷操作、桌面双面片拖放磁贴与多格式预览模态窗（`inflow-asset://` 缩略图、音视频、PDF——macOS 含 `WKWebView` 回退、3D 快照、文件夹内联展开与密码按需解密）。
+  采用扁平极简双主题设计（「暖雾」浅色 / 「石墨」深色），应用内图标与桌面浮窗默认使用透明背景，并提供透明 / 墨色 / 蓝色 / 绿色 / 红色 / 白色六种选择；配备五页首次引导（含模型 API 与运行依赖下载配置）。居中统一输入台集成四档开关（`自动` / `搜索` / `信息` / `密码`），支持智能分流、类密码候选优先确认及添加结果 Tips 轻提示；输入即触发 FTS5 全文、向量与实体语义混合召回，按 `Enter` 生成带引用的 Perplexity 风格 AI 推荐与双轨富图文视图，配合左侧历史抽屉、`Alt+Space`（macOS 为 `Option+Space`）全局快速搜索与收入浮窗、键盘导航、卡片右键快捷操作、桌面双面片拖放磁贴与多格式预览模态窗（`inflow-asset://` 缩略图、音视频、PDF——macOS 含 `WKWebView` 回退、3D 快照、文件夹内联展开与密码按需解密）。
 
 - **全局快速采集（默认开启）**
   三大跨平台采集通道开箱即用，并在「设置 → 采集与集成」提供独立开关与自定义：
@@ -327,7 +327,7 @@ build.bat            # Windows 统一打包入口（full / installer / portable�
 | --- | --- |
 | [`docs/README.md`](docs/README.md) | 文档总索引、模块划分与维护规范 |
 | [`docs/desktop-contract.md`](docs/desktop-contract.md) | Tauri 桌面跨层契约、`inflow-asset://` 协议与 DTO 边界 |
-| [`docs/ui-design-spec.md`](docs/ui-design-spec.md) | 桌面界面视觉规范（「晨雾」浅色 / 「石墨」深色） |
+| [`docs/ui-design-spec.md`](docs/ui-design-spec.md) | 桌面界面视觉规范（「暖雾」浅色 / 「石墨」深色） |
 | [`docs/quick-capture-design.md`](docs/quick-capture-design.md) | 全局快速采集方案（划词、浏览器剪藏扩展与系统右键上下文） |
 | [`docs/i18n-design.md`](docs/i18n-design.md) | 全端多语言支持（i18n）设计方案与双平台验收矩阵 |
 | [`docs/updater-design.md`](docs/updater-design.md) | 应用内自动更新设计（Ed25519 离线签名、双渠道清单与回滚） |
