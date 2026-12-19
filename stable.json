@@ -1,44 +1,44 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.17",
-  "tag": "v0.1.17",
+  "version": "0.1.18",
+  "tag": "v0.1.18",
   "channel": "stable",
-  "publishedAt": "2026-12-19T17:29:37Z",
-  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.17",
-  "notes": "### 变更\n- 默认数据根目录由 `~/.infoworld` 调整为 `~/.infoflow`，数据库文件名、`INFOWORLD_*` 环境变量与目录解析优先级保持不变；不自动迁移旧数据，升级前请手动将旧目录改名。",
+  "publishedAt": "2026-12-19T18:41:10Z",
+  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.18",
+  "notes": "### 变更\n- 默认数据根目录更正为 `~/.inflow`（取代 0.1.17 中误用的 `~/.infoflow`）；不自动从 `~/.infoworld` 或 `~/.infoflow` 迁移，请手动将数据目录改为新名称。",
   "platforms": {
     "macos-aarch64": {
       "appTarGz": {
-        "fileName": "inflow_0.1.17_aarch64.app.tar.gz",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_aarch64.app.tar.gz",
-        "size": 38272539,
-        "sha256": "16e0e86cc14308d683e0fd572781811c44b1b18f9f798aa3da4a775649425c90"
+        "fileName": "inflow_0.1.18_aarch64.app.tar.gz",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.18/inflow_0.1.18_aarch64.app.tar.gz",
+        "size": 38280957,
+        "sha256": "be43f55580aeab7b7fec1771d2416520ef226dd87a39c70ce143538cfbf27bff"
       },
       "dmg": {
-        "fileName": "inflow_0.1.17_aarch64.dmg",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_aarch64.dmg",
-        "size": 43170309,
-        "sha256": "c7a0ed6da90c87e7779f3a089a1bd1886d1196d90416f2b3c51131b8750033a9"
+        "fileName": "inflow_0.1.18_aarch64.dmg",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.18/inflow_0.1.18_aarch64.dmg",
+        "size": 43760239,
+        "sha256": "70303a79f8c8648356878292bb82e8f8b79cacc5e929da7d756cbcb9137e9da9"
       }
     },
     "windows-x86_64": {
       "nsis": {
-        "fileName": "inflow_0.1.17_x64-setup.exe",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_x64-setup.exe",
-        "size": 36153299,
-        "sha256": "885b38ad3b8373fdd98df4eb46f8e2f4810bf85e05ec9fef0a78eff3e134715a"
+        "fileName": "inflow_0.1.18_x64-setup.exe",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.18/inflow_0.1.18_x64-setup.exe",
+        "size": 36157948,
+        "sha256": "a9c8762e611c71c399995639da1d8a906c52e9d6bab1e349489d4ffad003a178"
       },
       "msi": {
-        "fileName": "inflow_0.1.17_x64_en-US.msi",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_x64_en-US.msi",
-        "size": 47407104,
-        "sha256": "c040a9131239bc7460928ccf9f4f3ef1067f0795a3bd8111d8ac7afbb0d9f29c"
+        "fileName": "inflow_0.1.18_x64_en-US.msi",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.18/inflow_0.1.18_x64_en-US.msi",
+        "size": 47398912,
+        "sha256": "56553bb27893b728d7378e7c42561fb88a9ff63961e57c0861addcc6e4ed0024"
       },
       "portable": {
-        "fileName": "inflow_0.1.17_x64_portable.zip",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_x64_portable.zip",
-        "size": 48213025,
-        "sha256": "b7314b4c24765d51167e788410642b36615771fa41fdb8027c8713211c82db76"
+        "fileName": "inflow_0.1.18_x64_portable.zip",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.18/inflow_0.1.18_x64_portable.zip",
+        "size": 48206362,
+        "sha256": "a23d82ce6cf87a3ecfbf47d85ea577acdab4f36a8c3de0aaf2a14ae9d932eadf"
       }
     }
   }
