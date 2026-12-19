@@ -1,44 +1,44 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.16",
-  "tag": "v0.1.16",
+  "version": "0.1.17",
+  "tag": "v0.1.17",
   "channel": "stable",
-  "publishedAt": "2026-12-19T16:15:40Z",
-  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.16",
-  "notes": "### 修复\n- 修复 Windows 全局划词胶囊在源应用取消选区后仍残留并阻挡鼠标的问题：胶囊可见时响应非注入键盘活动并及时关闭，原生窗口隐藏前启用鼠标穿透、再次显示前恢复交互，同时清理暂存选区。",
+  "publishedAt": "2026-12-19T17:29:37Z",
+  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.17",
+  "notes": "### 变更\n- 默认数据根目录由 `~/.infoworld` 调整为 `~/.infoflow`，数据库文件名、`INFOWORLD_*` 环境变量与目录解析优先级保持不变；不自动迁移旧数据，升级前请手动将旧目录改名。",
   "platforms": {
     "macos-aarch64": {
       "appTarGz": {
-        "fileName": "inflow_0.1.16_aarch64.app.tar.gz",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.16/inflow_0.1.16_aarch64.app.tar.gz",
-        "size": 38271822,
-        "sha256": "fdee36fcfffd11d32f0157872c17135ab05be9a13cf6f676e51d4ac0249b9d3a"
+        "fileName": "inflow_0.1.17_aarch64.app.tar.gz",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_aarch64.app.tar.gz",
+        "size": 38272539,
+        "sha256": "16e0e86cc14308d683e0fd572781811c44b1b18f9f798aa3da4a775649425c90"
       },
       "dmg": {
-        "fileName": "inflow_0.1.16_aarch64.dmg",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.16/inflow_0.1.16_aarch64.dmg",
-        "size": 43159415,
-        "sha256": "d0c93c32784626bb8ed511b1191a8ba4f970322ca3f16c61a5b5bcca1d427677"
+        "fileName": "inflow_0.1.17_aarch64.dmg",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_aarch64.dmg",
+        "size": 43170309,
+        "sha256": "c7a0ed6da90c87e7779f3a089a1bd1886d1196d90416f2b3c51131b8750033a9"
       }
     },
     "windows-x86_64": {
       "nsis": {
-        "fileName": "inflow_0.1.16_x64-setup.exe",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.16/inflow_0.1.16_x64-setup.exe",
-        "size": 36171514,
-        "sha256": "41d6f8d5f147da90cd33876643f0624145abfb376e9ef6dcfd295f9feb8b464b"
+        "fileName": "inflow_0.1.17_x64-setup.exe",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_x64-setup.exe",
+        "size": 36153299,
+        "sha256": "885b38ad3b8373fdd98df4eb46f8e2f4810bf85e05ec9fef0a78eff3e134715a"
       },
       "msi": {
-        "fileName": "inflow_0.1.16_x64_en-US.msi",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.16/inflow_0.1.16_x64_en-US.msi",
+        "fileName": "inflow_0.1.17_x64_en-US.msi",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_x64_en-US.msi",
         "size": 47407104,
-        "sha256": "6b0dee3c14687a8071529fc8351d04d9085f22def1e9ac185f30fddda06e5866"
+        "sha256": "c040a9131239bc7460928ccf9f4f3ef1067f0795a3bd8111d8ac7afbb0d9f29c"
       },
       "portable": {
-        "fileName": "inflow_0.1.16_x64_portable.zip",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.16/inflow_0.1.16_x64_portable.zip",
-        "size": 48217086,
-        "sha256": "c28dc45e537fcb6a93f54b60d8179c9078cbcbd66122364699f77ecd20f16bf5"
+        "fileName": "inflow_0.1.17_x64_portable.zip",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.17/inflow_0.1.17_x64_portable.zip",
+        "size": 48213025,
+        "sha256": "b7314b4c24765d51167e788410642b36615771fa41fdb8027c8713211c82db76"
       }
     }
   }
