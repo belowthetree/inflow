@@ -10,17 +10,17 @@
 | --- | --- |
 | `transport` | `stdio` |
 | `command` | `C:\Users\ZGG\AppData\Local\inflow-mcp\bin\inflow.exe` |
-| `args` | `--data-dir C:\Users\ZGG\.infoworld --json mcp serve --stdio --allow-write` |
+| `args` | `--data-dir C:\Users\ZGG\.infoflow --json mcp serve --stdio --allow-write` |
 | `cwd` | `<repo>` |
 | `failOnStartupError` | `true`（启动或首次工具同步失败时直接报错，不静默降级） |
 
-数据目录是默认的 `%USERPROFILE%\.infoworld`，并且带 `--allow-write`：
+数据目录是默认的 `%USERPROFILE%\.infoflow`，并且带 `--allow-write`：
 `info_capture` / `info_update` 会写入真实条目。只想检索时可去掉 `--allow-write`。
 
 ### 为什么 command 不是仓库里的二进制
 
 DSH 的 shell/MCP 子进程沙箱会限制**位于工作区内的可执行文件**写工作区以外的路径
-（实测：`<repo>/target/debug/inflow.exe` 打开 `%USERPROFILE%\.infoworld`
+（实测：`<repo>/target/debug/inflow.exe` 打开 `%USERPROFILE%\.infoflow`
 会报 `runtime_acl_error`，同一文件复制到工作区外即可正常工作）。因此这里使用
 工作区外的稳定副本：
 

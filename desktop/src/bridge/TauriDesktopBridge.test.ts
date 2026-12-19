@@ -650,7 +650,7 @@ describe("TauriDesktopBridge", () => {
   it("数据目录读写命令使用约定参数", async () => {
     const storage = {
       dataDir: "C:\\OldActive",
-      defaultDataDir: "C:\\Users\\me\\.infoworld",
+      defaultDataDir: "C:\\Users\\me\\.infoflow",
       configuredDataDir: "D:\\Pending",
       source: "settings",
       canUpdate: true,

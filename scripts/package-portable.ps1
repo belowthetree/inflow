@@ -89,7 +89,7 @@ $readme = @"
 inflow $version Portable (Windows x64)
 
 Run: Double-click inflow-desktop.exe
-Data folder: %USERPROFILE%\.infoworld by default (override with INFOWORLD_DATA_DIR)
+Data folder: %USERPROFILE%\.infoflow by default (override with INFOWORLD_DATA_DIR)
 Speech: Open Settings → Data & Engine → Parsing to download a whisper model when needed
 Notes: Keep this entire folder together. inflow.exe, whisper-cli.exe, pdfium.dll, and DirectML.dll are required runtime files. This build is unsigned, so Windows may warn about an unknown publisher.
 
@@ -98,7 +98,7 @@ Notes: Keep this entire folder together. inflow.exe, whisper-cli.exe, pdfium.dll
 信息流 $version 便携版（Windows x64）
 
 运行：双击 inflow-desktop.exe
-数据目录：默认 %USERPROFILE%\.infoworld（可用 INFOWORLD_DATA_DIR 覆盖）
+数据目录：默认 %USERPROFILE%\.infoflow（可用 INFOWORLD_DATA_DIR 覆盖）
 语音：开始使用时在「设置 → 数据与引擎 → 解析引擎」下载 whisper 模型
 说明：本目录必须整体保留，inflow.exe / whisper-cli.exe / pdfium.dll / DirectML.dll 均为运行时依赖；未做代码签名，Windows 可能提示未知发布者。
 "@

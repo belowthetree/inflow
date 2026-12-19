@@ -1,7 +1,7 @@
 //! # inflow-testkit
 //!
 //! Test-only helpers shared by the inflow crates: a temporary data directory
-//! (so tests never touch `%USERPROFILE%\.infoworld`) and a process-wide
+//! (so tests never touch `%USERPROFILE%\.infoflow`) and a process-wide
 //! environment-variable guard that serialises `set`/`remove` across threads.
 //!
 //! This crate deliberately does **not** depend on `inflow-domain`: `inflow-storage`

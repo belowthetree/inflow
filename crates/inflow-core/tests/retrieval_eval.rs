@@ -50,7 +50,7 @@
 //!
 //! # built-in ONNX model (needs an installed model directory)
 //! $env:INFOWORLD_RETRIEVAL_EMBEDDING = "builtin_onnx"
-//! $env:INFOWORLD_RETRIEVAL_MODELS_DIR = "$env:USERPROFILE\.infoworld\models\embeddings"
+//! $env:INFOWORLD_RETRIEVAL_MODELS_DIR = "$env:USERPROFILE\.infoflow\models\embeddings"
 //! cargo test -p inflow-core --test retrieval_eval -- --ignored --nocapture
 //! ```
 //!

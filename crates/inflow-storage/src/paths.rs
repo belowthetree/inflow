@@ -9,7 +9,7 @@
 //! ```
 //!
 //! Precedence is `explicit -> INFOWORLD_DATA_DIR -> bootstrap.json -> default`
-//! where the default root is `INFOWORLD_HOME`, else `%USERPROFILE%\.infoworld`.
+//! where the default root is `INFOWORLD_HOME`, else `%USERPROFILE%\.infoflow`.
 //! Explicit input and the environment win over the locator; only a
 //! locator-driven or default directory may be changed from a settings page
 //! ([`DataDirResolution::can_update`]).
@@ -96,7 +96,7 @@ impl DataDirResolution {
         &self.data_dir
     }
 
-    /// The default root (`INFOWORLD_HOME` or `~/.infoworld`) that holds the locator.
+    /// The default root (`INFOWORLD_HOME` or `~/.infoflow`) that holds the locator.
     pub fn default_data_dir(&self) -> &Path {
         &self.default_data_dir
     }
@@ -124,7 +124,7 @@ impl DataDirResolution {
     }
 }
 
-/// The default root: `INFOWORLD_HOME` when set, else `<home>/.infoworld`.
+/// The default root: `INFOWORLD_HOME` when set, else `<home>/.infoflow`.
 pub fn default_root_data_dir() -> Result<PathBuf> {
     if let Some(value) = std::env::var_os(HOME_ENV) {
         if !value.to_string_lossy().trim().is_empty() {
@@ -132,7 +132,7 @@ pub fn default_root_data_dir() -> Result<PathBuf> {
         }
     }
     let home = home_directory()?;
-    std::path::absolute(home.join(".infoworld"))
+    std::path::absolute(home.join(".infoflow"))
         .map_err(|_| data_dir_error("cannot determine the default data directory"))
 }
 
@@ -494,7 +494,7 @@ fn ensure_writable_directory(target: &Path) -> Result<()> {
     if !target.is_dir() {
         return Err(write_error());
     }
-    let probe = target.join(format!(".infoworld-write-test-{}", Uuid::now_v7()));
+    let probe = target.join(format!(".infoflow-write-test-{}", Uuid::now_v7()));
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

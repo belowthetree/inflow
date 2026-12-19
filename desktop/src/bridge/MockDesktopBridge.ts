@@ -560,7 +560,7 @@ export class MockDesktopBridge implements DesktopBridge {
     mirrorPrefix: null,
   };
   private updateStatus: UpdateStatus = {
-    currentVersion: "0.1.16",
+    currentVersion: "0.1.17",
     installKind: "dev",
     channel: "stable",
     state: "idle",

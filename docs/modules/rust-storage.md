@@ -1,7 +1,7 @@
 # 存储层（Rust `inflow-storage`）
 
 > 覆盖代码：`crates/inflow-storage/`（`src/` 约 7.1k 行、`tests/` 约 6.2k 行）、`crates/inflow-domain/src/models.rs`、`crates/inflow-domain/src/retrieval.rs`
-> **状态：schema v17 已交付（2026-12-19）**。在 v14 之上依次增量交付：v15 外部订阅 3 张表（`subscriptions`、`subscription_items`、`subscription_runs`）、v16 定期订阅简报 2 张表（`subscription_digests`、`subscription_digest_runs`）与 v17 `SUBSCRIPTIONS_REBUILD_V17_DDL` 扩展 `subscriptions.kind` CHECK 纳入 `'local_maildir'`（重建事务前按需关闭外键以避免级联误删并校验 `foreign_key_check`）。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)，订阅架构见 [`../subscription-design.md`](../subscription-design.md)。
+> **状态：schema v17 已交付（2026-12-19）**。 默认数据根目录自 2026-12-20 起调整为 `~/.infoflow`；旧 `~/.infoworld` 不自动迁移，需由用户手动改名。在 v14 之上依次增量交付：v15 外部订阅 3 张表（`subscriptions`、`subscription_items`、`subscription_runs`）、v16 定期订阅简报 2 张表（`subscription_digests`、`subscription_digest_runs`）与 v17 `SUBSCRIPTIONS_REBUILD_V17_DDL` 扩展 `subscriptions.kind` CHECK 纳入 `'local_maildir'`（重建事务前按需关闭外键以避免级联误删并校验 `foreign_key_check`）。facade 见 [`rust-core.md`](rust-core.md)，流水线见 [`rust-pipeline.md`](rust-pipeline.md)，订阅架构见 [`../subscription-design.md`](../subscription-design.md)。
 
 ## 职责与边界
 
@@ -160,7 +160,7 @@ SHA-256 内容寻址：key 形如 `ab/cd/<sha256>`（严格 70 字节小写 hex�
 
 ### 数据目录（`paths`）与 ACL
 
-- 优先级：显式参数 → `INFOWORLD_DATA_DIR` → `<默认根>/bootstrap.json` → 默认根（`INFOWORLD_HOME` 或 `~/.infoworld`）。`DataDirSource` 为 `Explicit`/`Environment`/`Settings`/`Default`，只有后两者允许界面改写（`can_update`）。
+- 优先级：显式参数 → `INFOWORLD_DATA_DIR` → `<默认根>/bootstrap.json` → 默认根（`INFOWORLD_HOME` 或 `~/.infoflow`）。`DataDirSource` 为 `Explicit`/`Environment`/`Settings`/`Default`，只有后两者允许界面改写（`can_update`）。
 - `bootstrap.json`（`{"version":1,"data_dir":"<绝对路径>"}`）**故意宽容**：文件缺失、JSON 损坏、版本不符、字段类型不对、含 NUL、超 4096 字符一律读成 `Ok(None)` 回落默认目录——一个坏掉的 locator 不该让本地库打不开（与现状一致）。相对路径按 locator 所在目录解析，`~` 展开，未知字段忽略。
 - `update_bootstrap_data_dir`：先建目录并用探针文件验证可写，再「临时文件 → `sync_all` → 原子 rename」写 locator；只写 locator，不碰目标目录里的数据库。
 - `prepare_data_dir`：建 `objects/`、`models/`、`tmp/`（数据库文件本身由 `Db` 创建）→ `DirAcl::harden_dir` → **只有 `Hardened` 才算成功**，`Unsupported` 返回 `runtime_acl_error`（§9.17：无法强化就拒绝启动写入）。

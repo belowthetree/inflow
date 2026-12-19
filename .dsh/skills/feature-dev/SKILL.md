@@ -64,7 +64,7 @@ description: >-
 - **原子性与零数据丢失**：收入/修订/文档/索引/入队必须在同一 `Db::write` 中提交；解析/重分析失败时不得破坏已有原文。
 - **隐私与云策略**：`security_level = private` 恒为 `local_only`（任何写入口拒绝 `private + cloud_allowed`）；`secrets` 表密钥永不出本机、不进入索引/向量/提示词/日志；外部诊断统一用 `inflow_domain::redact_sensitive` 脱敏。
 - **测试规范**：
-  - 测试一律使用 `inflow_testkit::TempDataDir`，严禁读写真实 `%USERPROFILE%\.infoworld`。
+  - 测试一律使用 `inflow_testkit::TempDataDir`，严禁读写真实 `%USERPROFILE%\.infoflow`。
   - 覆盖正常路径、数据库重开持久化、非法输入/越权拒绝、以及降级路径（无模型/云拒绝/并发冲突）。
   - 严禁使用 `#[ignore]`、删除/放宽原有断言或恒真断言掩盖失败；环境缺失导致无法跑通的用例必须如实列为「未验证」。
 

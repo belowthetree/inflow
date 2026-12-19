@@ -1,7 +1,7 @@
 //! Behavioural tests for the repository layer (`inflow_storage::repositories`).
 //!
 //! Every test runs against a fresh database inside an [`inflow_testkit::TempDataDir`];
-//! nothing touches the real `%USERPROFILE%\.infoworld` directory. The tests are
+//! nothing touches the real `%USERPROFILE%\.infoflow` directory. The tests are
 //! grouped by the acceptance checklist of the M1/A1 work package: round trips and
 //! ordering, batch reads, classification vs. metadata updates, optimistic
 //! concurrency (including two writer connections racing), transaction rollback,

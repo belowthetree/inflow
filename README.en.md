@@ -267,7 +267,7 @@ inflow mcp serve --stdio --allow-write --allow-ask --allow-llm --allow-memory-re
 | Variable | Purpose |
 | --- | --- |
 | `INFOWORLD_DATA_DIR` | Overrides the active data directory (takes precedence over `bootstrap.json`) |
-| `INFOWORLD_HOME` | Overrides the default root location (`%USERPROFILE%\.infoworld` on Windows, `~/.infoworld` on macOS) |
+| `INFOWORLD_HOME` | Overrides the default root location (`%USERPROFILE%\.infoflow` on Windows, `~/.infoflow` on macOS) |
 | `INFOWORLD_TOOLCHAIN` | Points to a standalone Rust toolchain root on Windows containing `cargo\bin\cargo.exe` |
 | `INFOWORLD_MCP_ALLOW_WRITE` | Equivalent to `--allow-write` (`1` / `true` / `yes` / `on`) |
 | `INFOWORLD_MCP_ALLOW_ASK` | Equivalent to `--allow-ask` |
@@ -283,7 +283,7 @@ inflow mcp serve --stdio --allow-write --allow-ask --allow-llm --allow-memory-re
 
 ## Privacy and Data Storage
 
-- **Storage Layout & Resolution**: Data lives by default in `%USERPROFILE%\.infoworld` (Windows) or `~/.infoworld` (macOS) — containing `infoworld.db`, content-addressed `objects/`, encrypted `secrets.json`, and on-demand `models/` — protected by strict OS permissions (Windows user + `SYSTEM` ACLs; macOS POSIX `0700` directories and `0600` files). Resolution order: `--data-dir` → `INFOWORLD_DATA_DIR` → `bootstrap.json` under the default root → `INFOWORLD_HOME` or default home directory.
+- **Storage Layout & Resolution**: Data lives by default in `%USERPROFILE%\.infoflow` (Windows) or `~/.infoflow` (macOS) — containing `infoworld.db`, content-addressed `objects/`, encrypted `secrets.json`, and on-demand `models/` — protected by strict OS permissions (Windows user + `SYSTEM` ACLs; macOS POSIX `0700` directories and `0600` files). Resolution order: `--data-dir` → `INFOWORLD_DATA_DIR` → `bootstrap.json` under the default root → `INFOWORLD_HOME` or default home directory.
 - **Per-Item `cloud_policy`**: Normal captures default to `cloud_allowed` to enable semantic pipeline processing and can be restricted to `local_only` at capture time (including the selection capsule and CLI `--cloud-policy local_only`) or in item details across Desktop, CLI, and MCP. Items with `security_level=private` are permanently locked to `local_only` and cannot be relaxed.
 - **Zero-Leak Secrets**: Provider API keys and password-vault entries are sealed via Windows DPAPI (`CurrentUser`) or macOS login Keychain KEK + `ring` AES-256-GCM behind write-only secret APIs. Raw secret values never enter documents, chunks, vectors, prompts, logs, or outbound requests, and are revealed only on demand in the desktop detail modal.
 - **Safe Data Directory Switching**: Changing the storage path in Settings verifies writability and updates `bootstrap.json` (effective on restart) without copying, overwriting, or deleting existing files. UI edits are locked whenever `--data-dir` or `INFOWORLD_DATA_DIR` is active.
