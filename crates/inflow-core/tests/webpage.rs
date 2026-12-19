@@ -75,7 +75,15 @@ impl TestHttpServer {
                     Ok((mut stream, _)) => {
                         let handler = Arc::clone(&handler);
                         thread::spawn(move || {
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            // Accepted sockets must block while a complete request arrives.
+                            // A short timeout makes heavily scheduled CI runners turn valid
+                            // requests into empty responses or early EOFs.
+                            stream
+                                .set_nonblocking(false)
+                                .expect("blocking test HTTP connection");
+                            stream
+                                .set_read_timeout(Some(Duration::from_secs(10)))
+                                .expect("set test HTTP connection read timeout");
                             let mut buf = [0u8; 4096];
                             let mut received = Vec::new();
                             let mut header_end_pos = None;
