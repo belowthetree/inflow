@@ -167,6 +167,27 @@ function narrativeReply(messages) {
 /// `content` so `run.mjs` can keep recording the narrative it observed without
 /// a second parser; the Rust stage ignores the content and reads the call's
 /// `arguments`, exactly like a real provider that emits both.
+function digestReply(messages) {
+  let payload = null;
+  try {
+    payload = JSON.parse(lastUserText(messages));
+  } catch {
+    payload = null;
+  }
+  const items =
+    payload && payload.untrusted_data && Array.isArray(payload.untrusted_data.items)
+      ? payload.untrusted_data.items
+      : [];
+  const lines = ["## E2E Subscription Briefing", ""];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i] ?? {};
+    const idx = typeof item.index === "number" ? item.index : i + 1;
+    const title = typeof item.title === "string" && item.title.trim() ? item.title.trim() : `Item ${idx}`;
+    lines.push(`- Covered update: ${title} [${idx}]`);
+  }
+  return lines.join("\n");
+}
+
 function replyFor(messages) {
   const system = systemText(messages);
   if (system.includes("semantic classification stage")) {
@@ -185,6 +206,9 @@ function replyFor(messages) {
         },
       ],
     };
+  }
+  if (system.includes("Markdown briefing covering the items in `untrusted_data.items`")) {
+    return { kind: "other", text: digestReply(messages) };
   }
   return { kind: "other", text: JSON.stringify({ message: "e2e fake provider" }) };
 }

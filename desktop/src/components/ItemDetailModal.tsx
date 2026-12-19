@@ -11,7 +11,10 @@ import { useDetailBackNavigation } from "../hooks/useDetailBackNavigation";
 import type { DetailState } from "../hooks/useLibrary";
 import { useI18n } from "../i18n";
 import { ItemDetailPanel } from "./library-workspace/ItemDetailPanel";
-import { FormatContentViewer } from "./presenters/FormatContentViewer";
+import {
+  FormatContentViewer,
+  hasRichBodyViewer,
+} from "./presenters/FormatContentViewer";
 import { ReanalyzeButton, ReanalyzeFeedback } from "./ReanalyzeButton";
 
 export interface ItemDetailModalProps {
@@ -246,6 +249,7 @@ export function ItemDetailModal({
             onOpenItem={onOpenItem}
             onOpenUrl={(itemId) => void bridge.openItemUrl({ itemId })}
             onItemUpdated={onItemUpdated}
+            hideRichBody={Boolean(item && hasRichBodyViewer(item))}
           />
         </div>
       </div>

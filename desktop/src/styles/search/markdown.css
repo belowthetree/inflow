@@ -77,6 +77,31 @@
   font-size: 12.5px;
 }
 
+.md-code-block pre.md-diff-pre {
+  padding: 6px 0;
+}
+
+.md-diff-line {
+  display: block;
+  padding: 1px 12px;
+  white-space: pre;
+}
+
+.md-diff-add {
+  background: var(--c-green-soft);
+  color: var(--c-green-ink);
+}
+
+.md-diff-del {
+  background: var(--c-red-soft);
+  color: var(--c-red-ink);
+}
+
+.md-diff-meta {
+  color: var(--muted);
+  font-style: italic;
+}
+
 .md-inline-code {
   font-family: var(--font-mono);
   font-size: 0.9em;

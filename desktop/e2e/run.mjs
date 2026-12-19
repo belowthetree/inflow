@@ -33,6 +33,7 @@ import * as autoRefreshScenario from "./scenarios/06-auto-refresh-after-settle.m
 import * as secretVaultScenario from "./scenarios/07-secret-vault.mjs";
 import * as memorySettingsScenario from "./scenarios/08-memory-settings.mjs";
 import * as i18nLocaleSwitchScenario from "./scenarios/09-i18n-locale-switch.mjs";
+import * as subscriptionsScenario from "./scenarios/10-subscriptions.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -51,6 +52,7 @@ const APPLY_SCENARIOS = [
   secretVaultScenario,
   memorySettingsScenario,
   i18nLocaleSwitchScenario,
+  subscriptionsScenario,
 ];
 
 const CDP_PORT = Number(process.env.INFOWORLD_E2E_CDP_PORT ?? "9333");

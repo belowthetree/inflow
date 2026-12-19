@@ -64,7 +64,7 @@ scripts\e2e-webview.cmd
   只有查看 / 反馈入口，所以它还经 `memory_upsert` 写一条候选偏好（列表显示「检索偏好」）
   并排空它触发的重建任务，供场景 08 断言条目列表与「清除行为历史」的保留计数。
 - `run.mjs` — 编排：fake provider → seed → Vite → 应用 → CDP → 场景 → 报告 → 清理。
-- `scenarios/*.mjs` — 九个场景，断言文本、角色与计数，每步记录耗时。
+- `scenarios/*.mjs` — 十个场景，断言文本、角色与计数，每步记录耗时。
 
 ## 场景与覆盖范围
 
@@ -79,6 +79,7 @@ scripts\e2e-webview.cmd
 | 07 | `secret-vault` | 密码模式收入（不渲染 `#capture-cloud`）→ 列表锁标且卡片无明文 → 描述关键词可检索 → 详情点击「显示密码」后 DOM 才出现明文、复制给出可见状态、切条目后明文消失、云策略「本地处理」+ 开关禁用 → 分类工序 `skipped` + `cloud_policy_denied` 且 `stats.classifications` 不增加；默认本地（普通收入不勾云端）同样 skipped，勾选云端后 `succeeded` 且分类调用数 +1 |
 | 08 | `memory-settings` | 设置 →「记忆」分区：三个开关存在、全新数据目录下 `memory-demand-collection` 勾选（T5.1b）而 `memory-store-query-text` / `memory-session-preferences` 不勾、「默认设置」徽标在；关掉采集 → `memory-settings-save` 可用 → 保存 → `memory-settings-saved` + 版本 +1 → 关掉再打开仍是保存值；`memory-clear-history` → 两步确认 → `memory-clear-result` 三个计数 + 条目列表重读（已点开的正文被重置、正文只在 `memory-entry-content` 里）；Agent `agent-allow-writes` 默认不勾、勾选后发送即复位、本轮正常结束；页面文本 / DOM 属性 / `localStorage` 键数 / console error 里没有一次性令牌 |
 | 09 | `i18n-locale-switch` | 面向当前 Search-First 四窗口桌面 UI：按 `INFOWORLD_LANG`（`zh-CN` 或 `en`，不支持的值启动前快速失败）动态设定冷启动 `system` 基线并严格断言全部 4 个窗口（`main` / `floating` / `quick-search` / `capture-overlay`）均已挂载且同步 → 冷启动只读不写 `localStorage["inflow.locale"]` 与隔离 `locale.json` → 首次引导第 1 页与目标语言双向切换并校验 4 窗口同步 → 初始主界面与本地信息库浏览基线 → 设置「常规」切换界面与 AI 语言为目标语言、核验 `locale.json` 落盘与 4 窗口同步 → 切换后主界面与浏览视图校验（英文下额外断言无中文残留） → 重开设置核验持久化并「恢复默认」回到 `system` |
+| 10 | `subscriptions` | 外部订阅机制 Phase 1–4 实机闭环：设置 → 订阅中心 → 新增并同步本地回环 RSS 2.0 → 新增网页变更监控（CSS `#status` + `li.ads` 广告排除）抓取基线并切换 V2 重同步 → 新增本地只读 Maildir（含无后缀非 ASCII 文件「邮件」，断言无密码输入框）→ 创建并立即运行 AI 定期订阅简报（验证命中 `fake-provider` LLM）→ 打开简报详情核验来源清单并点击邮件来源跳转到邮件信封头视图 → 在「全部条目」打开网页监控详情核验 V2 新内容、`Change Summary` Diff 且无广告残留 |
 
 顺序有依赖：02 收入一条、04/05/06 都建立在前面场景的库状态上；场景 07
 只依赖 seed 与已写入的条目，不假设任何计数（每次运行自己收入密码 / 默认本地 /

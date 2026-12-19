@@ -52,6 +52,7 @@ export function SafeMarkdown({
     // Fenced code block
     if (trimmed.startsWith("```")) {
       const lang = trimmed.slice(3).trim();
+      const isDiff = lang.toLowerCase() === "diff";
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !lines[i].trim().startsWith("```")) {
@@ -62,11 +63,37 @@ export function SafeMarkdown({
         i += 1;
       }
       blocks.push(
-        <div className="md-code-block" key={`code-${i}`}>
+        <div
+          className={isDiff ? "md-code-block md-code-diff" : "md-code-block"}
+          key={`code-${i}`}
+        >
           {lang ? <span className="md-code-lang">{lang}</span> : null}
-          <pre>
-            <code>{codeLines.join("\n")}</code>
-          </pre>
+          {isDiff ? (
+            <pre className="md-diff-pre">
+              <code>
+                {codeLines.map((codeLine, lineIdx) => {
+                  const lineClass =
+                    codeLine.startsWith("+") && !codeLine.startsWith("+++")
+                      ? "md-diff-line md-diff-add"
+                      : codeLine.startsWith("-") && !codeLine.startsWith("---")
+                        ? "md-diff-line md-diff-del"
+                        : codeLine.startsWith("@@") ||
+                            codeLine.startsWith("... (")
+                          ? "md-diff-line md-diff-meta"
+                          : "md-diff-line";
+                  return (
+                    <span className={lineClass} key={lineIdx}>
+                      {codeLine}
+                    </span>
+                  );
+                })}
+              </code>
+            </pre>
+          ) : (
+            <pre>
+              <code>{codeLines.join("\n")}</code>
+            </pre>
+          )}
         </div>,
       );
       continue;

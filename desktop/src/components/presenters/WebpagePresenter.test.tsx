@@ -145,4 +145,42 @@ describe("WebpagePresenter 网页快照详情查看器", () => {
     expect(screen.queryByRole("button", { name: "打开原网页 ↗" })).toBeNull();
     expect(screen.queryByRole("link", { name: "打开原网页 ↗" })).toBeNull();
   });
+
+  it("渲染网页变更监控的 Change Summary 标题、diff 增删高亮行与列表", () => {
+    const bridge = createBridgeStub();
+    const item = makeWebpageItem({
+      format: "markdown",
+      assetPreview: undefined,
+      mediaAssets: undefined,
+      content: [
+        "### Change Summary (+1 / -1 lines)",
+        "",
+        "```diff",
+        "- Old maintenance notice.",
+        "+ Major release v2.5 deployed cleanly.",
+        "```",
+        "",
+        "---",
+        "",
+        "- Initial operational status line.",
+        "- Major release v2.5 deployed cleanly.",
+      ].join("\n"),
+    });
+
+    const { container } = render(
+      <FormatContentViewer item={item} runtime="tauri" bridge={bridge} />,
+    );
+
+    expect(container.querySelector(".format-viewer-webpage")).not.toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Change Summary (+1 / -1 lines)" }),
+    ).toBeInTheDocument();
+    const addedLine = container.querySelector(".md-diff-add");
+    const removedLine = container.querySelector(".md-diff-del");
+    expect(addedLine).toHaveTextContent(
+      "+ Major release v2.5 deployed cleanly.",
+    );
+    expect(removedLine).toHaveTextContent("- Old maintenance notice.");
+    expect(container.querySelectorAll("ul.md-list li")).toHaveLength(2);
+  });
 });

@@ -34,7 +34,10 @@ import { FolderContentViewer } from "../presenters/FolderContentViewer";
 import { SearchField } from "../SearchField";
 import { CategorySidebar } from "./CategorySidebar";
 import { ItemDetailPanel } from "./ItemDetailPanel";
-import { FormatContentViewer } from "../presenters/FormatContentViewer";
+import {
+  FormatContentViewer,
+  hasRichBodyViewer,
+} from "../presenters/FormatContentViewer";
 import { LIBRARY_VIEW_HEADINGS, LIBRARY_VIEW_TABS } from "./libraryLabels";
 import { NarrativeBrowser } from "./NarrativeBrowser";
 import { SemanticHitList } from "./SemanticHitList";
@@ -590,36 +593,46 @@ export function LibraryPage({
                     onJobsMutated={onJobsMutated}
                   />
                 ) : null}
-                {library.selectedItem &&
-                !library.selectedItem.hasSecret &&
-                (library.selectedItem.primaryType === "email" ||
-                  Boolean(library.selectedItem.digestMeta)) ? (
-                  <FormatContentViewer
-                    bridge={bridge}
-                    item={library.selectedItem}
-                    runtime={bridge.info.runtime}
-                    onOpenItem={library.openItem}
-                    onItemUpdated={handleItemUpdated}
-                    onJobsMutated={onJobsMutated}
-                  />
-                ) : null}
-                <ItemDetailPanel
-                  bridge={bridge}
-                  runtime={bridge.info.runtime}
-                  item={library.selectedItem}
-                  state={library.detailState}
-                  error={library.detailError}
-                  onRetry={library.retryDetail}
-                  onOpenItem={library.openItem}
-                  onOpenUrl={(itemId) => void bridge.openItemUrl({ itemId })}
-                  onItemUpdated={handleItemUpdated}
-                  onReanalyze={effectiveOnReanalyze}
-                  reanalyzeEntry={
-                    library.selectedItem
-                      ? effectiveReanalyzeStates?.[library.selectedItem.id]
-                      : undefined
-                  }
-                />
+                {(() => {
+                  const showRichViewer = Boolean(
+                    library.selectedItem &&
+                      hasRichBodyViewer(library.selectedItem),
+                  );
+                  return (
+                    <>
+                      {showRichViewer && library.selectedItem ? (
+                        <FormatContentViewer
+                          bridge={bridge}
+                          item={library.selectedItem}
+                          runtime={bridge.info.runtime}
+                          onOpenItem={library.openItem}
+                          onItemUpdated={handleItemUpdated}
+                          onJobsMutated={onJobsMutated}
+                        />
+                      ) : null}
+                      <ItemDetailPanel
+                        bridge={bridge}
+                        runtime={bridge.info.runtime}
+                        item={library.selectedItem}
+                        state={library.detailState}
+                        error={library.detailError}
+                        onRetry={library.retryDetail}
+                        onOpenItem={library.openItem}
+                        onOpenUrl={(itemId) =>
+                          void bridge.openItemUrl({ itemId })
+                        }
+                        onItemUpdated={handleItemUpdated}
+                        onReanalyze={effectiveOnReanalyze}
+                        hideRichBody={showRichViewer}
+                        reanalyzeEntry={
+                          library.selectedItem
+                            ? effectiveReanalyzeStates?.[library.selectedItem.id]
+                            : undefined
+                        }
+                      />
+                    </>
+                  );
+                })()}
               </section>
             </div>
           )}

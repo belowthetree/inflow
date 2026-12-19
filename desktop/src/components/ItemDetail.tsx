@@ -74,6 +74,8 @@ export interface ItemDetailProps {
   /** 手动触发当前条目的重新分析。 */
   onReanalyze?: ReanalyzeItemAction;
   reanalyzeEntry?: ItemReanalyzeEntry;
+  /** 上层已挂载 `FormatContentViewer` 富文本正文时为 true，避免重复渲染原始正文/网页摘要。 */
+  hideRichBody?: boolean;
 }
 
 const SOURCE_KIND_KEYS = {
@@ -870,6 +872,7 @@ export function ItemDetail({
   onSetItemWatchMode,
   onReanalyze,
   reanalyzeEntry,
+  hideRichBody = false,
 }: ItemDetailProps) {
   const { t, locale } = useI18n();
   const resolvedReanalyze = useResolvedReanalyze(
@@ -926,6 +929,10 @@ export function ItemDetail({
     item.primaryType === "folder" ||
     item.format === "folder" ||
     item.source.kind === "folder";
+  const isWebpageItem =
+    !item.hasSecret &&
+    (item.primaryType === "webpage" ||
+      (item.primaryType !== "image" && item.source.kind === "url"));
 
   return (
     <article
@@ -1012,7 +1019,7 @@ export function ItemDetail({
         />
       ) : null}
 
-      {!isFolder && item.summary?.trim() ? (
+      {!isFolder && !(hideRichBody && isWebpageItem) && item.summary?.trim() ? (
         <section
           className="detail-summary-card"
           aria-label={t("lib.detail.summaryAria")}
@@ -1031,7 +1038,7 @@ export function ItemDetail({
             {item.content || t("lib.detail.folderIndexEmpty")}
           </div>
         </details>
-      ) : (
+      ) : hideRichBody ? null : (
         <div className="detail-content">
           {item.content || t("lib.detail.contentEmpty")}
         </div>

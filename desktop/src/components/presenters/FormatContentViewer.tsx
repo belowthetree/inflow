@@ -164,6 +164,24 @@ function JsonNode({
 }
 
 /**
+ * 判断条目是否具备由 `FormatContentViewer` 接管的富文本/专属正文视图。
+ * 供 `LibraryPage` 分栏与 `ItemDetailModal` 共用，避免正文重复渲染两份。
+ */
+export function hasRichBodyViewer(item: LibraryItem): boolean {
+  if (item.hasSecret) {
+    return false;
+  }
+  const format = item.format?.toLowerCase() ?? "";
+  return (
+    item.primaryType === "email" ||
+    Boolean(item.digestMeta) ||
+    item.primaryType === "webpage" ||
+    (item.primaryType !== "image" && item.source.kind === "url") ||
+    (format === "markdown" && item.content.trim().length > 0)
+  );
+}
+
+/**
  * 多格式受控预览器：根据 `hasSecret`、`assetPreview.previewKind`、`format`
  * 与 `primaryType` 提供专属展示视图。
  *
