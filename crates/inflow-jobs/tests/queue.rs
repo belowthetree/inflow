@@ -1,7 +1,7 @@
 //! Behavioural tests for the M2/T1 job queue (`inflow_jobs::JobQueue`).
 //!
 //! Every test runs against a fresh database inside an [`inflow_testkit::TempDataDir`];
-//! nothing touches the real `%USERPROFILE%\.infoflow` directory. The suite
+//! nothing touches the real `%USERPROFILE%\.inflow` directory. The suite
 //! covers the frozen review-round-11 §2.3 contract: idempotent item and memory
 //! enqueue, key conflicts, argument validation, priority/attempt ordering,
 //! guarded state transitions, retry backoff (default, explicit, capped),

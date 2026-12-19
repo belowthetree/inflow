@@ -71,7 +71,7 @@ npm run tauri build
 
 ## 数据目录
 
-解析顺序由 `inflow-storage::paths` 决定：显式参数 → `INFOWORLD_DATA_DIR` → 默认根目录 `bootstrap.json` → `INFOWORLD_HOME` 或 `%USERPROFILE%\.infoflow`。启动执行 `prepare_data_dir`（创建布局并把 ACL 强化到当前用户 + SYSTEM，失败则 setup 失败）。
+解析顺序由 `inflow-storage::paths` 决定：显式参数 → `INFOWORLD_DATA_DIR` → 默认根目录 `bootstrap.json` → `INFOWORLD_HOME` 或 `%USERPROFILE%\.inflow`。启动执行 `prepare_data_dir`（创建布局并把 ACL 强化到当前用户 + SYSTEM，失败则 setup 失败）。
 
 测试/演示务必使用隔离目录，不要写真实用户库：
 

@@ -168,11 +168,11 @@ fn default_root_honours_infoworld_home_then_the_user_profile() {
     );
     assert_eq!(bootstrap_path(&home), home.join(BOOTSTRAP_FILENAME));
 
-    // Without the override the conventional `~/.infoflow` root is used.
+    // Without the override the conventional `~/.inflow` root is used.
     env.clear_home();
-    let expected = absolute(&user_home().join(".infoflow"));
+    let expected = absolute(&user_home().join(".inflow"));
     assert_eq!(default_root_data_dir().expect("default root"), expected);
-    assert!(expected.ends_with(".infoflow"));
+    assert!(expected.ends_with(".inflow"));
 }
 
 #[test]

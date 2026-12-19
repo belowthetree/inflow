@@ -267,7 +267,7 @@ inflow mcp serve --stdio --allow-write --allow-ask --allow-llm --allow-memory-re
 | 变量 | 用途 |
 | --- | --- |
 | `INFOWORLD_DATA_DIR` | 显式指定活动数据目录（优先级高于 `bootstrap.json`） |
-| `INFOWORLD_HOME` | 覆盖默认根位置（Windows 默认 `%USERPROFILE%\.infoflow`，macOS 默认 `~/.infoflow`） |
+| `INFOWORLD_HOME` | 覆盖默认根位置（Windows 默认 `%USERPROFILE%\.inflow`，macOS 默认 `~/.inflow`） |
 | `INFOWORLD_TOOLCHAIN` | Windows 下指定独立 Rust 工具链根目录（包含 `cargo\bin\cargo.exe`） |
 | `INFOWORLD_MCP_ALLOW_WRITE` | 等价于 `--allow-write`（值为 `1` / `true` / `yes` / `on`） |
 | `INFOWORLD_MCP_ALLOW_ASK` | 等价于 `--allow-ask` |
@@ -283,7 +283,7 @@ inflow mcp serve --stdio --allow-write --allow-ask --allow-llm --allow-memory-re
 
 ## 隐私与数据存储
 
-- **数据目录与解析优先级**：默认存储于 `%USERPROFILE%\.infoflow`（Windows）或 `~/.infoflow`（macOS），包含 `infoworld.db`、内容寻址 `objects/`、加密 `secrets.json` 与按需下载的 `models/`，并按平台施加严格访问权限（Windows 当前用户 + `SYSTEM` ACL；macOS POSIX `0700` 目录与 `0600` 文件）。目录解析顺序为：`--data-dir` → `INFOWORLD_DATA_DIR` → 默认根目录下的 `bootstrap.json` → `INFOWORLD_HOME` 或默认用户目录。
+- **数据目录与解析优先级**：默认存储于 `%USERPROFILE%\.inflow`（Windows）或 `~/.inflow`（macOS），包含 `infoworld.db`、内容寻址 `objects/`、加密 `secrets.json` 与按需下载的 `models/`，并按平台施加严格访问权限（Windows 当前用户 + `SYSTEM` ACL；macOS POSIX `0700` 目录与 `0600` 文件）。目录解析顺序为：`--data-dir` → `INFOWORLD_DATA_DIR` → 默认根目录下的 `bootstrap.json` → `INFOWORLD_HOME` 或默认用户目录。
 - **分级云端策略（`cloud_policy`）**：普通条目默认标记为 `cloud_allowed` 以支持语义流水线，收入时或详情页中可随时在桌面、全局划词胶囊、CLI（`--cloud-policy local_only`）或 MCP 中切换为仅本地处理；`security_level=private` 条目强制锁定为 `local_only` 且不可被放宽。
 - **密钥零泄露设计**：模型提供商 API Key 与密码保险箱条目均经 Windows DPAPI（`CurrentUser`）或 macOS 登录钥匙串 KEK + `ring` AES-256-GCM 加密封存并由只写接口托管；原始密码明文绝不写入文档索引、向量库、提示词、日志或网络请求，仅在受控详情模态窗按需解密展示。
 - **安全切换数据位置**：在桌面「设置 → 数据存储」中切换目录仅校验可写性并更新 `bootstrap.json`（重启生效），绝不自动覆盖、迁移或删除原有数据；当 CLI 或环境变量覆盖数据目录时，界面会锁定修改以防误操作。

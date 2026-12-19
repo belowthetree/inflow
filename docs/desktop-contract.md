@@ -14,7 +14,7 @@
 
 ## 2. 启动与生命周期
 
-1. `IwCore::open(None)`：数据目录解析顺序为 显式参数 → `INFOWORLD_DATA_DIR` → 默认根目录 `bootstrap.json` → `INFOWORLD_HOME` 或 `%USERPROFILE%\.infoflow`；随后 `prepare_data_dir`（创建布局并把 ACL 限制到当前用户 + SYSTEM，失败即失败）→ SQLite schema 校验/迁移。
+1. `IwCore::open(None)`：数据目录解析顺序为 显式参数 → `INFOWORLD_DATA_DIR` → 默认根目录 `bootstrap.json` → `INFOWORLD_HOME` 或 `%USERPROFILE%\.inflow`；随后 `prepare_data_dir`（创建布局并把 ACL 限制到当前用户 + SYSTEM，失败即失败）→ SQLite schema 校验/迁移。
 2. `start_worker()`：启动默认 parse/embed/memory/process_pipeline WorkerPool；拿不到 `jobs.worker` 锁会让 setup 失败，不出现“无 worker 的假成功”。
 3. 退出事件：先 `shutdown` Agent 运行（取消、等待、保留部分文本），再停止 Worker 并释放进程锁。
 4. 核心打开失败或 worker 启动失败时 setup 直接失败，UI 不会回退 Mock 或旧 sidecar。

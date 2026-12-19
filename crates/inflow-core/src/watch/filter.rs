@@ -235,10 +235,10 @@ mod tests {
 
     #[test]
     fn filters_data_dir_temp_files_build_dirs_and_secrets_with_git_head_exception() {
-        let data_key = normalize_path_key(&fixture_path("C", &["Users", "demo", ".infoflow"]));
+        let data_key = normalize_path_key(&fixture_path("C", &["Users", "demo", ".inflow"]));
 
         assert!(should_ignore_event_path(
-            &fixture_path("C", &["Users", "demo", ".infoflow", "infoworld.db-wal"]),
+            &fixture_path("C", &["Users", "demo", ".inflow", "infoworld.db-wal"]),
             &data_key,
             &[]
         ));

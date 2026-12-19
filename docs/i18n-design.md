@@ -67,7 +67,7 @@
 
 - **永不翻译的稳定标识符**：
   - 二进制与包名：`inflow`、`inflow-desktop`、`com.inflow.desktop`、`inflow-asset://`；
-  - 环境变量与数据路径：`INFOWORLD_DATA_DIR`、`INFOWORLD_HOME`、`INFOWORLD_WHISPER_CLI`、`INFOWORLD_LANG`、`IW_PDFIUM_DLL`、`.infoflow`、`infoworld.db`、`bootstrap.json`；
+  - 环境变量与数据路径：`INFOWORLD_DATA_DIR`、`INFOWORLD_HOME`、`INFOWORLD_WHISPER_CLI`、`INFOWORLD_LANG`、`IW_PDFIUM_DLL`、`.inflow`、`infoworld.db`、`bootstrap.json`；
   - 系统注册表键名与扩展标识：`InfoWorldAdd`、`Run\InfoWorld`、Chrome 扩展 `key`、Firefox `clipper@inflow.app`、`app.inflow.desktop.quick-action`；
   - CLI 子命令/参数名与 MCP 协议：`inflow process`、`--json`、`--lang`、`mcp__inflow__*`；
   - 领域枚举与存储键：`ErrorCode::as_str()`、SQLite `items.category` 的 9 个规范存储值、`StageDefinition.id` / `option.key`、`narrative.purpose_key`（ASCII `snake_case`）、`item_id`、`entry_id`；

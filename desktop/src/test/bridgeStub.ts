@@ -39,7 +39,7 @@ const MANAGED_MODEL_STATUS = {
 
 export const TEST_STORAGE_SETTINGS: StorageSettings = {
   dataDir: "C:\\InfoWorldData",
-  defaultDataDir: "C:\\Users\\test\\.infoflow",
+  defaultDataDir: "C:\\Users\\test\\.inflow",
   configuredDataDir: "C:\\InfoWorldData",
   source: "settings",
   canUpdate: true,

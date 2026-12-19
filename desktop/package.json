@@ -1,7 +1,7 @@
 {
   "name": "inflow-desktop",
   "private": true,
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "信息流桌面端：Tauri 2 + React + TypeScript",
   "type": "module",
   "engines": {

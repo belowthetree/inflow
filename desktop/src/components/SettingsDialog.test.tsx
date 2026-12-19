@@ -411,7 +411,7 @@ describe("SettingsDialog", () => {
     await user.click(screen.getByRole("tab", { name: /数据与引擎/ }));
 
     const storageSection = within(screen.getByTestId("data-engine-storage"));
-    expect(storageSection.getByText("C:\\Users\\test\\.infoflow")).toBeInTheDocument();
+    expect(storageSection.getByText("C:\\Users\\test\\.inflow")).toBeInTheDocument();
     const input = storageSection.getByLabelText("新数据目录");
     await user.clear(input);
     await user.type(input, "  D:\\inflow  ");

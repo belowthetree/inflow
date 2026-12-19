@@ -7,7 +7,7 @@
         command: 'C:\Users\ZGG\AppData\Local\inflow-mcp\bin\inflow.exe'
         args:
           - '--data-dir'
-          - 'C:\Users\ZGG\.infoflow'
+          - 'C:\Users\ZGG\.inflow'
           - '--json'
           - 'mcp'
           - 'serve'

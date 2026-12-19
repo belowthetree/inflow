@@ -11,7 +11,7 @@
 
 1. **目标架构范围**：仅支持 **macOS 14+ Apple Silicon（`aarch64-apple-darwin`）**。不构建 Intel `x86_64-apple-darwin` 产物，也不制作 Universal Binary（避免 `libpdfium.dylib`、`whisper-cli` 与 ONNX Runtime 双架构冗余导致安装包膨胀）。
 2. **代码签名与公证**：**无 Apple Developer ID 证书**。CI 与本地打包统一采用 **ad-hoc 签名**（`codesign --force --deep --sign -`），在 Release 说明与文档中明确给出首次移除隔离属性命令（`xattr -dr com.apple.quarantine /Applications/inflow.app`），并显式说明 ad-hoc 构建跨版本更新对 Keychain 与 TCC 授权的影响；架构上预留未来接入 Developer ID + `notarytool` 公证的平滑扩展点。
-3. **默认数据目录**：**与 Windows 保持一致（`~/.infoflow`）**。目录解析优先级严格维持 `--data-dir` → `INFOWORLD_DATA_DIR` → `<default_root>/bootstrap.json` → `INFOWORLD_HOME` / `~/.infoflow`，确保桌面端、CLI 与 MCP 共享同一个用户数据根目录；桌面壳纯 UI 偏好（`autostart.json`、`quick-search.json`、`floating-window.json`、`updater.json`）继续交由 Tauri `app_config_dir()` 落盘于 `~/Library/Application Support/com.inflow.desktop/`。
+3. **默认数据目录**：**与 Windows 保持一致（`~/.inflow`）**。目录解析优先级严格维持 `--data-dir` → `INFOWORLD_DATA_DIR` → `<default_root>/bootstrap.json` → `INFOWORLD_HOME` / `~/.inflow`，确保桌面端、CLI 与 MCP 共享同一个用户数据根目录；桌面壳纯 UI 偏好（`autostart.json`、`quick-search.json`、`floating-window.json`、`updater.json`）继续交由 Tauri `app_config_dir()` 落盘于 `~/Library/Application Support/com.inflow.desktop/`。
 4. **交付节奏**：本轮仅完成设计方案归档，暂不修改业务源码。
 
 ### 0.2 必须守住的仓库核心不变量
@@ -71,7 +71,7 @@
 
 ### 2.3 数据目录与单实例文件锁
 
-- **数据目录**：[`paths.rs`](../crates/inflow-storage/src/paths.rs#L468-L481) 的 `home_directory()` 已按 `["USERPROFILE", "HOME"]` 顺序解析，在 macOS 下自然落到 `~/.infoflow`；无需改动路径解析逻辑，仅将注释与错误提示从 Windows 专属表述拓展为通用表述。
+- **数据目录**：[`paths.rs`](../crates/inflow-storage/src/paths.rs#L468-L481) 的 `home_directory()` 已按 `["USERPROFILE", "HOME"]` 顺序解析，在 macOS 下自然落到 `~/.inflow`；无需改动路径解析逻辑，仅将注释与错误提示从 Windows 专属表述拓展为通用表述。
 - **单实例进程锁（`WorkerFileLock`）**：
   - 在 [`crates/inflow-core/src/core.rs`](../crates/inflow-core/src/core.rs#L205-L286) 为 `#[cfg(unix)]` 实现基于 `libc::flock(fd, LOCK_EX | LOCK_NB)` 的文件锁（绑定到 `<data>/tmp/jobs.worker.lock`）；
   - 当返回 `EWOULDBLOCK` / `EAGAIN` 时，与 Windows `ERROR_SHARING_VIOLATION` 对齐返回 `ErrorCode::JobStateError`（`details["name"] = "jobs.worker"`，`details["reason"] = "already_running"`）；

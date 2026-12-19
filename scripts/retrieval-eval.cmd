@@ -16,7 +16,7 @@ rem Usage:
 rem   scripts\retrieval-eval.cmd
 rem   scripts\retrieval-eval.cmd --distractors 500
 rem   scripts\retrieval-eval.cmd --min-score 0.35
-rem   scripts\retrieval-eval.cmd --embedding builtin_onnx --models-dir "%USERPROFILE%\.infoflow\models\embeddings"
+rem   scripts\retrieval-eval.cmd --embedding builtin_onnx --models-dir "%USERPROFILE%\.inflow\models\embeddings"
 setlocal EnableExtensions
 
 rem Capture the script location before any SHIFT: `shift` also moves %0, so a
