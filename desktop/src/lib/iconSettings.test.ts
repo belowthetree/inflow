@@ -24,8 +24,9 @@ describe("iconSettings 图标背景色偏好", () => {
     window.localStorage.clear();
   });
 
-  it("提供五种背景色与两处图标，默认都是墨色", () => {
+  it("提供六种背景与两处图标，默认都是透明", () => {
     expect(ICON_BACKGROUNDS.map((option) => option.value)).toEqual([
+      "transparent",
       "ink",
       "blue",
       "green",
@@ -36,7 +37,10 @@ describe("iconSettings 图标背景色偏好", () => {
       "app",
       "floating",
     ]);
-    expect(DEFAULT_ICON_SETTINGS).toEqual({ app: "ink", floating: "ink" });
+    expect(DEFAULT_ICON_SETTINGS).toEqual({
+      app: "transparent",
+      floating: "transparent",
+    });
     expect(isDefaultIconSettings(DEFAULT_ICON_SETTINGS)).toBe(true);
     expect(getStoredIconSettings()).toEqual(DEFAULT_ICON_SETTINGS);
   });
@@ -50,6 +54,12 @@ describe("iconSettings 图标背景色偏好", () => {
         edge: option.edge,
       });
     }
+    expect(getIconPalette("transparent")).toEqual({
+      tile: "transparent",
+      front: "#4285F4",
+      back: "#FFFFFF",
+      edge: null,
+    });
     expect(getIconPalette("ink")).toEqual({
       tile: "#0F172A",
       front: "#4285F4",
@@ -74,7 +84,7 @@ describe("iconSettings 图标背景色偏好", () => {
       DEFAULT_ICON_SETTINGS,
     );
     expect(sanitizeIconSettings({ floating: "white" })).toEqual({
-      app: "ink",
+      app: "transparent",
       floating: "white",
     });
 
@@ -87,8 +97,13 @@ describe("iconSettings 图标背景色偏好", () => {
       updateIconSettings({ app: "white" });
     });
 
-    expect(getStoredIconSettings()).toEqual({ app: "white", floating: "ink" });
-    expect(readStorage()).toBe(JSON.stringify({ app: "white", floating: "ink" }));
+    expect(getStoredIconSettings()).toEqual({
+      app: "white",
+      floating: "transparent",
+    });
+    expect(readStorage()).toBe(
+      JSON.stringify({ app: "white", floating: "transparent" }),
+    );
     expect(isDefaultIconSettings(getStoredIconSettings())).toBe(false);
 
     act(() => {
@@ -119,7 +134,7 @@ describe("iconSettings 图标背景色偏好", () => {
     act(() => {
       updateIconSettings({ floating: "red" });
     });
-    expect(result.current).toEqual({ app: "ink", floating: "red" });
+    expect(result.current).toEqual({ app: "transparent", floating: "red" });
 
     act(() => {
       window.localStorage.setItem(

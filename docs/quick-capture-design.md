@@ -170,7 +170,7 @@ flowchart TD
 
 - **窗口配置**：在 [`tauri.conf.json`](../desktop/src-tauri/tauri.conf.json)、[`vite.config.ts`](../desktop/vite.config.ts) 与新增最小权限 `desktop/src-tauri/capabilities/capture-overlay.json`（仅允许 `core:event:allow-listen` 与 `core:event:allow-unlisten`）中声明 `capture-overlay.html`：
   - `decorations: false`、`transparent: true`、`alwaysOnTop: true`、`skipTaskbar: true`、`shadow: false`、`resizable: false`、`focus: false`、`focusable: false`、`acceptFirstMouse: true`、`visible: false`；前端按 `seq` 绑定槽位 `key`、`activeSeqRef` 防过期悬停回调并在所有交互按钮与 Toast 槽位拦截 `onMouseDown` `preventDefault()`。
-  - 前端样式自动监听并同步主窗口的浅色「晨雾」/ 深色「石墨」主题（复用 [`theme.ts`](../desktop/src/lib/theme.ts) 的 `localStorage` 与 `storage` 事件）。
+  - 前端样式自动监听并同步主窗口的浅色「暖雾」/ 深色「石墨」主题（复用 [`theme.ts`](../desktop/src/lib/theme.ts) 的 `localStorage` 与 `storage` 事件）。
 - **绝不抢夺宿主窗口焦点**：
   - **Windows（Phase 1/4）**：在窗口初始化时追加扩展样式 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`；显窗一律使用 `ShowWindow(hwnd, SW_SHOWNOACTIVATE)` 与 `SetWindowPos(..., SWP_NOACTIVATE)`；通过窗口子类回调拦截 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。若实机测试发现部分 WebView2/Chromium 版本在未激活窗口上拒绝触发 DOM `click`，则在鼠标按下前记录 `prev_hwnd = GetForegroundWindow()`，短暂放行点击并在命令执行后立即切回 `prev_hwnd`（点击「查看」跳转主窗口除外）。
   - **macOS（Phase 5，Option A 保留 `TaoWindow`）**：显式**不**将 `TaoWindow` cast 为 `NSPanel`（`objc2 0.6.5` `AnyObject::set_class` 要求严格等大小且 `TaoWindow` 与 `NSPanel` 为同级子类、`TaoWindowDelegate` 直接解引用 `TaoWindow` ivars），保留 `TaoWindow` 并启用 `"focus": false, "focusable": false, "acceptFirstMouse": true`、配置 `NSWindowCollectionBehavior::{CanJoinAllSpaces, FullScreenAuxiliary, Stationary, IgnoresCycle}`、`setHidesOnDeactivate(false)` 与 `NSPopUpMenuWindowLevel`、`orderFrontRegardless()` 显窗；工作区监听忽略自身 PID 激活事件，同时记录 `active_source_pid`，在确认采集或非「查看主窗口」关闭后自动将焦点还给原宿主应用。

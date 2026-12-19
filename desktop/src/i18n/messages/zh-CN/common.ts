@@ -137,6 +137,7 @@ export const zhCommon = {
   "provider.cred.configured": "密钥已配置",
   "provider.cred.missing": "缺少密钥",
 
+  "icon.bg.transparent": "透明",
   "icon.bg.ink": "墨色",
   "icon.bg.blue": "蓝色",
   "icon.bg.green": "绿色",

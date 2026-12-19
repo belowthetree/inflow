@@ -1,4 +1,4 @@
-/* 添加结果 Tips 弹窗提醒（主窗口悬浮 & 全局快捷搜索流内弹出）；遵循晨雾 / 石墨规范 */
+/* 添加结果 Tips 弹窗提醒（主窗口悬浮 & 全局快捷搜索流内弹出）；遵循暖雾 / 石墨规范 */
 
 @keyframes capture-toast-pop {
   from {
@@ -42,7 +42,7 @@
 }
 
 .capture-toast-host.is-inline .capture-toast {
-  background: rgba(255, 255, 255, 0.98);
+  background: var(--glass);
 }
 
 [data-theme="dark"] .capture-toast-host.is-inline .capture-toast {

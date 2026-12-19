@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 
 /**
- * 界面主题（浅色「晨雾」/ 深色「石墨」）。
+ * 界面主题（浅色「暖雾」/ 深色「石墨」）。
  * 纯界面偏好：只写 localStorage，不经过核心；两个窗口入口各自在挂载前应用。
  */
 export type ThemeName = "light" | "dark";

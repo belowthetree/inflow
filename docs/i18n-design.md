@@ -47,7 +47,7 @@
 | 简体中文（`zh-CN`） | 英文（`en`） | 备注 / 约束 |
 | --- | --- | --- |
 | 信息流 | `inflow` | 英文全小写 |
-| 晨雾 / 石墨 | `Morning Mist` / `Graphite` | 浅色 / 深色主题名 |
+| 暖雾 / 石墨 | `Warm Mist` / `Graphite` | 浅色 / 深色主题名 |
 | 信息库 | `Library` | 完整本地信息库 |
 | 条目 | `Item` | 复数 `Items` |
 | 收入 / 添加 / 采集 | `Save` / `Add` / `Capture` | 按钮/菜单优先用简短 `Save` 或 `Add` |
@@ -316,7 +316,7 @@ desktop/src/i18n/
 ### 3.3 设置页与引导页 UI 变更
 
 - **不新增第 10 个设置分组**（保持 9 个分组），在 [`SettingsDialog.tsx:139`](../desktop/src/components/SettingsDialog.tsx#L139) 将「常规」副标题改为「语言、开机自启与版本更新」（`Language, startup & updates`）。
-- 在 [`GeneralSettingsSection.tsx`](../desktop/src/components/settings/GeneralSettingsSection.tsx) 顶部新增 **「语言 / Language」** 卡片（样式复用现有 `.quick-search-settings-card` 与表单控件，严格遵守「晨雾 / 石墨」中性灰阶规范）：
+- 在 [`GeneralSettingsSection.tsx`](../desktop/src/components/settings/GeneralSettingsSection.tsx) 顶部新增 **「语言 / Language」** 卡片（样式复用现有 `.quick-search-settings-card` 与表单控件，严格遵守「暖雾 / 石墨」中性灰阶规范）：
   1. **界面语言（Interface language）**：下拉选择或单选组，选项为：
      - `跟随系统（简体中文）` / `Follow system (English)`（括号内显示 `systemLocale` 原生名）
      - `简体中文`

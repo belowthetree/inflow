@@ -104,8 +104,10 @@ export function IconSettingsSection({
                       onChange={() => handlePick(surface.value, option.value)}
                     />
                     <span
-                      className="icon-swatch-chip"
-                      style={{ background: option.tile }}
+                      className={`icon-swatch-chip${
+                        option.value === "transparent" ? " is-transparent" : ""
+                      }`}
+                      style={{ backgroundColor: option.tile }}
                       aria-hidden="true"
                     />
                     <span className="icon-swatch-label">{option.label}</span>

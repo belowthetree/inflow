@@ -1,4 +1,4 @@
-/* 全局快速搜索浮窗（Spotlight 模式）与快捷搜索设置分区样式；遵循晨雾 / 石墨规范 */
+/* 全局快速搜索浮窗（Spotlight 模式）与快捷搜索设置分区样式；遵循暖雾 / 石墨规范 */
 
 body.quick-search-page {
   background: transparent;
@@ -36,10 +36,10 @@ body.quick-search-page #root {
 .quick-search-frame .search-hero-wrap.is-quick .search-hero-pill {
   min-height: 52px;
   padding: 6px 9px 6px 10px;
-  background: rgba(255, 255, 255, 0.98);
+  background: var(--panel);
   border: 1px solid var(--line-2);
-  box-shadow: 0 8px 24px -10px rgba(15, 23, 42, 0.2),
-    0 1px 3px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 8px 24px -10px rgba(41, 45, 40, 0.2),
+    0 1px 3px rgba(41, 45, 40, 0.06);
 }
 
 .quick-search-frame .search-hero-wrap.is-quick .search-hero-pill.is-expanded {
@@ -49,7 +49,7 @@ body.quick-search-page #root {
 .quick-search-frame .search-hero-wrap.is-quick .omni-feedback {
   padding: 6px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--panel);
   border: 1px solid var(--line-2);
   box-shadow: var(--shadow-1);
 }
@@ -63,7 +63,7 @@ body.quick-search-page #root {
   padding: 12px 16px;
   border-radius: 16px;
   border: 1px dashed var(--accent-line);
-  background: rgba(255, 255, 255, 0.97);
+  background: var(--panel);
   color: var(--ink);
   display: flex;
   align-items: center;
@@ -102,7 +102,7 @@ body.quick-search-page #root {
   left: auto;
   right: auto;
   margin-top: 10px;
-  background: rgba(255, 255, 255, 0.98);
+  background: var(--panel);
   border-color: var(--line-2);
 }
 
@@ -113,10 +113,10 @@ body.quick-search-page #root {
 .quick-search-dropdown {
   margin-top: 10px;
   border-radius: 16px;
-  background: rgba(255, 255, 255, 0.98);
+  background: var(--panel);
   border: 1px solid var(--line-2);
-  box-shadow: 0 10px 28px -12px rgba(15, 23, 42, 0.22),
-    0 1px 3px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 10px 28px -12px rgba(41, 45, 40, 0.22),
+    0 1px 3px rgba(41, 45, 40, 0.06);
   display: flex;
   flex-direction: column;
   overflow: hidden;

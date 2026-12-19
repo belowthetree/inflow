@@ -59,7 +59,7 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 
 - `run.bat` / `run.bat app` 先检查 Node、Rust 与桌面依赖，再调用 `scripts/start-desktop-app.ps1`。只有 `inflow-desktop.exe` 已存在，且根 Cargo 清单/锁、`rust-toolchain.toml`、`crates/**`、`desktop/src-tauri/**`（排除解析出的 target）与已存在的根/桌面 `.cargo` 配置均不新于 exe 时，才跳过 Cargo 直接启动；`CARGO_TARGET_DIR` 相对路径以 `desktop/src-tauri` 为基准。exe 缺失、输入更新、`TAURI_CONFIG`/Rust 构建覆盖非空时返回码 10，`run.bat` 回退 `npm run tauri:dev`，不会把快速启动错误伪装成编译回退。
 - 新鲜度是保守的 **mtime best-effort** 判据，不是内容指纹；不确定时回退完整开发链路。快速模式不提供 Rust watch，显式 `run.bat dev` 始终执行 `npm run tauri:dev` 并监听 Rust 变化。
-- debug exe 仍从 `http://127.0.0.1:1420` 加载前端。端口归属以 TCP 监听表（`IPGlobalProperties.GetActiveTcpListeners()`）判定，不再用「连接被拒还是超时」推断——PowerShell 7 的 .NET Core 访问本机空闲端口会超时而不是被拒，旧实现把超时当占用，没开服务时也会报「端口已被非信息流页面占用」。监听表为空即自启 Vite；只有确实存在监听者时才发 HTTP 请求，返回 200 且 HTML 同时含信息流 title 与 `/src/main.tsx` 才算本项目页面可复用，否则明确失败并报出监听地址与 `netstat` 解析到的 PID/进程名（外部进程从不自动结束）。`run.bat dev`/`browser` 在 `npm` 之前用同一脚本的 `-PortPreflight` 复检（0 = 空闲、2 = 本项目 Vite 已在运行、3 = 其它服务占用），占用时不进入 Vite 而直接给出处置提示。没有服务时自行启动 `npm run dev`，有界等待 60 秒，退出时只清理本次创建的 app/Vite 进程树，复用的 Vite 保持运行。核心仍按既有同步 `IwCore::open → start_worker → manage` 生命周期运行，不改 command、DTO 或数据语义。
+- debug exe 仍从 `http://127.0.0.1:1420` 加载前端。端口归属以 TCP 监听表（`IPGlobalProperties.GetActiveTcpListeners()`）判定，不再用「连接被拒还是超时」推断——PowerShell 7 的 .NET Core 访问本机空闲端口会超时而不是被拒，旧实现把超时当占用，没开服务时也会报「端口已被非信息流页面占用」。监听表为空即自启 Vite；只有确实存在监听者时才发 HTTP 请求，返回 200 且 HTML 同时含 `<title>inflow</title>`（兼容旧版 `<title>信息流</title>`）与 `/src/main.tsx` 才算本项目页面可复用，否则明确失败并报出监听地址与 `netstat` 解析到的 PID/进程名（外部进程从不自动结束）。`run.bat dev`/`browser` 在 `npm` 之前用同一脚本的 `-PortPreflight` 复检（0 = 空闲、2 = 本项目 Vite 已在运行、3 = 其它服务占用），占用时不进入 Vite 而直接给出处置提示。没有服务时自行启动 `npm run dev`，有界等待 60 秒，退出时只清理本次创建的 app/Vite 进程树，复用的 Vite 保持运行。核心仍按既有同步 `IwCore::open → start_worker → manage` 生命周期运行，不改 command、DTO 或数据语义。
 
 ### 打包入口（`build.bat`）
 
@@ -131,6 +131,8 @@ Rust 重写后的核心以 Cargo workspace 组织，`crates/inflow-*` 是库，`
 ```
 
 ## 变更记录
+
+- 2026-12-19（Windows 快速启动 Vite 页面指纹同步）：多语言入口已将 `desktop/index.html` 改为 `<html lang="en">` 与 `<title>inflow</title>`，但 `scripts/start-desktop-app.ps1` 仍只接受旧 `<title>信息流</title>`，导致 Vite 已正常监听 1420 后仍被判为外部服务并等待 60 秒超时。`Get-ViteState` 现与 Unix 启动器一致，同时接受 `inflow` 与旧中文标题，并继续要求 `/src/main.tsx` 指纹；未改端口归属、进程清理或 Cargo 回退逻辑。验证：PowerShell 5.1 AST 0 错误且脚本保留 UTF-8 BOM，真实 Vite 页面 `-PortPreflight` 返回项目运行中码 2；从空闲端口实际执行 `run.bat`，自启 Vite 后输出 `[就绪]` 并直启 debug 应用，真实 React `.search-app-shell` 与 `TauriDesktopBridge` 挂载成功，测试后自有应用/Vite 进程均清理。
 
 - 2026-12-18（多语言支持 Phase 6 — 全仓门禁收口与 CI 对齐）：将 `desktop/src-tauri`（`fmt` / `clippy --all-targets -- -D warnings` / `test`）、`scripts/check-i18n.mjs`、`scripts/sync-extension-locales.mjs --check` 与 `extensions/browser-clipper/protocol.test.mjs` 统一接入 `scripts/check.ps1`、`scripts/check.sh`（保持 LF）及 `.github/workflows/ci.yml`（Windows + macOS 作业），保留 `-Package` / `-p` 单 crate 快速路径，并同步更新 `run.bat` / `run.sh` check 提示与 `scripts/prepare-tauri-bundle.ps1` 暂存验证。涉及 `scripts/{check.ps1,check.sh}`、`run.{bat,sh}`、`.github/workflows/ci.yml`、`docs/modules/rust-workspace.md`；验证：`check.ps1` 保留 UTF-8 BOM（`EF BB BF`）且在 PowerShell 5.1 与 pwsh 7 解析 0 错误、`check.sh` / `run.sh` 无 CR、`ci.yml` PyYAML 校验通过、`cmd /c scripts\check.cmd` 全绿（workspace **132 suites / 2249 passed / 0 failed / 5 ignored**、`desktop/src-tauri` **4 suites / 117 passed / 0 failed**、`check-i18n` **139 文件 / 0 违规**、`sync-extension-locales --check` 通过、`protocol.test.mjs` **11 passed / 0 failed**）、`scripts/prepare-tauri-bundle.ps1` 暂存通过、`package-portable.ps1` 双宿主 AST 0 错误（macOS `./scripts/check.sh`、便携包重打 zip 与 GitHub Actions 云端流水线未在本机执行）。
 

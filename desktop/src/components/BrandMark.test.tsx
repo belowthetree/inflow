@@ -18,11 +18,14 @@ describe("BrandMark 品牌标", () => {
     expect(svg).toHaveAttribute("aria-hidden", "true");
     expect(svg).toHaveAttribute("data-state", "merged");
     expect(svg).toHaveAttribute("data-surface", "app");
-    expect(svg).toHaveAttribute("data-background", "ink");
+    expect(svg).toHaveAttribute("data-background", "transparent");
     expect(svg).toHaveClass("iw-mark");
     expect(svg).not.toHaveClass("is-open");
 
-    expect(container.querySelector(".iw-tile")).toHaveAttribute("fill", "#0F172A");
+    expect(container.querySelector(".iw-tile")).toHaveAttribute(
+      "fill",
+      "transparent",
+    );
     expect(container.querySelector(".iw-plane-back")).toHaveAttribute(
       "fill",
       "#FFFFFF",

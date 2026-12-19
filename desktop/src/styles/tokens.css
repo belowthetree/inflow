@@ -1,7 +1,7 @@
-/* 主题变量 · 晨雾（浅色，默认）。来源 styles.css 原行 1-87；规范 docs/ui-design-spec.md §2.2/§2.6 */
+/* 主题变量 · 暖雾（浅色，默认）。来源 styles.css 原行 1-87；规范 docs/ui-design-spec.md §2.2/§2.6 */
 
 /* ============================================================
-   主题变量：晨雾（浅色，默认）/ 石墨（深色）
+   主题变量：暖雾（浅色，默认）/ 石墨（深色）
    规范来源：docs/ui-design-spec.md §2（配色、字体、阴影、动效）
    旧变量名保留以兼容全部既有规则；--amber-* 已取消琥珀色，
    警示语义改用蓝色（错误=红、警告/降级=蓝、成功/在线=绿）。
@@ -9,41 +9,41 @@
 
 :root {
   color-scheme: light;
-  /* ---------- 晨雾 · 舞台与面板（§2.2 扁平极简） ---------- */
-  --bg: #f7f8fa;
-  --bg-2: #f7f8fa;
-  --bg-soft: #eef0f4;
-  --rail: #ffffff;
-  --panel: #ffffff;
-  --panel-2: #f2f4f7;
-  --panel-3: #e9ecf1;
-  --panel-muted: #f2f4f7;
-  --glass: rgba(255, 255, 255, 0.94);
+  /* ---------- 暖雾 · 舞台与面板（§2.2 扁平极简） ---------- */
+  --bg: #f5f5f0;
+  --bg-2: #f5f5f0;
+  --bg-soft: #eceee7;
+  --rail: #f8f8f4;
+  --panel: #fcfcfa;
+  --panel-2: #f0f1eb;
+  --panel-3: #e5e7df;
+  --panel-muted: #f0f1eb;
+  --glass: rgba(252, 252, 250, 0.94);
   /* ---------- 描边 ---------- */
-  --line: rgba(15, 23, 42, 0.06);
-  --line-2: rgba(15, 23, 42, 0.11);
-  --line-strong: rgba(15, 23, 42, 0.11);
+  --line: rgba(41, 45, 40, 0.065);
+  --line-2: rgba(41, 45, 40, 0.11);
+  --line-strong: rgba(41, 45, 40, 0.11);
   /* ---------- 文字 ---------- */
-  --ink: #0f172a;
-  --ink-soft: #475569;
-  --muted: #5c6676;
-  --muted-soft: #5c6676;
-  /* ---------- 强调（墨色，不用彩色） ---------- */
-  --accent: #0f172a;
-  --accent-strong: #0f172a;
-  --accent-soft: rgba(15, 23, 42, 0.045);
-  --accent-soft-2: rgba(15, 23, 42, 0.07);
-  --accent-line: rgba(15, 23, 42, 0.16);
+  --ink: #292d28;
+  --ink-soft: #515850;
+  --muted: #606860;
+  --muted-soft: #606860;
+  /* ---------- 强调（灰绿墨色） ---------- */
+  --accent: #2c352e;
+  --accent-strong: #2c352e;
+  --accent-soft: rgba(64, 84, 68, 0.06);
+  --accent-soft-2: rgba(64, 84, 68, 0.09);
+  --accent-line: rgba(64, 84, 68, 0.18);
   /* ---------- AI 元素（与强调同色） ---------- */
-  --ai: #0f172a;
-  --ai-soft: rgba(15, 23, 42, 0.045);
-  --ai-line: rgba(15, 23, 42, 0.13);
-  --on-accent: #ffffff;
-  --grad: #0f172a;
+  --ai: #2c352e;
+  --ai-soft: rgba(64, 84, 68, 0.06);
+  --ai-line: rgba(64, 84, 68, 0.15);
+  --on-accent: #fcfcfa;
+  --grad: #2c352e;
   --glow: transparent;
   /* ---------- 完成态与状态点 ---------- */
-  --ok: #334155;
-  --ok-soft: rgba(15, 23, 42, 0.06);
+  --ok: #3f5145;
+  --ok-soft: rgba(64, 84, 68, 0.07);
   --live: var(--c-green);
   /* ---------- 三种克制低饱和彩色（§2.1，两套主题独立调校） ---------- */
   --c-red: #b25b55;
@@ -59,19 +59,19 @@
   /* ---------- 语义色：错误=红、警告/降级=蓝、成功=绿 ---------- */
   --danger-bg: rgba(178, 91, 85, 0.08);
   --danger-line: rgba(178, 91, 85, 0.24);
-  --danger-ink: #0f172a;
+  --danger-ink: #292d28;
   --amber-bg: rgba(80, 120, 168, 0.08);
   --amber-line: rgba(80, 120, 168, 0.22);
   --amber-ink: #3a5c87;
   /* ---------- 阴影与描边光（行内扁平，仅浮层用 --shadow-2） ---------- */
   --shadow-1: none;
-  --shadow-2: 0 6px 20px -12px rgba(15, 23, 42, 0.16),
-    0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-2: 0 6px 20px -12px rgba(41, 45, 40, 0.16),
+    0 1px 3px rgba(41, 45, 40, 0.06);
   --shadow-sm: none;
   --shadow-card: none;
   --ring: none;
-  --mark: rgba(15, 23, 42, 0.08);
-  --scroll: rgba(15, 23, 42, 0.14);
+  --mark: rgba(41, 45, 40, 0.08);
+  --scroll: rgba(41, 45, 40, 0.14);
   /* ---------- 背景层：净面（取消网格与柔光） ---------- */
   --grid: transparent;
   --orb-1: transparent;

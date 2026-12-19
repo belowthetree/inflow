@@ -141,6 +141,7 @@ export const enCommon = {
   "provider.cred.configured": "Key configured",
   "provider.cred.missing": "Key missing",
 
+  "icon.bg.transparent": "Transparent",
   "icon.bg.ink": "Ink",
   "icon.bg.blue": "Blue",
   "icon.bg.green": "Green",

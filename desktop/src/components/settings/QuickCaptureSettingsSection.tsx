@@ -50,7 +50,7 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
  * - 浏览器右键剪藏卡片：Native Messaging 宿主注册、打开扩展目录与自定义扩展 ID；
  * - 全局划词添加卡片：划词触发模式、全局快捷键录制、受控剪贴板回退与排除应用列表；
  * - 三张卡片各自独立加载与报错，任一卡片异常均不遮挡其他卡片；
- * - 遵循晨雾 / 石墨规范，仅在状态徽标使用语义色，控件保持中性灰度。
+ * - 遵循暖雾 / 石墨规范，仅在状态徽标使用语义色，控件保持中性灰度。
  */
 export function QuickCaptureSettingsSection({
   active,

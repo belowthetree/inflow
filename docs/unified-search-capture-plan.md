@@ -2,7 +2,7 @@
 
 > 状态：**已实施（2026-12-14）**。前端 Vitest **54 文件 / 589 passed / 0 failed**、`typecheck` 与 `build` 通过；桌面 Rust `cargo fmt --check`、`cargo clippy -- -D warnings` 与 `cargo test --locked` **62 passed / 0 failed**（lib 52 + `no_legacy_core` 10）。真实 Windows Tauri WebView2 视觉与交互待实机验收。
 > 覆盖范围：桌面主窗口（`SearchHomePage` / `SearchHeroBar`）、全局快捷搜索浮窗（`QuickSearchApp`）、桌面壳失焦保护（`quick_search.rs` / `commands/window.rs`）、初次使用说明（`OnboardingGuide`）与模块文档。
-> 关联规范：[界面设计规范（晨雾 / 石墨）](ui-design-spec.md)、[桌面界面模块](modules/desktop-ui.md)、[桌面桥接模块](modules/desktop-tauri.md)、[桌面契约](desktop-contract.md)。
+> 关联规范：[界面设计规范（暖雾 / 石墨）](ui-design-spec.md)、[桌面界面模块](modules/desktop-ui.md)、[桌面桥接模块](modules/desktop-tauri.md)、[桌面契约](desktop-contract.md)。
 
 ---
 
@@ -22,10 +22,10 @@
 
 ---
 
-## 二、界面布置规范（对齐「晨雾 / 石墨」）
+## 二、界面布置规范（对齐「暖雾 / 石墨」）
 
 本方案严格遵循 [`docs/ui-design-spec.md`](ui-design-spec.md) 的视觉原则：
-- 所有按钮与文字仅使用中性灰阶（浅色墨色 `#0F172A` / 深色近白 `#F3F4F6`），同一时刻**仅保留一个 `--grad` 实心主按钮**。
+- 所有按钮与文字仅使用中性灰阶（浅色墨色 `#2C352E` / 深色近白 `#F3F4F6`），同一时刻**仅保留一个 `--grad` 实心主按钮**。
 - 彩色仅限四处：**品牌标**、**格式图标**、**缩略图**、**状态点**；密码相关警示与标识固定使用规范加密红 `#D93025`（`--c-red-ink`，白字），不引入琥珀、黄、紫、青等杂色。
 - 所有动画在 `@media (prefers-reduced-motion: reduce)` 下全部关闭。
 
@@ -149,7 +149,7 @@
     3. `capture_text` — **添加信息**（加号 `＋`）：锁定记录文本 / 笔记 / 网页 / 文件
     4. `capture_secret` — **添加密码**（锁形 `🔒`）：锁定本机加密保存密码
   - **滑块圆球**：一枚圆形实心指示球（Hero `26×26px` / 紧凑 `22×22px`），通过 `transform: translateX(...)` 在 4 个槽位间滑动（`180ms var(--ease)`，`prefers-reduced-motion: reduce` 下立即到位）。
-    - 前三档（自动 / 搜索 / 信息）：浅色模式下为墨色实心 `#0F172A` 配白色图标，深色模式下为近白实心 `#F3F4F6` 配深色图标；
+    - 前三档（自动 / 搜索 / 信息）：浅色模式下为墨色实心 `#2C352E` 配白色图标，深色模式下为近白实心 `#F3F4F6` 配深色图标；
     - 密码档（或 `auto` 档已进入确认后的密码态）：滑块圆球切换为规范加密红 `#D93025`（`--c-red-ink`）配白色锁图标。
 - **操作方式与无障碍**：
   - **点击**：点击药丸内任意档位图标，圆球立即滑向对应档位；
@@ -338,7 +338,7 @@ flowchart TD
 | `desktop/src/hooks/useSearchWorkspace.ts` | 修改 | 暴露或接收「当前是否处于搜索执行态」控制（当 `mode` 为 `capture_*`、等待密码确认或自动判为多行/URL 收入态时暂停 `executeLiveSearch` 与 `idle -> live` 跳转），并支持从外部直接清空/恢复搜索 |
 | `desktop/src/components/search-home/SearchHomePage.tsx` | 修改 | 移除空态下方的 `.search-capture-resident`；调整空态结构为「品牌标 → 统一输入台 → 快捷浏览三卡 → 按分类速览」；结果工具栏/零命中空态接入「顺手收入当前内容」入口 |
 | `desktop/src/app/App.tsx` | 修改 | 协调统一输入台触发的收入后静默刷新、文件选取回调（不再在首页直接强制切走或冲突） |
-| `desktop/src/styles/search/home.css`、`searchbox.css`、`misc.css` | 修改 | 药丸开关、单行胶囊 ↔ 多行展开卡片过渡、确认框、密码输入行、标题折叠区与晨雾/石墨双主题及 `reduced-motion` 样式 |
+| `desktop/src/styles/search/home.css`、`searchbox.css`、`misc.css` | 修改 | 药丸开关、单行胶囊 ↔ 多行展开卡片过渡、确认框、密码输入行、标题折叠区与暖雾/石墨双主题及 `reduced-motion` 样式 |
 
 > **兼容性边界说明**：`LibraryPage.tsx` 内既有的折叠式「收入条目」抽屉与 `CaptureComposer.tsx` 本阶段暂予保留，确保 `LibraryPage.test.tsx` 与 `CaptureComposer.test.tsx` 相关浏览页工作流不受破坏；待主工作台稳定后，再决定是否将 `LibraryPage` 顶部工具栏彻底收口至统一输入台。
 
@@ -373,7 +373,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked
 ## 八、验收清单
 
 - **视觉与主题**：
-  - [ ] 浅色（晨雾）与深色（石墨）主题下，单行胶囊、多行展开、密码确认框、密码输入态均符合对比度 `>= 4.5:1` 与三原色克制规范（除加密红 `#D93025` 标签/密码滑块外无彩色按钮）。
+  - [ ] 浅色（暖雾）与深色（石墨）主题下，单行胶囊、多行展开、密码确认框、密码输入态均符合对比度 `>= 4.5:1` 与三原色克制规范（除加密红 `#D93025` 标签/密码滑块外无彩色按钮）。
   - [ ] 主窗口 `1280×900` 与 `880×600` 最小尺寸、以及快捷浮窗 `780px` 宽下布局不溢出、不裁切。
   - [ ] `@media (prefers-reduced-motion: reduce)` 下滑块与展开过渡关闭。
 - **左侧 4 档开关与记忆**：

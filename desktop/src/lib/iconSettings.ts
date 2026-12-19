@@ -12,7 +12,13 @@ import { t } from "../i18n";
  * 修改时通过内存订阅 + `storage` 事件 / `BroadcastChannel` 实时同步到主窗口与浮窗窗口。
  */
 
-export type IconBackground = "ink" | "blue" | "green" | "red" | "white";
+export type IconBackground =
+  | "transparent"
+  | "ink"
+  | "blue"
+  | "green"
+  | "red"
+  | "white";
 export type IconSurface = "app" | "floating";
 
 /** 一种背景色下三块颜色的取值：磁贴底、前片、后片。 */
@@ -29,6 +35,16 @@ export const ICON_BACKGROUNDS: ReadonlyArray<{
   value: IconBackground;
   label: string;
 } & IconPalette> = [
+  {
+    value: "transparent",
+    get label() {
+      return t("icon.bg.transparent");
+    },
+    tile: "transparent",
+    front: "#4285F4",
+    back: "#FFFFFF",
+    edge: null,
+  },
   {
     value: "ink",
     get label() {
@@ -116,8 +132,8 @@ export const ICON_SETTINGS_STORAGE_KEY = "inflow.icon";
 const ICON_BROADCAST_CHANNEL = "inflow.icon";
 
 export const DEFAULT_ICON_SETTINGS: IconSettings = {
-  app: "ink",
-  floating: "ink",
+  app: "transparent",
+  floating: "transparent",
 };
 
 export function isIconBackground(value: unknown): value is IconBackground {

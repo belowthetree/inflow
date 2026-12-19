@@ -20,7 +20,7 @@ describe("IconSettingsSection 图标与浮窗背景色", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("两处图标各有一组背景色单选，默认都是墨色", () => {
+  it("两处图标各有一组背景单选，默认都是透明", () => {
     render(<IconSettingsSection active onClose={vi.fn()} />);
 
     expect(screen.getByRole("heading", { name: "图标与浮窗" })).toBeInTheDocument();
@@ -28,17 +28,18 @@ describe("IconSettingsSection 图标与浮窗背景色", () => {
 
     const app = screen.getByRole("radiogroup", { name: "应用内图标背景色" });
     const floating = screen.getByRole("radiogroup", { name: "桌面浮窗背景色" });
-    expect(app.querySelectorAll('input[type="radio"]')).toHaveLength(5);
-    expect(floating.querySelectorAll('input[type="radio"]')).toHaveLength(5);
-    expect(screen.getByTestId("icon-background-app-ink")).toBeChecked();
-    expect(screen.getByTestId("icon-background-floating-ink")).toBeChecked();
+    expect(app.querySelectorAll('input[type="radio"]')).toHaveLength(6);
+    expect(floating.querySelectorAll('input[type="radio"]')).toHaveLength(6);
+    expect(screen.getByTestId("icon-background-app-transparent")).toBeChecked();
+    expect(screen.getByTestId("icon-background-floating-transparent")).toBeChecked();
+    expect(document.querySelectorAll(".icon-swatch-chip.is-transparent")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "恢复默认" })).toBeDisabled();
 
     // 两处各有一个实时预览。
     const previews = document.querySelectorAll(".icon-surface-preview svg");
     expect(previews).toHaveLength(2);
-    expect(previews[0]).toHaveAttribute("data-background", "ink");
-    expect(previews[1]).toHaveAttribute("data-background", "ink");
+    expect(previews[0]).toHaveAttribute("data-background", "transparent");
+    expect(previews[1]).toHaveAttribute("data-background", "transparent");
   });
 
   it("改应用内图标不影响桌面浮窗，并立即写入本机偏好", async () => {
@@ -48,11 +49,14 @@ describe("IconSettingsSection 图标与浮窗背景色", () => {
     await user.click(screen.getByTestId("icon-background-app-white"));
 
     expect(screen.getByTestId("icon-background-app-white")).toBeChecked();
-    expect(screen.getByTestId("icon-background-floating-ink")).toBeChecked();
+    expect(screen.getByTestId("icon-background-floating-transparent")).toBeChecked();
     expect(screen.getByTestId("icon-settings-badge")).toHaveTextContent("已自定义");
-    expect(getStoredIconSettings()).toEqual({ app: "white", floating: "ink" });
+    expect(getStoredIconSettings()).toEqual({
+      app: "white",
+      floating: "transparent",
+    });
     expect(window.localStorage.getItem(ICON_SETTINGS_STORAGE_KEY)).toBe(
-      JSON.stringify({ app: "white", floating: "ink" }),
+      JSON.stringify({ app: "white", floating: "transparent" }),
     );
     expect(document.querySelectorAll(".icon-surface-preview svg")[0]).toHaveAttribute(
       "data-background",
@@ -66,7 +70,7 @@ describe("IconSettingsSection 图标与浮窗背景色", () => {
     expect(getStoredIconSettings()).toEqual({ app: "white", floating: "green" });
   });
 
-  it("恢复默认把两处都改回墨色", async () => {
+  it("恢复默认把两处都改回透明", async () => {
     const user = userEvent.setup();
     render(<IconSettingsSection active onClose={vi.fn()} />);
 
@@ -77,8 +81,8 @@ describe("IconSettingsSection 图标与浮窗背景色", () => {
 
     await user.click(reset);
 
-    expect(screen.getByTestId("icon-background-app-ink")).toBeChecked();
-    expect(screen.getByTestId("icon-background-floating-ink")).toBeChecked();
+    expect(screen.getByTestId("icon-background-app-transparent")).toBeChecked();
+    expect(screen.getByTestId("icon-background-floating-transparent")).toBeChecked();
     expect(screen.getByTestId("icon-settings-badge")).toHaveTextContent("默认设置");
     expect(screen.getByRole("status")).toHaveTextContent("已恢复默认背景色。");
     expect(window.localStorage.getItem(ICON_SETTINGS_STORAGE_KEY)).toBeNull();

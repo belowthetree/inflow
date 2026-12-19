@@ -1,7 +1,7 @@
 # 模块：桌面界面（desktop-ui）
 
 > 代码位置：`desktop/src/`
-> 相关规范：[界面设计规范（晨雾 / 石墨，2026-12-06 已实施）](../ui-design-spec.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
+> 相关规范：[界面设计规范（暖雾 / 石墨，2026-12-06 已实施；2026-12-19 暖雾调色）](../ui-design-spec.md)、当前契约 [`../desktop-contract.md`](../desktop-contract.md)
 > 状态：**2026-12-05 已落地 Search-First 主页架构**：主窗口以居中 Google 风格搜索框为唯一主入口……全部读写仍经 `DesktopBridge`（**124 command = 94 数据 + 30 纯窗口/桌面壳**），Mock 明确标识不持久化。2026-12-16 按[`quick-capture-design.md`](../quick-capture-design.md)完成全局快速采集 **Phase 1–5**：新增 `capture-overlay.html` 共享非激活浮窗（Toast 提示与 `264×48` 划词胶囊 + 内联 `···` 菜单），`SettingsDialog` 扩至 **9 个分组**（新增第 9 分区「采集与集成」`QuickCaptureSettingsSection`：系统右键 / 浏览器扩展剪藏 / 全局划词添加，含 macOS 辅助功能权限轮询与跳转按钮），主窗口同步监听 `library:mutated`/`external-capture:notice` 并修复 `FormatContentViewer` 带来源 URL 图片视图判定，配套零构建 MV3 浏览器扩展 `extensions/browser-clipper/`（Chromium + Firefox）。
 
 ## 职责与边界
@@ -43,7 +43,7 @@
 | `desktop/src/components/TaskCenter.tsx` | 任务中心对话框：按条目聚合任务卡、类型徽标与聚合状态、筛选、批量取消/重试、顶部「清空」按钮与确认弹窗、单卡「删除」内联确认、三层 Escape 关闭、详情模态窗（含该条目的叙事列表）；纯分组逻辑在 `lib/jobGroups.ts`，缓存/叙事在 `hooks/useJobDetailsCache.ts`、`useNarratives.ts`，子组件在 `components/task-center/` |
 | `desktop/src/components/JobDetailsPanel.tsx` | 任务状态/错误、流水线 attempt/工序结果、阶段与全局日志、读取失败重试 |
 | `desktop/src/components/settings/WatchSettingsSection.tsx`、`desktop/src/hooks/useWatchSettings.ts` | 设置第九分区「监控与节能」：总开关、实时电源档位与监听句柄/目标状态胶囊、监控范围复选（文件夹 / 引用文件 / 托管副本源文件）、节能模式、低电量暂停阈值、防抖窗口、重型任务电池延迟、AI 流水线自动门控、网络盘开关、附加忽略规则与「立即检查全部变动」对账按钮 |
-| `desktop/capture-overlay.html`、`desktop/src/capture-overlay.tsx`、`desktop/src/capture-overlay/CaptureOverlayApp.tsx`、`desktop/src/styles/capture-overlay.css` | 共享非激活采集浮窗（`capture-overlay`）入口与组件：承载 `Toast`（后台采集成功/失败与「查看」定位）与 `264×48` 划词 `Selection` 胶囊（「添加为信息 / 添加网页」主动作 + 内联 `···` 展开「仅本地保存 / 在此应用中禁用」、`Escape` 逐级关闭、1.5s `已添加 · 查看`、按 `seq` 绑定槽位 `key` 与 `activeSeqRef` 防过期悬停暂停、`onMouseDown` `preventDefault()` 防焦点抢占，晨雾/石墨双主题） |
+| `desktop/capture-overlay.html`、`desktop/src/capture-overlay.tsx`、`desktop/src/capture-overlay/CaptureOverlayApp.tsx`、`desktop/src/styles/capture-overlay.css` | 共享非激活采集浮窗（`capture-overlay`）入口与组件：承载 `Toast`（后台采集成功/失败与「查看」定位）与 `264×48` 划词 `Selection` 胶囊（「添加为信息 / 添加网页」主动作 + 内联 `···` 展开「仅本地保存 / 在此应用中禁用」、`Escape` 逐级关闭、1.5s `已添加 · 查看`、按 `seq` 绑定槽位 `key` 与 `activeSeqRef` 防过期悬停暂停、`onMouseDown` `preventDefault()` 防焦点抢占，暖雾/石墨双主题） |
 | `desktop/src/components/settings/QuickCaptureSettingsSection.tsx`、`extensions/browser-clipper/**` | 设置第 9 分区「采集与集成」（系统右键菜单 / 浏览器右键剪藏 / 全局划词添加三张独立卡片，含快捷键录制器、应用排除列表编辑、macOS 辅助功能 2s 轮询与跳转按钮）及零构建 Chromium/Firefox MV3 浏览器扩展（含 `_locales/{en,zh_CN,zh_TW,zh_HK}` 93 键词典与 `default_locale: "en"`、`lib/i18n.js` 零构建 `msg`/`applyDocumentI18n`/`formatNativeMessage`、流式有界读图、DNR 临时 `Referer`、SVG `viewBox` 归一化、Firefox CSP、全入口 `isHttpUrl` 过滤、Offscreen 30s 空闲销毁与 Native 请求超时断开） |
 | `desktop/src/components/settings/SettingsDialog.tsx`、`desktop/src/components/settings/{ModelWebToolsSettingsSection,WebToolsSettingsSection}.tsx` | 设置对话框：模型与联网 / 数据与引擎 / 任务流水线 / 监控与节能 / 记忆 / 常规 / 快捷搜索 / 图标与浮窗 / **采集与集成**九个分组；「模型与联网」参照「数据与引擎」合并「模型提供商」与「联网工具」（DeepSeek Web Tools `fetch`），各自保留独立表单、保存入口与快捷定位药丸；各分区组件在 `components/settings/` |
 | `desktop/src/components/settings/MemorySettingsSection.tsx` | 记忆分区：三个采集开关（只提交改动字段）、默认设置徽标与设置版本、两步清除行为历史（一次性令牌只在组件 ref）、条目列表 / 详情正文翻页 / 反馈（confirm / reject / pin→unpin） |
@@ -57,8 +57,8 @@
 | `desktop/src/components/EmptyState.tsx` | 通用空状态，可选操作按钮 |
 | `desktop/src/floating/FloatingBall.tsx` | 桌面浮窗：76×76 双面片磁贴（`BrandMark surface="floating"`，悬浮 / 拖入时 `open`，其余 `merged`）、唤起主窗口、拖动、文件投放（拖入时显示纸签「松开收入」，贴在磁贴下沿不遮挡图形） |
 | `desktop/src/components/BrandMark.tsx` | 品牌标公共组件（内联 SVG，与 `desktop/src-tauri/icons/icon.svg` 同一套 1024 画布几何）：圆角方块磁贴 + 前片方片（400×400，圆角 48）+ 后片竖版长片（384×544，圆角 36）；`state` 为 `merged` / `open`（后片向右上拉开并倾斜 7°，前片向左下让开）；背景色默认读 `surface`（`app` 应用内图标 / `floating` 桌面浮窗）对应的设置，也可用 `background` 直接指定；`label` 省略时按装饰性图形处理；应用内品牌标、Agent 头像与桌面浮窗共用 |
-| `desktop/src/lib/iconSettings.ts` | 图标背景色偏好契约：`app` / `floating` 两份互相独立的背景色（`ink` / `blue` / `green` / `red` / `white`，默认都是 `ink`），每种背景色带磁贴底、前片、后片三色（`getIconPalette`）；`ICON_BACKGROUNDS` / `ICON_SURFACES` 是界面与测试的唯一来源；读取不写 localStorage，`updateIconSettings` 局部写并经 `storage` 事件 / `BroadcastChannel` 跨窗口同步，`resetIconSettings` 清理 `inflow.icon`；非法或损坏的存储回退默认值 |
-| `desktop/src/components/settings/IconSettingsSection.tsx` | 「图标与浮窗」分区：应用内图标与桌面浮窗各一张卡片，每张带实时预览与五个背景色单选（`role="radiogroup"`）；两处互不影响，改完立即同步到主窗口与桌面浮窗；「恢复默认」把两处都改回墨色 |
+| `desktop/src/lib/iconSettings.ts` | 图标背景偏好契约：`app` / `floating` 两份互相独立的背景（`transparent` / `ink` / `blue` / `green` / `red` / `white`，默认都是 `transparent`），每种背景带磁贴底、前片、后片三色（`getIconPalette`）；透明仅移除底板并保留蓝白双纸片。`ICON_BACKGROUNDS` / `ICON_SURFACES` 是界面与测试的唯一来源；读取不写 localStorage，`updateIconSettings` 局部写并经 `storage` 事件 / `BroadcastChannel` 跨窗口同步，`resetIconSettings` 清理 `inflow.icon`；非法或损坏的存储回退默认值 |
+| `desktop/src/components/settings/IconSettingsSection.tsx` | 「图标与浮窗」分区：应用内图标与桌面浮窗各一张卡片，每张带实时预览与六个背景单选（`role="radiogroup"`，透明色块用棋盘格表示）；两处互不影响，改完立即同步到主窗口与桌面浮窗；「恢复默认」把两处都改回透明 |
 | `desktop/src/styles/brand-mark.css` | 品牌标张开过渡（reduced-motion 下关闭）；几何与颜色定义在组件里 |
 | `desktop/src/styles/icon-settings.css` | 「图标与浮窗」分区的卡片、色块单选与预览样式 |
 | `desktop/src/hooks/useLibrary.ts` | 全部/分类/叙事视图、类别过滤、列表/搜索（180ms 防抖、上限 50）/选中详情/收入状态机（文本与密码共用写后刷新路径）；引用与收入回全部视图 |
@@ -79,11 +79,11 @@
 | `desktop/src/bridge/MockDesktopBridge.ts` | 纯内存实现：演示条目、搜索历史、外部监控设置/状态/单条模式切换与对账、切片式流式运行与双轨演示 presentation、内存会话/提供商/目录 |
 | `desktop/src/bridge/TauriDesktopBridge.ts` | `invoke` 调用同名命令，原样保留 `IwError` 稳定码并声明嵌入式能力边界 |
 | `desktop/src/bridge/commandContract.test.ts` | 命令契约门禁：`lib.rs` 注册 ↔ `TauriDesktopBridge` 调用 ↔ `desktop-contract.md` §3 三集合相等（当前 124 = 94 数据 + 30 窗口） |
-| `desktop/src/i18n/`、`desktop/package.json`、`scripts/check-i18n.mjs` | 零依赖类型安全多语言模块（Phase 1–6）：`types.ts`（模板字面量占位符、`NoParamMessageKey` 与键集类型校验）、`locale.ts`（与 Rust 等价的 BCP-47 协商、`inflow.locale` 只读首帧防闪烁缓存、`BroadcastChannel` / `storage` / Tauri `locale:changed` 同步、mutation epoch 防迟到水合覆盖）、`format.ts`（插值、`Intl.PluralRules`、按 locale 缓存的日期/数字/排序/大小写辅助）、`catalogText.ts`（5 工序 / 17 选项、3 向量模型排序与推荐徽标、7 Whisper 档位、9 `ItemSource.labelKind`、9 规范分类与 13 确定性关键词标签展示映射及双向输入归一化、`OpenAI 兼容` 默认提供商名、`shouldSuggestAutoAsr` / `isNonChineseLocale`）、`errorText.ts`（统一 100 核心 `ErrorCode` + 5 桥接传输码、104 条 `ERROR_REASON_SPECS`、3 条保险箱原因、5 条记忆校验字段以及 `formatUpdaterError` / `formatUpdaterUnsupported` 的本地化渲染，无对 `DesktopBridge.ts` 运行时循环导入）、`index.ts`（`useI18n` / `t` / `tPlural` / `translateForLocale` / `dynamicLabelMap` 及上述辅助再导出）与 `messages/{zh-CN,en}/` 11 个域词典（`agent`/`catalog`/`common`/`errors`/`library`/`presenters`/`search`/`settings`/`settingsMore`/`shell`/`tasks`，共 **2,462** 对词条）；四窗口静态 HTML 默认 `<html lang="en">` 与中性英文 `<title>`，入口挂载前调用 `applyInitialLocale()` 并异步 `hydrateLocaleFromBridge()`；`scripts/check-i18n.mjs`（亦在 `desktop/package.json` 注册 `npm run check:i18n`）为硬编码中文与 `"zh-CN"` 静态守卫，覆盖 `desktop/src/`（`MockDesktopBridge.ts` 仅豁免演示种子，其 `DesktopBridgeInfo` 元数据块与 `"zh-CN"` 格式化调用仍严格拦截，另放行显式 `// i18n-allow:` 注释）及 4 份入口 HTML（禁止未注释中文与静态 `lang="zh-CN"`） |
+| `desktop/src/i18n/`、`desktop/package.json`、`scripts/check-i18n.mjs` | 零依赖类型安全多语言模块（Phase 1–6）：`types.ts`（模板字面量占位符、`NoParamMessageKey` 与键集类型校验）、`locale.ts`（与 Rust 等价的 BCP-47 协商、`inflow.locale` 只读首帧防闪烁缓存、`BroadcastChannel` / `storage` / Tauri `locale:changed` 同步、mutation epoch 防迟到水合覆盖）、`format.ts`（插值、`Intl.PluralRules`、按 locale 缓存的日期/数字/排序/大小写辅助）、`catalogText.ts`（5 工序 / 17 选项、3 向量模型排序与推荐徽标、7 Whisper 档位、9 `ItemSource.labelKind`、9 规范分类与 13 确定性关键词标签展示映射及双向输入归一化、`OpenAI 兼容` 默认提供商名、`shouldSuggestAutoAsr` / `isNonChineseLocale`）、`errorText.ts`（统一 100 核心 `ErrorCode` + 5 桥接传输码、104 条 `ERROR_REASON_SPECS`、3 条保险箱原因、5 条记忆校验字段以及 `formatUpdaterError` / `formatUpdaterUnsupported` 的本地化渲染，无对 `DesktopBridge.ts` 运行时循环导入）、`index.ts`（`useI18n` / `t` / `tPlural` / `translateForLocale` / `dynamicLabelMap` 及上述辅助再导出）与 `messages/{zh-CN,en}/` 11 个域词典（`agent`/`catalog`/`common`/`errors`/`library`/`presenters`/`search`/`settings`/`settingsMore`/`shell`/`tasks`，共 **2,463** 对词条）；四窗口静态 HTML 默认 `<html lang="en">` 与中性英文 `<title>`，入口挂载前调用 `applyInitialLocale()` 并异步 `hydrateLocaleFromBridge()`；`scripts/check-i18n.mjs`（亦在 `desktop/package.json` 注册 `npm run check:i18n`）为硬编码中文与 `"zh-CN"` 静态守卫，覆盖 `desktop/src/`（`MockDesktopBridge.ts` 仅豁免演示种子，其 `DesktopBridgeInfo` 元数据块与 `"zh-CN"` 格式化调用仍严格拦截，另放行显式 `// i18n-allow:` 注释）及 4 份入口 HTML（禁止未注释中文与静态 `lang="zh-CN"`） |
 | `desktop/src/hooks/useAppUpdater.ts`、`desktop/src/components/settings/{GeneralSettingsSection,UpdateSettingsCard,UpdateProgressBadge}.tsx`、`desktop/src/styles/updater.css` | 「常规」分区 GitHub 自动更新交互：15 秒静默检查、500ms 下载/校验状态轮询、正式/预发布渠道切换、`CHANGELOG` 预览、下载进度胶囊、侧栏轻量提醒与运行中 Agent 重启二次确认 |
 | `desktop/src/bridge/createDesktopBridge.ts` | 按 `isTauriRuntime()` 选择 Tauri 或 Mock |
 | `desktop/src/lib/fileDrop.ts` | `MAX_DROP_FILES = 20`、去重、逐个收入与错误汇总 |
-| `desktop/src/lib/theme.ts` | 界面主题：`light`（晨雾）/ `dark`（石墨），`data-theme` 属性 + localStorage `inflow.theme`，纯界面偏好不经核心 |
+| `desktop/src/lib/theme.ts` | 界面主题：`light`（暖雾）/ `dark`（石墨），`data-theme` 属性 + localStorage `inflow.theme`，纯界面偏好不经核心 |
 | `desktop/src/lib/format.ts` | 时间格式化与 96 字摘要 |
 | `desktop/src/platform/tauriWindow.ts` | 运行时判定与原生拖动（浮窗固定 96×96，不再改尺寸） |
 | `desktop/src/styles.css` | 全局样式入口：`@import` 拆为 `styles/` 24 个模块（tokens/theme-dark/base/capture/items/detail/floating/brand-mark/task-center/settings-base/sidebar/agent-panel/settings-dialog/icon-settings/quick-search/capture-toast/providers/theme-dark-components/pipeline/embedding/library-extras/onboarding/updater/motion），顺序即级联顺序 |
@@ -94,7 +94,7 @@
 
 ### 界面结构与页签
 
-- 2026-12-06 起界面视觉遵循「晨雾 / 石墨」规范（[`../ui-design-spec.md`](../ui-design-spec.md)），并于 2026-12-15 完成扁平极简化与低饱和度精简：浅色为净面冷灰白底（`#F7F8FA`）+ 墨色强调（`#0F172A`），深色为净面石墨底（`#0E1013`）+ 近白强调（`#F1F3F6`），取消背景网格、柔光、渐变按钮、双层描边与行内卡片投影，将侧栏功能行、结果标签、次级动作与分段控件去框线扁平化；`BrandMark` 品牌标与桌面浮窗保留原品牌三色，格式图标与引导图标块改用「中性平底块 + 细线低饱和彩色描边」（`--c-red` / `--c-green` / `--c-blue` 浅深两套主题分别调校降饱和度）、「本地加密」标签改用柔底高对比配色，全部颜色经 CSS 变量（`styles/tokens.css` / `styles/theme-dark.css`）驱动，主题切换逻辑不变。
+- 2026-12-06 起界面视觉遵循浅色 / 石墨规范（[`../ui-design-spec.md`](../ui-design-spec.md)），浅色主题最初名为「晨雾」，2026-12-15 完成扁平极简化与低饱和度精简，2026-12-19 调整为「暖雾」纸感色板：浅色为暖灰白底（`#F5F5F0`）+ 近白内容面（`#FCFCFA`）+ 灰绿墨色强调（`#2C352E`），三级文字在舞台底与内容面的对比度分别为 `5.27:1` / `5.61:1`，次级面最低为 `4.61:1`；深色保持净面石墨底（`#0E1013`）+ 近白强调（`#F1F3F6`）。背景网格、柔光、渐变按钮、双层描边与行内卡片投影保持取消，侧栏功能行、结果标签、次级动作与分段控件沿用去框线扁平化；快速搜索、采集提示、悬浮球状态条与骨架屏的白色硬编码同步收敛到主题变量。`BrandMark` 品牌标与桌面浮窗保留原品牌三色，默认透明背景仅移除磁贴底板并保留蓝白双纸片，格式图标与引导图标块沿用「中性平底块 + 细线低饱和彩色描边」（`--c-red` / `--c-green` / `--c-blue` 浅深两套主题分别调校降饱和度）、「本地加密」标签沿用柔底高对比配色，全部表面颜色经 CSS 变量（`styles/tokens.css` / `styles/theme-dark.css`）驱动，主题切换逻辑不变。
 - 主题切换：`lib/theme.ts` 读写 localStorage `inflow.theme`（仅 `light`/`dark`，默认 light），`main.tsx` 与 `floating.tsx` 挂载前 `applyInitialTheme()` 防闪烁；`App` 侧栏底部有「深色模式/浅色模式」切换按钮（`aria-label` 随当前主题变化）。
 - `App` 默认页签为 `agent`；两个 `role="tab"` 按钮（`workspace-tab-agent|library`）带 `aria-selected`、`aria-controls`，仅当前页签 `tabIndex=0`，方向键/Home/End 在 `handleTabKeyDown` 中切换并移动焦点。
 - 两个面板用 `hidden` 隐藏而非卸载，因此切页签不会丢 Agent 会话状态。侧栏底部任务中心按钮用 `aria-haspopup="dialog"`，徽标只显示 `counts.running`（真正正在运行的任务数），为 0 时不显示、不再回退失败数；任务中心“进行中”页签同样显示 running 任务数，排队/待重试只进上方统计。运行模式显示 `开发模式` / `本地核心` / `核心未连接`。
@@ -117,9 +117,9 @@
 
 ### 图标与浮窗设置
 
-- 「图标与浮窗」分区（`IconSettingsSection`）有两张卡片：应用内图标（侧栏、主页、Agent 头像、详情占位）与桌面浮窗。每张卡片带一个实时预览和五个背景色单选（墨色 / 蓝色 / 绿色 / 红色 / 白色）。
-- 背景色是纯界面偏好，只写本机 localStorage `inflow.icon`，不经过核心、不随信息库同步。读取时绝不写入 localStorage；`updateIconSettings({ app })` 只改应用内图标，`updateIconSettings({ floating })` 只改桌面浮窗；「恢复默认」清掉持久化键，两处都回到墨色。
-- 每种背景色带三块颜色（`getIconPalette`）：磁贴底、前片、后片。墨底是白后片 + 蓝前片；蓝 / 绿 / 红底是白后片 + 墨色前片；白底是墨色后片 + 蓝前片，并多一条 12% 墨色内缘细描边用于在浅色界面上界定边缘。
+- 「图标与浮窗」分区（`IconSettingsSection`）有两张卡片：应用内图标（侧栏、主页、Agent 头像、详情占位）与桌面浮窗。每张卡片带一个实时预览和六个背景单选（透明 / 墨色 / 蓝色 / 绿色 / 红色 / 白色），透明色块用棋盘格表示。
+- 背景是纯界面偏好，只写本机 localStorage `inflow.icon`，不经过核心、不随信息库同步。读取时绝不写入 localStorage；`updateIconSettings({ app })` 只改应用内图标，`updateIconSettings({ floating })` 只改桌面浮窗；「恢复默认」清掉持久化键，两处都回到透明。
+- 每种背景带三块颜色（`getIconPalette`）：磁贴底、前片、后片。透明与墨底都是白后片 + 蓝前片，透明仅省略底板；蓝 / 绿 / 红底是白后片 + 墨色前片；白底是墨色后片 + 蓝前片，并多一条 12% 墨色内缘细描边用于在浅色界面上界定边缘。
 - 分区标题右侧的徽标在两处都是默认时显示「默认设置」，否则显示「已自定义」。
 
 ### 文件收入与拖放
@@ -313,8 +313,8 @@
 | `desktop/src/components/ItemDetail.test.tsx` | 32：文本来源不显示 `inline:` 地址、文件路径默认折叠点击后展开、URL 显示完整地址、类别与标签、格式徽标（`format: "pdf"` → “PDF”）、分类/标签纠错；密码显示（`hasSecret` 门控、明文与复制、剪贴板不可用提示、`vi.useFakeTimers()` 驱动 30 秒自动隐藏、切换条目/卸载清理定时器、`secret_store_error` 三种 `reason` 文案与兜底、明文不写 `localStorage`/console/DOM 属性）；云策略（normal 切换并回填、密码条目允许切换描述云策略并说明密码绝不上传、private 禁用、`revision_conflict` 保留选择、其它失败回退） |
 | `desktop/src/floating/FloatingBall.test.tsx` | 7：点击磁贴唤起主窗口、双面片磁贴（SVG 前片 + 后片 + 磁贴底，无画布）渲染且无旧快速收入入口、按下 `is-pulled`、鼠标悬浮张开 / 移开合并、文件拖入张开并提示「松开收入」且拖离后合并、文件拖放收入计数、磁贴背景色读桌面浮窗自己的设置且与应用内图标互不影响 |
 | `desktop/src/components/BrandMark.test.tsx` | 5：默认装饰性图形与三块颜色（无渐变、无画布）、`background` 直接指定（含白底细描边）、应用内图标与桌面浮窗各读各的设置、张开状态类名、`label` 作为有名称的图像 |
-| `desktop/src/lib/iconSettings.test.ts` | 7：五种背景色与两处图标及默认值、调色板、读取不写存储、非法值与损坏存储回退、只改指定的一处并写入存储、恢复默认清键、本窗口更新与其它窗口 `storage` 事件后订阅者重新渲染 |
-| `desktop/src/components/settings/IconSettingsSection.test.tsx` | 5：未激活不渲染、两处各五个单选且默认墨色（徽标「默认设置」、恢复默认禁用、两个实时预览）、改应用内不影响浮窗并立即写入本机偏好、恢复默认两处回墨色、完成按钮回调关闭 |
+| `desktop/src/lib/iconSettings.test.ts` | 7：六种背景与两处图标及默认透明值、调色板、读取不写存储、非法值与损坏存储回退、只改指定的一处并写入存储、恢复默认清键、本窗口更新与其它窗口 `storage` 事件后订阅者重新渲染 |
+| `desktop/src/components/settings/IconSettingsSection.test.tsx` | 5：未激活不渲染、两处各六个单选且默认透明（徽标「默认设置」、恢复默认禁用、棋盘格透明色块、两个实时预览）、改应用内不影响浮窗并立即写入本机偏好、恢复默认两处回透明、完成按钮回调关闭 |
 | `desktop/src/hooks/useFileDrop.test.tsx` | 悬停显示投放层、拖入后逐个收入并回调、失败显示错误且不标记成功 |
 | `desktop/src/lib/fileDrop.test.ts` | 去重后按顺序逐个收入、单文件失败不影响其余并返回首个错误、数量上限与忽略数 |
 | `desktop/src/bridge/MockDesktopBridge.test.ts` | 50：内存收入/搜索、文件夹名称/路径/excerpt 查询与 limit、分类派生与类别过滤、叙事分页/反查/删除清理、任务单条删除（含 `job_not_found`/`validation_error`）与全部清空（不影响条目库）、返回副本与实例隔离、`persistence=false`、Agent 流式/会话、多提供商与目录等既有边界；`searchHybrid` 匹配与类别/标签过滤、`semanticEntitySearch` 的 category/tag 命中与 `itemCount`/`total`、`updateItem` 成功/`revision_conflict`/`item_not_found`、`searchItems` 标签 AND 过滤（大小写不敏感）、`relationsForItem` 由共享分类/标签派生且不持久化；`captureSecret`（缺省 `normal + cloud_allowed` 不硬编码标签、显式 `local_only` 可选、`private + cloud_allowed` 拒绝、DTO 无明文、`secret_not_supported`、无密钥 `secret_store_error` + `details.reason`）与 `updateSecret`（只换密钥不动 revision/`updatedAt`、改描述前移 revision、`revision_conflict`/`validation_error`/`item_not_found`）；记忆七方法（设置返回副本与空补丁 `validation_error(field=settings)`、合并后版本号前移、条目列表分页与 12 字段投影、正文只由 `memoryRead` 返回、`memoryFeedback` 的版本冲突/未知条目/未知动作、两步一次性令牌不能重放且令牌只在内存）；同轮历史两种写入顺序均只一条、保留点击/置顶/session 且不同 Agent session 不互并 |
@@ -334,6 +334,8 @@
 2026-12-01 主代理执行 `npm test`：**13 个测试文件 / 147 项全部通过**；`npm run typecheck` 与 `npm run build` 均通过（build 仅有既有 Tauri dynamic-import 警告）。第 18 轮的 115 项与 M7/M8 的 94 项及真实 GUI 历史结果已随审查记录删除；任务中心聚合/模态窗/叙事、流水线模型下拉与卡片删除的真实 WebView 验收仍未执行。
 
 ## 变更记录
+
+- 2026-12-19（图标原配色恢复与默认透明背景）：撤销应用内 / 浮窗默认 `ink` 色板的暖雾调色并恢复原生图标资源；`IconBackground` 新增 `transparent`，两处默认与重置值均为透明，仅移除磁贴底板并保留原 `#4285F4` 前片 + `#FFFFFF` 后片。设置页每处增至六个单选，透明色块以棋盘格表示，旧存储值与双语标签同步兼容。更新 `iconSettings.test.ts`、`BrandMark.test.tsx`、`IconSettingsSection.test.tsx` 与 §2.7；验证：图标定向 **24 passed**、完整前端 **690 passed**、typecheck/build/i18n 通过，真实主窗口、浮窗与设置页确认两处默认透明及棋盘格色块。
 
 - 2026-12-18（多语言支持 Phase 6 — 词典无中文修补、HTML 守卫、门禁接入与 Windows 四窗口 E2E 冒烟）：① 修复 `desktop/src/i18n/messages/en/settingsMore.ts` 第 111 行残留 `添加到信息流.workflow` 为 `Save to inflow.workflow`，并在 `i18n.test.ts` 新增 `en` 词典除原生 `zh-CN` 自称外零 CJK 断言（12 → 13）；② 扩展 `scripts/check-i18n.mjs` 纳入 4 份桌面入口 HTML（`index.html`/`floating.html`/`quick-search.html`/`capture-overlay.html`，拦截未注释中文与静态 `lang="zh-CN"`），在 `desktop/package.json` 新增 `check:i18n`；③ 修复 `desktop/e2e/run.mjs` `connectPage` 适配当前 Search-First `.search-app-shell` 并过滤全部三个辅助浮窗，补充 `--scenario` / `INFOWORLD_E2E_SCENARIO`、`INFOWORLD_LANG=zh-CN` 基准与 `INFOWORLD_LOCALE_CONFIG` 隔离，新增 `desktop/e2e/scenarios/09-i18n-locale-switch.mjs` 验收冷启动只读、引导页切换、设置切换、四窗口同步、`locale.json` 落盘、英文浏览无中文与恢复默认；④ 同步接入 `scripts/check.*` 与 `.github/workflows/ci.yml`。涉及 `desktop/src/i18n/{messages/en/settingsMore.ts,i18n.test.ts}`、`desktop/package.json`、`desktop/e2e/**`、`scripts/{check-i18n.mjs,e2e-webview.cmd}`、`docs/modules/desktop-ui.md`；验证：`npm --prefix desktop run typecheck`、`check:i18n`（**139 文件 / 0 违规**）、Vitest **65 文件 / 672 passed / 0 failed**、`npm run build` exit 0、`desktop/e2e` `npm run check` exit 0、真实 WebView2 E2E `cmd /c scripts\e2e-webview.cmd --scenario i18n-locale-switch` 通过（6/6 步骤、4 窗口热同步、0 `consoleErrors`、3 张截图核对；macOS WKWebView、真实浏览器扩展加载、手动窄浮窗交互与既有 E2E `01–08` 迁移未在本轮执行）。
 

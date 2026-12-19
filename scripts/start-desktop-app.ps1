@@ -133,7 +133,8 @@ function Get-ViteState {
         $probe = Invoke-HtmlProbe -Url $Url
         if ($probe.Responded) {
             if (-not [string]::IsNullOrEmpty($probe.Html) -and
-                $probe.Html.Contains('<title>信息流</title>') -and
+                ($probe.Html.Contains('<title>inflow</title>') -or
+                    $probe.Html.Contains('<title>信息流</title>')) -and
                 $probe.Html.Contains('/src/main.tsx')) {
                 return 'Project'
             }

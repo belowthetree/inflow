@@ -299,18 +299,18 @@ describe("SettingsDialog", () => {
     expect(
       screen.getByRole("heading", { name: "图标与浮窗" }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("icon-background-app-ink")).toBeChecked();
-    expect(screen.getByTestId("icon-background-floating-ink")).toBeChecked();
+    expect(screen.getByTestId("icon-background-app-transparent")).toBeChecked();
+    expect(screen.getByTestId("icon-background-floating-transparent")).toBeChecked();
 
     await user.click(screen.getByTestId("icon-background-app-white"));
 
     expect(screen.getByTestId("icon-background-app-white")).toBeChecked();
-    expect(screen.getByTestId("icon-background-floating-ink")).toBeChecked();
+    expect(screen.getByTestId("icon-background-floating-transparent")).toBeChecked();
     expect(screen.getByTestId("icon-settings-badge")).toHaveTextContent("已自定义");
 
     // 恢复默认，避免影响其它用例。
     await user.click(screen.getByRole("button", { name: "恢复默认" }));
-    expect(screen.getByTestId("icon-background-app-ink")).toBeChecked();
+    expect(screen.getByTestId("icon-background-app-transparent")).toBeChecked();
   });
 
   it("记忆分区读取桥接设置并在重新打开时保持分区", async () => {
