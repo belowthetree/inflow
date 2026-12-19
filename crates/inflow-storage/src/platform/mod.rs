@@ -155,6 +155,7 @@ pub fn default_dir_acl() -> Box<dyn DirAcl> {
 }
 
 /// Parse a Windows double-NUL-terminated UTF-16 multi-string into non-empty tags.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_double_nul_utf16(buffer: &[u16]) -> Vec<String> {
     let mut out = Vec::new();
     let mut start = 0;
