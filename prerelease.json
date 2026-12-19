@@ -1,44 +1,44 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.12",
-  "tag": "v0.1.12",
+  "version": "0.1.15",
+  "tag": "v0.1.15",
   "channel": "stable",
-  "publishedAt": "2026-12-16T07:06:05Z",
-  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.12",
-  "notes": "### 修复\n- 修复 `release.yml` macOS 打包校验步骤在 `/bin/bash`（Bash 3.2）下因 `$()` 内嵌 `case` 导致的语法错误，并补齐 `capture_ingress` 与 `browser_bridge` 中两处单元测试的跨平台路径断言；本版本包含 `0.1.11` 与 `0.1.10` 的全部构建与快速采集修复（详见下方条目）。",
+  "publishedAt": "2026-12-19T14:14:55Z",
+  "releaseUrl": "https://github.com/belowthetree/inflow/releases/tag/v0.1.15",
+  "notes": "### 新增\n- 应用内图标与桌面浮窗新增透明背景并设为默认，保留透明 / 墨色 / 蓝色 / 绿色 / 红色 / 白色六种独立背景选择；透明选项仅移除磁贴底板，保留原蓝白双纸片与张开动效。\n\n### 变更\n- 浅色主题由冷灰白「晨雾」调整为低饱和暖灰白与灰绿墨色的「暖雾」，同步主窗口、快速搜索、采集提示与悬浮球状态表面；深色主题保持「石墨」。重制中英文 README 宣传海报并改用对应语言的界面截图。\n\n### 修复\n- 修复便携版冷启动时历史记录请求早于核心状态装配而短暂显示“桌面核心当前不可用”的问题，首次加载现在会针对瞬时不可用进行有界自动重试。\n- 修复 Windows `run.bat` 仍只识别旧中文 HTML 标题、把正常 Vite 页面误判为外部服务并等待 60 秒超时的问题；页面指纹现兼容 `inflow` 与旧中文标题。\n- 修复 macOS CI 在 `inflow-storage` 的 Windows 专用 UTF-16 辅助函数上触发 `dead_code`、被 `-D warnings` 终止的问题。",
   "platforms": {
     "macos-aarch64": {
       "appTarGz": {
-        "fileName": "inflow_0.1.12_aarch64.app.tar.gz",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_aarch64.app.tar.gz",
-        "size": 36671997,
-        "sha256": "61ce79a0adfa95025a96c865708d59f5a6e74cc6f6a63dfba787e7cd1f27efa7"
+        "fileName": "inflow_0.1.15_aarch64.app.tar.gz",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.15/inflow_0.1.15_aarch64.app.tar.gz",
+        "size": 38267716,
+        "sha256": "9b8a6110b35e999176be2d97d707b5905bc212cee59459bf0746fcd8c7469df3"
       },
       "dmg": {
-        "fileName": "inflow_0.1.12_aarch64.dmg",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_aarch64.dmg",
-        "size": 41261273,
-        "sha256": "80587cd31f1624f72e4a0bf6052c36b41be6e538ef80ad1b7a79e4c1d73a6fc2"
+        "fileName": "inflow_0.1.15_aarch64.dmg",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.15/inflow_0.1.15_aarch64.dmg",
+        "size": 43162464,
+        "sha256": "e0ef4f98b5c60244c0db7221a05df71777b631076c9ddc3d6b0692d80bd8a3f6"
       }
     },
     "windows-x86_64": {
       "nsis": {
-        "fileName": "inflow_0.1.12_x64-setup.exe",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_x64-setup.exe",
-        "size": 34993559,
-        "sha256": "06be22f6ffa9f9d396dcae9f65564fb42d925367efe6d968054c0380b7540c2d"
+        "fileName": "inflow_0.1.15_x64-setup.exe",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.15/inflow_0.1.15_x64-setup.exe",
+        "size": 36165497,
+        "sha256": "03d384d8e85a4f001f184122dafdcf33c466b70b53e869ff29398a362b6edf39"
       },
       "msi": {
-        "fileName": "inflow_0.1.12_x64_en-US.msi",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_x64_en-US.msi",
-        "size": 45797376,
-        "sha256": "b10d1fb04644dae008ca02db3aa7cf6ad7fead302235f9fbb2e0407ce712449d"
+        "fileName": "inflow_0.1.15_x64_en-US.msi",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.15/inflow_0.1.15_x64_en-US.msi",
+        "size": 47407104,
+        "sha256": "e827e6dddb50d12cd08a30294c984c5b48d5dd88e10a0add4a5978344ef71ec8"
       },
       "portable": {
-        "fileName": "inflow_0.1.12_x64_portable.zip",
-        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.12/inflow_0.1.12_x64_portable.zip",
-        "size": 46566818,
-        "sha256": "a606fb18d476236825d7cd1be90001eb826384dc7fef624a92dc6efcfe742eba"
+        "fileName": "inflow_0.1.15_x64_portable.zip",
+        "url": "https://github.com/belowthetree/inflow/releases/download/v0.1.15/inflow_0.1.15_x64_portable.zip",
+        "size": 48219413,
+        "sha256": "687efbf333b0843d303d3c1ff3a26535e59a17701c6bf94acd1926d547196a7d"
       }
     }
   }
