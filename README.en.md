@@ -339,3 +339,9 @@ build.bat            # Windows unified packaging entrypoint (full / installer / 
 > [!NOTE]
 > **Project Status (Pre-1.0 · Windows x64 & macOS Apple Silicon arm64)**
 > This repository is under active development: dual-platform GitHub Actions CI and automated Release pipelines are live (bundling pinned PDFium, static `whisper-cli`, browser clipper zips, and signed update manifests), though Windows installers and macOS `.app` bundles are currently unsigned / ad-hoc signed without notarization. Local ONNX and Whisper models are downloaded on demand, and clean-machine / native OS integration verification is ongoing. See [`docs/desktop-contract.md`](docs/desktop-contract.md) and [`CHANGELOG.md`](CHANGELOG.md) for details.
+
+---
+
+## License
+
+Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). SPDX identifier: `LicenseRef-MITNC-1.0`.

@@ -2,6 +2,7 @@
 name = "inflow-updater"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 description = "GitHub release updater engine, Ed25519 manifest signing, and multi-platform apply helpers"
 
 [dependencies]

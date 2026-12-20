@@ -339,3 +339,9 @@ build.bat            # Windows 统一打包入口（full / installer / portable�
 > [!NOTE]
 > **项目当前状态（Pre-1.0 · Windows x64 & macOS Apple Silicon arm64）**
 > 本项目仍处于积极演进期：已接入 GitHub Actions 双平台 CI 与自动发布流水线（自动嵌入校验后的 PDFium 与静态编译 `whisper-cli`，并签发多平台更新清单），但 Windows 安装包与 macOS 应用包均未做付费代码签名 / Apple 公证；本地 ONNX 嵌入模型与 Whisper 语音模型在首次使用时按需下载，部分桌面原生交互与真机实测场景仍在持续验收中，详见 [`docs/desktop-contract.md`](docs/desktop-contract.md) 与 [`CHANGELOG.md`](CHANGELOG.md)。
+
+---
+
+## 许可证
+
+本项目以 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) 发布，SPDX 标识为 `LicenseRef-MITNC-1.0`。

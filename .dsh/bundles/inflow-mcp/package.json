@@ -2,6 +2,7 @@
   "name": "@local/inflow-mcp",
   "version": "1.0.0",
   "private": true,
+  "license": "LicenseRef-MITNC-1.0",
   "type": "module",
   "description": "Connect the local inflow information butler as an MCP server over stdio",
   "exports": {

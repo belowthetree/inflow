@@ -15,6 +15,7 @@ exclude = ["desktop/src-tauri"]
 [workspace.package]
 version = "0.1.18"
 edition = "2021"
+license-file = "LICENSE"
 
 # Single source of truth for crate versions. Crates must inherit with
 # `serde.workspace = true` instead of pinning their own version strings, so a

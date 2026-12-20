@@ -2,6 +2,7 @@
 name = "inflow-core"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 description = "inflow use-case facade and generated desktop contracts"
 
 [features]

@@ -2,6 +2,7 @@
 name = "inflow-rag"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 description = "inflow local-first hybrid retrieval, answers and model providers"
 
 [dependencies]

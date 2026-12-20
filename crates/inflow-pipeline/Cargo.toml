@@ -2,6 +2,7 @@
 name = "inflow-pipeline"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 description = "inflow extensible item pipelines, dynamic relations and agent narratives"
 
 [dependencies]

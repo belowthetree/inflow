@@ -1,6 +1,7 @@
 {
   "name": "inflow-e2e",
   "private": true,
+  "license": "LicenseRef-MITNC-1.0",
   "version": "0.1.0",
   "description": "信息流 WebView E2E harness（CDP + playwright-core，不下载浏览器）",
   "type": "module",

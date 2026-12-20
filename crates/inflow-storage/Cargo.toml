@@ -2,6 +2,7 @@
 name = "inflow-storage"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 description = "SQLite schema, transactions, repositories, FTS5, vectors, object store and platform secrets"
 
 [dependencies]
