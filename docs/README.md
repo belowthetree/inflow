@@ -46,6 +46,7 @@
 | [`quick-capture-design.md`](quick-capture-design.md) | **已实施 Phase 1–5（2026-12-16；Phase 6 待后续）**：全局快速采集设计——划词弹出添加、浏览器右键图片（及选中文字/网页）添加与系统右键上下文添加（共享 `capture_image_bytes` / `IFW1` 本地鉴权入口 / `capture-overlay` 非激活浮窗，默认开启，覆盖 Windows 10/11 与 macOS 14+） |
 | [`i18n-design.md`](i18n-design.md) | **已实施 Phase 1–6（2026-12-18）**：全端多语言支持（i18n）设计方案与双平台验收矩阵——首批 `zh-CN` / `en` 与「跟随系统（`zh-*` → `zh-CN`，其余回退 `en`）」，覆盖桌面四窗口 UI、核心展示文案与错误码、Tauri 原生壳、AI/LLM 输出语言与模型引导、MV3 浏览器扩展（`_locales` 4 目录 + `native_host` `messageKey`）、NSIS/WiX 安装包与 macOS `Info.plist`/`.lproj`、`inflow` CLI 及 CI/E2E 门禁收口（零 schema 迁移、零新增第三方运行时依赖） |
 | [`subscription-design.md`](subscription-design.md) | **已实施 Phase 1–4（2026-12-19；OAuth2 与 JMAP 继续延后）**：统一外部订阅自动收入体系（Phase 1 底座 + RSS/Atom/JSON Feed/OPML 零新增依赖闭环 → Phase 2 纯 Rust IMAP4rev1 + 应用密码只读邮件订阅 → Phase 3 AI 定期订阅简报与引用溯源 → Phase 4 无 RSS 网页 CSS 选择器变更监控 `WebPage` 与严格只读本机 `LocalMaildir`/`.eml` 目录订阅）；SQLite `SCHEMA_VERSION = 17` 增量去重台账、订阅凭证隔离存 `SecretFile`、默认 `Normal + CloudAllowed` 且遵守 `private ⇒ local_only`、复用 `PowerMonitor` 电源节流与 SSRF 防护 |
+| [`sync-design.md`](sync-design.md) | **设计定稿（2026-12-21，待实施）**：个人多机端到端加密同步与自建中枢方案（`inflow-sync` 协议/HLC/E2EE + 独立部署 `server/inflow-sync-server` 存储与 SSE 实时中转）；SQLite 计划升至 `SCHEMA_VERSION = 18`、基于 `ring` 的 `IFO1`/`IFB1`/`IFS1` 零知识加密与盲化对象去重、高敏数据（`private`/密码箱描述与密文/`secrets.json`）默认不同步、大文件按需懒下载与异机引用文件只读浏览 |
 
 代码变化后以模块文档为准；跨端契约变化（桌面 command、DTO、schema 迁移、设置版本）必须同步 [`desktop-contract.md`](desktop-contract.md)。
 
